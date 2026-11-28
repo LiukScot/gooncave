@@ -1,5 +1,4 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ScrollText } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -90,20 +89,20 @@ function LoggingToggle({ enabled }: { enabled: boolean }) {
   });
   useErrorToast(update.error);
   return (
-    <div className="list-group self-stretch mb-0">
-      <div className="list-group-item flex items-center gap-3">
-        <ScrollText className="size-5 text-muted-foreground shrink-0" aria-hidden="true" />
-        <span className="flex-1 min-w-0">
-          <label className="block font-medium" htmlFor="report-logging" id="report-log-heading">Logs</label>
-          <span className="block text-muted-foreground text-xs">
-            Notes errors on this device, so a report shows the cause.
-          </span>
+    <>
+      <h2 className="font-medium" id="report-log-heading">
+        Logs
+      </h2>
+      {/* A box like Device and Background work, so the four sections line up. */}
+      <label className="report-block flex items-center gap-3 text-sm self-stretch" htmlFor="report-logging">
+        <span className="flex-1 min-w-0 text-muted-foreground">
+          Notes errors on this device, so a report shows the cause.
         </span>
         <input className="form-check-input shrink-0" type="checkbox" id="report-logging" name="logging"
-          checked={enabled} disabled={update.isPending}
+          aria-labelledby="report-log-heading" checked={enabled} disabled={update.isPending}
           onChange={() => update.mutate(!enabled)} />
-      </div>
-    </div>
+      </label>
+    </>
   );
 }
 
