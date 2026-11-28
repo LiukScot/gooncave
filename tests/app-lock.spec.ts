@@ -67,7 +67,17 @@ const goAway = (page: Page, state: 'hidden' | 'visible') =>
     document.dispatchEvent(new Event('visibilitychange'));
   }, state);
 
-test('the lock asks for Face ID at launch, takes only the right code, and locks again on return', async ({ page }) => {
+/** Another app for `minutes`, then back: the page's wall clock moves on by that much. */
+const awayFor = async (page: Page, minutes: number) => {
+  await goAway(page, 'hidden');
+  await page.evaluate((ms) => {
+    const now = Date.now.bind(Date);
+    Date.now = () => now() + ms;
+  }, minutes * 60_000);
+  await goAway(page, 'visible');
+};
+
+test('the lock asks for Face ID at launch, takes only the right code, and locks again after 5 minutes away', async ({ page }) => {
   await iphone(page, { code: '1234', face: true });
   await page.goto('/app/gallery');
   const lock = page.getByRole('dialog', { name: 'GoonCave is locked' });
@@ -85,9 +95,13 @@ test('the lock asks for Face ID at launch, takes only the right code, and locks 
   await expect(lock).toBeHidden();
   await expect(page.locator('#root')).toHaveJSProperty('inert', false);
 
-  await goAway(page, 'hidden');
+  // A quick switch to another app and back asks nothing.
+  await awayFor(page, 4);
+  await expect(lock).toBeHidden();
+  expect((await lockState(page)).biometricAsks).toBe(1);
+
+  await awayFor(page, 5);
   await expect(lock).toBeVisible();
-  await goAway(page, 'visible');
   await expect.poll(() => lockState(page).then((lock) => lock.biometricAsks)).toBe(2);
 });
 
@@ -109,7 +123,10 @@ test('a Face ID lock alone unlocks with Face ID and shows no keypad', async ({ p
   const lock = page.getByRole('dialog', { name: 'GoonCave is locked' });
   await expect(lock).toBeHidden();
   expect((await lockState(page)).biometricAsks).toBe(1);
-  await goAway(page, 'hidden');
+  await page.evaluate(() => {
+    (window as unknown as { gooncaveLock: Lock }).gooncaveLock.faceWorks = false;
+  });
+  await awayFor(page, 6);
   await expect(lock).toBeVisible();
   await expect(lock.getByRole('button', { name: '5', exact: true })).toHaveCount(0);
   await expect(lock.getByRole('button', { name: 'Unlock with Face ID' })).toBeVisible();

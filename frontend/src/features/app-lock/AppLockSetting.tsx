@@ -3,7 +3,7 @@ import type { LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { biometryName, CODE_MAX, CODE_MIN, lockApi, useAppLockStore } from './appLock';
+import { biometryName, CODE_MAX, CODE_MIN, LOCK_AFTER_MS, lockApi, useAppLockStore } from './appLock';
 import { CodePad, CodeSheet } from './CodeSheet';
 import { UnlockForm } from './UnlockForm';
 
@@ -92,7 +92,7 @@ function FaceLock({ name }: { name: string }) {
       id="extra-faceLock"
       icon={ScanFace}
       label={name}
-      description={`Asks for ${name} when GoonCave opens or comes back.`}
+      description={`Asks for ${name} when GoonCave opens, or after ${LOCK_AFTER_MS / 60_000} minutes away.`}
       on={face}
       onToggle={toggle}
       error={error}
@@ -184,7 +184,7 @@ function CodeLock() {
       id="extra-appLock"
       icon={KeyRound}
       label="Code"
-      description="Asks for your code when GoonCave opens or comes back."
+      description={`Asks for your code when GoonCave opens, or after ${LOCK_AFTER_MS / 60_000} minutes away.`}
       on={enabled}
       onToggle={() => setEditing(true)}
       error={error}

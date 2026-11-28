@@ -167,8 +167,8 @@ verify that taps and scrolling work.
   installs each file. When the phone is full the downloads stop with a message
   in Settings and one file is tried every minute until it fits.
 - Settings → Extra → Privacy has two locks, Face ID and Code, each on or off
-  by itself; either one on locks the app at launch and on every return from
-  the background. With both on, either unlocks. Face ID alone has no fallback:
+  by itself; either one on locks the app at launch, also after iOS closed it, and
+  on a return after five minutes in the background. With both on, either unlocks. Face ID alone has no fallback:
   turning it on asks for Face ID once, so it works before it locks. Changing a
   lock while one is on needs Face ID or the code in the last two minutes. The
   Keychain keeps a salted hash of the code on this device only

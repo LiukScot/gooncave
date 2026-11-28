@@ -81,7 +81,13 @@ export const useAppLockStore = create<
 export const biometryName = (biometry: Biometry): string | null =>
   biometry === 'faceID' ? 'Face ID' : biometry === 'touchID' ? 'Touch ID' : null;
 
-/** Locks at launch and at every return from the background while the lock is on. */
+/** Away this long, the app asks again; a short switch to another app does not. */
+export const LOCK_AFTER_MS = 5 * 60_000;
+
+/**
+ * Locks at launch, which includes iOS having closed the app, and on a return after
+ * `LOCK_AFTER_MS` away. While the app is away the iPhone's cover hides it in the app switcher.
+ */
 export const installAppLock = () => {
   if (!lockAvailable()) return;
   const store = useAppLockStore.getState();
@@ -96,9 +102,15 @@ export const installAppLock = () => {
       // Locked stays as the hint left it: an unreadable lock must not open the app.
       logDeveloper(`The app lock did not answer at launch: ${error instanceof Error ? error.message : String(error)}`);
     });
+  let hiddenAt: number | null = null;
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden' && useAppLockStore.getState().enabled) {
-      useAppLockStore.getState().setLocked(true);
+    if (document.visibilityState === 'hidden') {
+      // Wall time: the page's own clock stops while iOS suspends it.
+      hiddenAt = Date.now();
+      return;
     }
+    const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+    hiddenAt = null;
+    if (away >= LOCK_AFTER_MS && useAppLockStore.getState().enabled) useAppLockStore.getState().setLocked(true);
   });
 };
