@@ -7,10 +7,16 @@ use include_dir::{include_dir, Dir};
 use std::{
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
     time::Duration,
 };
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    webview::PageLoadEvent, AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 use tauri_plugin_opener::OpenerExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -95,6 +101,9 @@ struct Core {
     serving: Mutex<Option<Serving>>,
     /// The library's address. The saved port keeps it the same across restarts.
     origin: OnceLock<String>,
+    /// Whether the library's page has finished loading. Until then a window that does not answer
+    /// is still loading, not stuck.
+    page_loaded: AtomicBool,
     /// Held while shared files are added, so two openings of the app do not add them twice.
     #[cfg(target_os = "ios")]
     sharing: tokio::sync::Mutex<()>,
@@ -186,6 +195,11 @@ impl Core {
         let Some(window) = app.get_webview_window(WINDOW) else {
             return;
         };
+        // The app also comes back to the foreground at launch, while the page loads: reloading
+        // it then started the launch over.
+        if !self.page_loaded.load(Ordering::SeqCst) {
+            return eprintln!("[developer] Back from the background while the page still loads, so it is left to load.");
+        }
         let asked = std::time::Instant::now();
         let (answered, answer) = oneshot::channel();
         let answered = Mutex::new(Some(answered));
@@ -382,6 +396,16 @@ fn open_window(app: &tauri::App, core: &Arc<Core>) -> Result<(), Box<dyn std::er
                 }
             }
             false
+        })
+        .on_page_load(|window, payload| {
+            // Only the library's own page counts; the opening page is bundled.
+            if !matches!(payload.url().scheme(), "http" | "https") {
+                return;
+            }
+            if let Some(core) = window.try_state::<Arc<Core>>() {
+                let loaded = matches!(payload.event(), PageLoadEvent::Finished);
+                core.page_loaded.store(loaded, Ordering::SeqCst);
+            }
         });
     #[cfg(target_os = "ios")]
     let builder = match screen_corner_radius() {
@@ -444,6 +468,7 @@ pub fn run() {
                 database: Mutex::default(),
                 serving: Mutex::default(),
                 origin: OnceLock::new(),
+                page_loaded: AtomicBool::new(false),
                 #[cfg(target_os = "ios")]
                 sharing: tokio::sync::Mutex::new(()),
             });
