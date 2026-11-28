@@ -175,7 +175,8 @@ verify that taps and scrolling work.
   (`AppLock.swift`, `src-tauri/src/lock.rs`); after five wrong codes each try
   waits a minute. An app updated from a single lock keeps Face ID on with its
   code. While the app is not active a plain cover hides it from the app
-  switcher.
+  switcher, except under its own Face ID prompt, where the lock screen already
+  hides it.
 - Re-signing with KravaSign must keep background tasks working. Check on a
   device that the tasks in `Info.ios.plist` still run after a re-sign.
 - Background tasks on iPhone are slower and have no GPU. The phone processes

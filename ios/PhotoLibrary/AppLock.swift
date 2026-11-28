@@ -24,6 +24,10 @@ private let uncoverDelay: TimeInterval = 0.35
 private let unlockValidity: TimeInterval = 120
 private let hashRounds: UInt32 = 100_000
 
+/// While GoonCave's own Face ID prompt is up: the lock screen already hides the app, and covering
+/// it too kept the screen blank for the cover's delay after Face ID. Main queue only.
+private var asking = false
+
 /// When Face ID or the code last unlocked, and when Face ID last worked; main queue only.
 private var unlockedAt: Date?
 private var faceWorkedAt: Date?
@@ -132,6 +136,10 @@ private final class Cover {
     private init() {
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+            if !asking { Cover.shared.show() }
+        }
+        // Leaving for the Home Screen during the prompt: the app switcher must still see nothing.
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             Cover.shared.show()
         }
         center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
@@ -250,7 +258,9 @@ public func appLock(_ request: UnsafePointer<CChar>, _ done: Done, _ context: Un
             authentication.localizedFallbackTitle = readStored() == nil ? "" : "Use code"
             // With only the code on, Face ID unlocks nothing until the code has just been entered.
             let counts = faceLock() || readStored() == nil || recentlyUnlocked()
+            asking = true
             authentication.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Unlock GoonCave") { ok, error in
+                DispatchQueue.main.async { asking = false }
                 if ok {
                     // On the main queue before the answer, so a `clear` that follows finds it.
                     return DispatchQueue.main.async {
