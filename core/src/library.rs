@@ -482,12 +482,25 @@ pub(crate) async fn process(
             .ok(),
         MediaKind::Video => None,
     };
+    // A person may be waiting to see an original that is coming back, and its tile makes the
+    // video when it needs it.
+    let lookup = sha256.clone();
+    let returning = database
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM files WHERE sha256 = ?1 AND location_type = 'REMOTE')",
+                [lookup],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })
+        .await?;
     let thumb = media::thumbnail(
         &path,
         kind,
         probe,
         &database.library().thumbnails,
         &sha256[..12],
+        !returning,
     )
     .await
     .map_err(|error| eprintln!("Cannot make thumbnail of {}: {error}", path.display()))

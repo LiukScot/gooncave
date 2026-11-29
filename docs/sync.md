@@ -149,8 +149,10 @@ opposite ways. Custom sites in its preferred list travel by address.
 - The detail view of a file has **Keep on this device**. It downloads the
   original and keeps it whatever the setting says.
 - An original that is not on the device loads when it is opened: from the sync
-  folder, otherwise from its booru favorite. When neither has it, the viewer
-  says why and offers to try again.
+  folder, otherwise from its booru favorite. For a favorite, if the folder has
+  not said within 5 seconds whether it has the original, the site is asked,
+  and the folder again if the site cannot give it. When neither has it, the
+  viewer says why and offers to try again.
 - A device never deletes an original that has no copy in the sync folder or
   on a booru.
 - While the library scan runs, the device neither downloads nor frees

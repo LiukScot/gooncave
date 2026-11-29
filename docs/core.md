@@ -89,7 +89,10 @@ Media is read with `ffmpeg` and `ffprobe`, which must be on `PATH`. The GNOME
 51 runtime of the Flatpak includes both. Thumbnails fit a 400-pixel box;
 pictures narrower than 1:2 are cropped to 1:2 from the top. Local GIFs get
 a JPEG poster and a silent preview of up to 120 frames. Desktop encodes
-VP9 WebM and iPhone encodes H.264 MP4. Gallery and Explore attach the preview
+VP9 WebM and iPhone encodes H.264 MP4. A GIF whose original comes back to the
+device gets only the poster, so opening it does not wait for the conversion;
+its tile, or a later scan, makes the missing preview from the original.
+Gallery and Explore attach the preview
 near the viewport. The poster stays available for reduced motion and when
 the video cannot play. Video files get a still frame chosen near the middle.
 Photos are rotated by their EXIF orientation. The image hash is an 8×8
