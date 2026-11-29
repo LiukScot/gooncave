@@ -145,7 +145,7 @@ fn deliver(event: Event) {
 ///
 /// # Safety
 /// `text` is a valid, null-terminated string.
-unsafe fn text(text: *const c_char) -> String {
+pub(crate) unsafe fn text(text: *const c_char) -> String {
     CStr::from_ptr(text).to_string_lossy().into_owned()
 }
 

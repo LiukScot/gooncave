@@ -83,6 +83,24 @@ test('a core that stops badly while closing shows no error once the window is go
   expect(await closeWindow()).toBe(0);
 });
 
+for (const logs of ['on', 'off']) {
+  test(`with logs ${logs}, the window's errors are ${logs === 'on' ? 'logged' : 'neither logged nor printed'}`, async () => {
+    const data = path.join(home, 'data', 'app.gooncave.desktop');
+    fs.mkdirSync(data, { recursive: true });
+    if (logs === 'off') fs.writeFileSync(path.join(data, 'log-off'), '');
+    await launch(CORE);
+    // Unlike `exit`, `close` comes once everything printed has been read.
+    const printed = new Promise((resolve) => child.once('close', resolve));
+    await expect(await app.firstWindow()).toHaveTitle(/GoonCave/);
+    await app.evaluate(() => console.error('the window failed'));
+    expect(await closeWindow()).toBe(0);
+    await printed;
+    expect(output.join('').includes('the window failed')).toBe(logs === 'on');
+    const log = path.join(data, 'app.log');
+    expect(fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('the window failed')).toBe(logs === 'on');
+  });
+}
+
 test('an open-folder link shows the folder in the file manager and the page stays', async () => {
   await launch(CORE);
   const page = await app.firstWindow();
