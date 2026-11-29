@@ -1,5 +1,3 @@
-import type { DuplicateScanOptions } from '@/api';
-
 export const queryKeys = {
   device: ['device'] as const,
   tagDatabase: ['tag-database'] as const,
@@ -51,12 +49,9 @@ export const queryKeys = {
   },
   duplicates: {
     all: ['duplicates'] as const,
-    scanStatus: () => [...queryKeys.duplicates.all, 'scan-status'] as const,
     policyStatus: () => [...queryKeys.duplicates.all, 'policy-status'] as const,
     settings: () => [...queryKeys.duplicates.all, 'settings'] as const,
-    libraryRepair: () => [...queryKeys.duplicates.all, 'library-repair'] as const,
-    scan: (options?: DuplicateScanOptions) =>
-      [...queryKeys.duplicates.all, 'scan', options ?? {}] as const
+    libraryRepair: () => [...queryKeys.duplicates.all, 'library-repair'] as const
   },
   settings: {
     all: ['settings'] as const,

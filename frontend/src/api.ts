@@ -11,7 +11,6 @@ const syncStatusSchema = z.object({
   lastSyncAt: z.string().nullable(),
   error: z.string().nullable()
 });
-export type SyncStatus = z.infer<typeof syncStatusSchema>;
 const originalsSchema = z.object({
   upload: z.boolean(),
   keepAll: z.boolean(),
@@ -68,7 +67,6 @@ const libraryProgressSchema = z.object({
     other: z.number().int().nonnegative()
   })
 });
-export type LibraryProgress = z.infer<typeof libraryProgressSchema>;
 
 const taggingStatusSchema = z.object({
   available: z.boolean(), enabled: z.boolean(), model: z.string().max(200),
@@ -341,7 +339,7 @@ export type DuplicatePolicyRun = {
   actions: DuplicatePolicyAction[];
 };
 
-export type DuplicateScanOptions = {
+type DuplicateScanOptions = {
   intent?: 'automatic' | 'manual';
   mediaType?: 'IMAGE' | 'VIDEO' | 'ALL';
   pixelThreshold?: number;
@@ -753,7 +751,6 @@ type DuplicateScanStartResponse = {
 };
 type DuplicateScanStatusResponse = DuplicateScanStatus;
 type DuplicateSettingsResponse = DuplicateSettings;
-type ClearTagsResponse = { status: string; removed: number };
 type FileStarResponse = {
   status: string;
   stars: number;
@@ -1252,12 +1249,6 @@ export const api = {
     const res = await apiFetch(`${API_BASE}/files/${fileId}/tags`);
     return handle<TagsResponse>(res);
   },
-  clearFileTags: async (fileId: string) => {
-    const res = await apiFetch(`${API_BASE}/files/${fileId}/tags`, {
-      method: 'DELETE'
-    });
-    return handle<ClearTagsResponse>(res);
-  },
   refreshFileTags: async (
     fileId: string,
     onStatus?: (status: FileTagRefreshStatus) => void
@@ -1633,12 +1624,6 @@ export const api = {
   getDuplicateScanStatus: async () => {
     const res = await apiFetch(`${API_BASE}/duplicates/scan/status`);
     return handle<DuplicateScanStatusResponse>(res);
-  },
-  cancelDuplicateScan: async () => {
-    const res = await apiFetch(`${API_BASE}/duplicates/scan/cancel`, {
-      method: 'POST'
-    });
-    return handle<{ status: string }>(res);
   },
   getDuplicateSettings: async () => {
     const res = await apiFetch(`${API_BASE}/duplicates/settings`);

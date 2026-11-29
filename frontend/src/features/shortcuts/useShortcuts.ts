@@ -4,8 +4,6 @@ import { useRef } from 'react';
 import {
   DEFAULT_SHORTCUTS,
   normaliseBindings,
-  withShortcutHint,
-  type ShortcutAction,
   type ShortcutBindings
 } from './shortcuts';
 
@@ -83,10 +81,3 @@ export function useUpdateShortcuts() {
     }
   });
 }
-
-/** `Vote up (+)` for a tooltip, built from the live binding. */
-export const shortcutHintFor = (
-  bindings: ShortcutBindings,
-  action: ShortcutAction,
-  label: string
-): string => withShortcutHint(label, bindings[action]);
