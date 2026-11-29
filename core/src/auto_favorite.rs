@@ -74,6 +74,11 @@ async fn favorite_best(
     let Some((_, site, post, url)) = best else {
         return Ok(None);
     };
+    if site.public["siteAutoFavEnabled"] != true || remote::require(site, true).is_err() {
+        return Ok(None);
+    }
+    // Held from the check on, so a removal, here or from another device, cannot come between.
+    let _guard = db.favorites.writes.lock().await;
     let provider = remote::provider(site);
     let (key, remote_id, site_id) = (provider.clone(), post.clone(), site.id.clone());
     // A post already recorded as a favorite keeps its record, so a downloaded copy is not orphaned.
@@ -88,10 +93,9 @@ async fn favorite_best(
             Ok(saved || !crate::favorites::declined(c, &site_id, std::slice::from_ref(&remote_id))?.is_empty())
         })
         .await?;
-    if marked || site.public["siteAutoFavEnabled"] != true || remote::require(site, true).is_err() {
+    if marked {
         return Ok(None);
     }
-    let _guard = db.favorites.writes.lock().await;
     remote::set(t, site, &post, true).await?;
     crate::subscription_feed::set_favorited(db, &site.id, &post, true).await?;
     let (path, key, remote_id) = (file.path.clone(), provider.clone(), post.clone());
@@ -234,6 +238,26 @@ mod tests {
             allow_loopback: true,
         };
         assert_eq!(favorite_best(&db, &t, &file, &sites).await.unwrap(), None);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        // The removal comes while the favorite waits for its turn.
+        db.call(|c| crate::favorites::decline(c, "fixture", "7", false))
+            .await
+            .unwrap();
+        let turn = db.favorites.writes.lock().await;
+        let mut waiting = Box::pin(favorite_best(&db, &t, &file, &sites));
+        // More database calls than it makes before it waits: each lets its last one finish.
+        for _ in 0..20 {
+            tokio::select! {
+                biased;
+                result = &mut waiting => panic!("it did not wait: {result:?}"),
+                done = db.call(|_| Ok(())) => done.unwrap(),
+            }
+        }
+        db.call(|c| crate::favorites::decline(c, "fixture", "7", true))
+            .await
+            .unwrap();
+        drop(turn);
+        assert_eq!(waiting.await.unwrap(), None);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         // Favoriting it by hand lifts the block.
         db.call(|c| crate::favorites::decline(c, "fixture", "7", false))

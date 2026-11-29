@@ -143,7 +143,7 @@ pub(crate) fn remove_site(
         params![OWNER_ID, id],
     )?;
     c.execute(
-        "DELETE FROM declined_favorites WHERE site_id = ?1 AND user_id = ?2",
+        "DELETE FROM favorite_choices WHERE site_id = ?1 AND user_id = ?2",
         params![id, OWNER_ID],
     )?;
     c.execute(

@@ -31,6 +31,9 @@ pub(crate) enum Mode {
 const FIRST_FULL_SYNC: Duration = Duration::from_secs(30);
 const FULL_SYNC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const SHORT_SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// When a choice is written: now, or just after the one it replaces, so a choice another device
+/// made with a clock ahead of this one cannot outlive it.
+const CHOSEN_AT: &str = "max(strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ', favorite_choices.changed_at, '+0.001 seconds'))";
 /// Records that the person unfavorited (`true`) or favorited (`false`) a post, so automatic
 /// favoriting never adds back a post the person removed. A removed post is also no longer owed
 /// an import, or the next start would favorite it again.
@@ -42,14 +45,39 @@ pub(crate) fn decline(
 ) -> Result<()> {
     if declined {
         set_pending(c, site, id, false)?;
+    }
+    let choice = if declined { "removed" } else { "favorite" };
+    c.execute(
+        &format!("INSERT INTO favorite_choices (user_id,site_id,remote_id,choice,changed_at) VALUES (?1,?2,?3,?4,{}) ON CONFLICT DO UPDATE SET choice=excluded.choice, changed_at={CHOSEN_AT}", library::NOW),
+        params![OWNER_ID, site, id, choice],
+    )?;
+    Ok(())
+}
+/// Takes the choice another device made, unless this device has a later one.
+pub(crate) fn take_choice(
+    c: &rusqlite::Connection,
+    site: &str,
+    id: &str,
+    choice: &str,
+    at: &str,
+) -> Result<()> {
+    // Two devices can choose in the same millisecond: both keep the same one.
+    c.execute(
+        "INSERT INTO favorite_choices (user_id,site_id,remote_id,choice,changed_at) VALUES (?1,?2,?3,?4,?5)
+         ON CONFLICT DO UPDATE SET choice=excluded.choice, changed_at=excluded.changed_at
+         WHERE (excluded.changed_at, excluded.choice) > (favorite_choices.changed_at, favorite_choices.choice)",
+        params![OWNER_ID, site, id, choice, at],
+    )?;
+    let taken: bool = c.query_row(
+        "SELECT choice=?4 AND changed_at=?5 FROM favorite_choices WHERE user_id=?1 AND site_id=?2 AND remote_id=?3",
+        params![OWNER_ID, site, id, choice, at],
+        |r| r.get(0),
+    )?;
+    if taken && choice == "removed" {
+        // An import asked for before the removal would favorite the post again.
         c.execute(
-            &format!("INSERT INTO declined_favorites (user_id,site_id,remote_id,declined_at) VALUES (?1,?2,?3,{}) ON CONFLICT DO UPDATE SET declined_at=excluded.declined_at", library::NOW),
-            params![OWNER_ID, site, id],
-        )?;
-    } else {
-        c.execute(
-            "DELETE FROM declined_favorites WHERE user_id=?1 AND site_id=?2 AND remote_id=?3",
-            params![OWNER_ID, site, id],
+            "DELETE FROM pending_favorites WHERE user_id=?1 AND site_id=?2 AND remote_id=?3 AND requested_at<?4",
+            params![OWNER_ID, site, id, at],
         )?;
     }
     Ok(())
@@ -61,7 +89,7 @@ pub(crate) fn declined(
     ids: &[String],
 ) -> Result<HashSet<String>> {
     let mut statement = c.prepare_cached(
-        "SELECT 1 FROM declined_favorites WHERE user_id=?1 AND site_id=?2 AND remote_id=?3",
+        "SELECT 1 FROM favorite_choices WHERE user_id=?1 AND site_id=?2 AND remote_id=?3 AND choice<>'favorite'",
     )?;
     let mut found = HashSet::new();
     for id in ids {
@@ -70,6 +98,33 @@ pub(crate) fn declined(
         }
     }
     Ok(found)
+}
+/// Whether the person removed the post and has not favorited it since, here or on the site.
+pub(crate) fn removed(c: &rusqlite::Connection, site: &str, id: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM favorite_choices WHERE user_id=?1 AND site_id=?2 AND remote_id=?3 AND choice='removed')",
+        params![OWNER_ID, site, id],
+        |r| r.get(0),
+    )?)
+}
+/// Whether the person made `choice` since `since`, here or on another device: after the site
+/// listed its favorites, so the list does not show it yet.
+async fn chosen_since(
+    db: &Database,
+    site: &Site,
+    id: &str,
+    choice: &'static str,
+    since: &str,
+) -> Result<bool> {
+    let (site, id, since) = (site.id.clone(), id.to_owned(), since.to_owned());
+    db.call(move |c| {
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM favorite_choices WHERE user_id=?1 AND site_id=?2 AND remote_id=?3 AND choice=?4 AND changed_at>=?5)",
+            params![OWNER_ID, site, id, choice, since],
+            |r| r.get(0),
+        )?)
+    })
+    .await
 }
 /// Records (`true`) or clears (`false`) a favorite whose local import is still owed.
 fn set_pending(c: &rusqlite::Connection, site: &str, id: &str, pending: bool) -> Result<()> {
@@ -456,12 +511,14 @@ async fn sync_site(
         == Mode::Full {
             delete_missing: true,
         };
+    let started = library::iso_millis(SystemTime::now());
     let mut cursor = None;
     let mut cursors = HashSet::new();
     let mut seen = HashSet::new();
     // A post that is gone or is not media is listed, but asks for no retry and holds up nothing.
     let mut retry = false;
     for n in 1..=remote::PAGE_LIMIT {
+        let listed = library::iso_millis(SystemTime::now());
         let (posts, next) = remote::page(t, site, n, cursor).await?;
         if mode == Mode::Short && all_saved(db, site, &posts).await? {
             return Ok(());
@@ -497,7 +554,8 @@ async fn sync_site(
                     .lock()
                     .map_err(|_| Error::Storage("Favorites change lock poisoned.".into()))?
                     .get(&(remote::provider(site), id.clone()))
-                    == Some(&true);
+                    == Some(&true)
+                    || chosen_since(db, site, &id, "removed", &listed).await?;
                 let imported = if removed {
                     Ok((String::new(), false))
                 } else {
@@ -556,7 +614,8 @@ async fn sync_site(
                                     Error::Storage("Favorites change lock poisoned.".into())
                                 })?
                                 .get(&(remote::provider(site), id.clone()))
-                                == Some(&false);
+                                == Some(&false)
+                                || chosen_since(db, site, &id, "favorite", &started).await?;
                             if added {
                                 continue;
                             }
@@ -988,6 +1047,56 @@ mod tests {
         let errors = progress["errors"].to_string();
         assert!(errors.contains("Post 7"), "{errors}");
         assert!(!errors.contains("Retry"), "{errors}");
+    }
+    #[tokio::test]
+    async fn sync_follows_choices_another_device_made_after_its_page_was_fetched() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+        let worker = db.clone();
+        // The choices arrive while the site answers: 7 was removed, 8 favorited.
+        let app = axum::Router::new().route(
+            "/posts.json",
+            axum::routing::get(move || async move {
+                worker
+                    .call(|c| {
+                        let at = library::iso_millis(SystemTime::now());
+                        take_choice(c, "fixture", "7", "removed", &at)?;
+                        take_choice(c, "fixture", "8", "favorite", &at)
+                    })
+                    .await
+                    .unwrap();
+                Json(json!({"posts":[{"id":7,"file":{"url":null},"tags":{},"pools":[],"relationships":{}}]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = Site {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            engine: "e621".into(),
+            base: format!("http://{}", listener.local_addr().unwrap()),
+            username: Some("fake-user".into()),
+            key: Some("fake-key".into()),
+            cookie: None,
+            enabled: true,
+            public: Value::Null,
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        db.call(|c|{c.execute(&format!("INSERT INTO favorite_items (user_id,provider,remote_id,file_path,created_at,updated_at) VALUES (?1,'fixture','8','new-copy.png',{NOW},{NOW})"),[OWNER_ID])?;Ok(())}).await.unwrap();
+        let mut progress = progress(&site);
+        let t = Transport {
+            allow_loopback: true,
+        };
+        let mode = Mode::Full {
+            delete_missing: true,
+        };
+        sync_site(&db, &t, &site, mode, &mut progress)
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(progress["skipped"], 1, "{progress}");
+        assert_eq!(progress["errors"], json!([]));
+        assert_eq!(progress["removed"], 0);
+        assert!(db.call(|c| removed(c, "fixture", "7")).await.unwrap());
     }
     #[tokio::test]
     async fn sync_keeps_favorites_added_after_its_remote_snapshot() {

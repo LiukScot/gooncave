@@ -27,6 +27,7 @@ const ACCOUNT_TABLES: &[&str] = &[
     "user_booru_sites",
     "read_marks",
     "favorite_items",
+    "favorite_choices",
 ];
 
 pub(crate) fn routes() -> Router<Database> {
@@ -243,6 +244,8 @@ mod tests {
             INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, api_key, is_preset, preset_key, enabled, sort_order, created_at, updated_at) VALUES
               ('s-me', 'u-me', 'e621', 'e621', 'https://e621.net', 'my-key', 1, 'e621', 1, 0, {NOW}, {NOW}),
               ('s-other', 'u-other', 'Other', 'danbooru', 'https://other.example', 'their-key', 0, NULL, 1, 1, {NOW}, {NOW});
+            INSERT INTO favorite_choices (user_id, site_id, remote_id, choice, changed_at) VALUES
+              ('u-me', 's-me', '7', 'removed', {NOW}), ('u-other', 's-other', '8', 'removed', {NOW});
         ")).unwrap();
         drop(c);
 
@@ -252,6 +255,10 @@ mod tests {
             .map(|(kind, key)| format!("{kind} {key}"))
             .collect();
         assert!(keys.contains(&r#"vote ["cafe"]"#.to_owned()), "{keys:?}");
+        assert!(
+            keys.contains(&r#"favorite_choice ["e621","7"]"#.to_owned()),
+            "{keys:?}"
+        );
         // Old servers stored some video durations as REAL.
         let file: Value =
             serde_json::from_str(&records[&("file".to_owned(), r#"["cafe"]"#.to_owned())]).unwrap();

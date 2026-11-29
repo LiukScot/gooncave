@@ -76,6 +76,7 @@ const TABLES: &[&str] = &[
     "file_post_relations",
     "read_marks",
     "favorite_items",
+    "favorite_choices",
     "user_settings",
     "user_booru_sites",
     "tag_aliases",
@@ -89,6 +90,7 @@ fn kinds_of(table: &str) -> &'static [&'static str] {
     match table {
         // A favorite names its file by path.
         "files" | "favorite_items" => &["favorite"],
+        "favorite_choices" => &["favorite_choice"],
         "read_marks" => &["read_post"],
         "user_settings" => &["setting", "pool"],
         "tag_aliases" => &["alias"],
@@ -181,6 +183,7 @@ const KINDS: &[&str] = &[
     "read_file",
     "opened_file",
     "read_post",
+    "favorite_choice",
     "favorite",
 ];
 
@@ -513,7 +516,7 @@ impl Device {
             "file" | "suppression" | "vote" | "source" | "read_file" | "opened_file" => has_file(0),
             "tag" => has_file(0) && has_token(2),
             "relation" => has_file(0) && has_token(1),
-            "read_post" | "pool" => key
+            "read_post" | "pool" | "favorite_choice" => key
                 .first()
                 .is_some_and(|s| self.sites.post_site(s).is_some()),
             "favorite" => has_token(0),
@@ -737,6 +740,24 @@ fn export_kinds(
                 key(&[&site, &pool.pool_id]),
                 json!({"siteName": pool.site_name, "name": pool.name,
                 "postCount": pool.post_count, "coverUrl": pool.cover_url}),
+            );
+        }
+    }
+
+    if kinds.contains("favorite_choice") {
+        let mut s = c.prepare(
+            "SELECT site_id, remote_id, choice, changed_at FROM favorite_choices WHERE user_id = ?1",
+        )?;
+        let mut rows = s.query([OWNER_ID])?;
+        while let Some(r) = rows.next()? {
+            let Some(site) = sites.share_id(&r.get::<_, String>(0)?) else {
+                continue;
+            };
+            add(
+                &mut records,
+                "favorite_choice",
+                key(&[&site, &r.get::<_, String>(1)?]),
+                json!({"choice": r.get::<_, String>(2)?, "changedAt": r.get::<_, String>(3)?}),
             );
         }
     }
@@ -1017,7 +1038,7 @@ fn diff(
             continue;
         }
         let key_parts = parts(&id.1)?;
-        if matches!(id.0.as_str(), "read_post" | "pool")
+        if matches!(id.0.as_str(), "read_post" | "pool" | "favorite_choice")
             && device
                 .sites
                 .own_post_key(&key_parts)
@@ -1035,11 +1056,31 @@ fn diff(
     Ok(())
 }
 
+/// When a favorite choice was made, in the one format whose text sorts in time order.
+fn chosen_at(data: &Value) -> Option<&str> {
+    let at = data.get("changedAt")?.as_str()?;
+    let time = time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339);
+    (iso_millis(SystemTime::from(time.ok()?)) == at).then_some(at)
+}
+
+/// The change time of a record written or imported at `at`. A favorite choice keeps the time it
+/// was made: one that comes late, from a device long offline or a backup, must not undo a later
+/// one.
+fn change_time(kind: &str, data: Option<&str>, at: &str) -> Result<String> {
+    if let ("favorite_choice", Some(raw)) = (kind, data) {
+        if let Some(made) = chosen_at(&json_text(raw, "sync record")?) {
+            return Ok(made.to_owned());
+        }
+    }
+    Ok(at.to_owned())
+}
+
 /// Stamps `changes` with `at`. Returns whether any record changed.
 fn write(c: &mut Connection, at: &str, changes: Changes) -> Result<bool> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for (id, data) in &changes.saves {
-        save(&tx, id, data.as_deref(), at, true)?;
+        let at = change_time(&id.0, data.as_deref(), at)?;
+        save(&tx, id, data.as_deref(), &at, true)?;
     }
     for (id, applied) in &changes.flags {
         tx.execute(
@@ -1838,6 +1879,23 @@ fn apply(
             store::save_pools(tx, &pools)?;
             Ok(true)
         }
+        "favorite_choice" => {
+            let Some(site) = device.sites.post_site(part(0)?) else {
+                return Ok(false);
+            };
+            let Some(d) = data else {
+                tx.execute(
+                    "DELETE FROM favorite_choices WHERE user_id = ?1 AND site_id = ?2 AND remote_id = ?3",
+                    params![OWNER_ID, site, part(1)?],
+                )?;
+                return Ok(true);
+            };
+            let at = chosen_at(d).ok_or_else(|| {
+                Error::Remote("A favorite_choice sync record has an invalid changedAt.".into())
+            })?;
+            crate::favorites::take_choice(tx, &site, part(1)?, text(d, "choice")?, at)?;
+            Ok(true)
+        }
         "favorite" => {
             let Some(provider) = device.sites.local_token(part(0)?) else {
                 return Ok(false);
@@ -2094,13 +2152,10 @@ pub(crate) fn import_backup(c: &mut Connection, job: &Job, bytes: &[u8]) -> Resu
             .map_err(|e| Stop::Sink(e.into()))?;
         tx.execute_batch(STAGE).map_err(|e| Stop::Sink(e.into()))?;
         parse_each(bytes, &mut |record| match record.data {
-            Some(_) => stage(
-                &tx,
-                &Remote {
-                    at: at.clone(),
-                    ..record
-                },
-            ),
+            Some(_) => {
+                let at = change_time(&record.kind, record.data.as_deref(), &at)?;
+                stage(&tx, &Remote { at, ..record })
+            }
             None => Ok(()),
         })?;
         merge_staged(&tx).map_err(Stop::Sink)?;
@@ -2123,13 +2178,14 @@ pub(crate) fn take(c: &mut Connection, job: &Job, records: Records) -> Result<Va
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(STAGE)?;
     for ((kind, key), data) in records {
+        let at = change_time(&kind, Some(&data), &at)?;
         stage(
             &tx,
             &Remote {
                 kind,
                 key,
                 data: Some(data),
-                at: at.clone(),
+                at,
             },
         )?;
     }
@@ -3675,6 +3731,129 @@ pub(crate) mod tests {
             a.value("SELECT group_concat(provider || ' ' || remote_id || ' ' || file_path, ', ') FROM (SELECT * FROM favorite_items ORDER BY remote_id)").await.as_deref(),
             Some("E621 1 /old/one.png, E621 2 /two.png"),
             "favorites saved under the site's own id move to the preset key, which a later sync looks them up by"
+        );
+    }
+
+    /// A device that knows `https://booru.example.org` under its own random `id`.
+    async fn with_site(url: &str, id: &str) -> Device {
+        let device = Device::open(url, &[]).await;
+        device.sql(&format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, enabled, sort_order, created_at, updated_at)
+            VALUES ('{id}', '{OWNER_ID}', 'Mine', 'e621', 'https://booru.example.org', 0, 1, 0, {NOW}, {NOW});")).await;
+        device
+    }
+
+    async fn choose(device: &Device, site: &'static str, removed: bool) {
+        device
+            .db
+            .call(move |c| crate::favorites::decline(c, site, "7", removed))
+            .await
+            .unwrap();
+    }
+
+    async fn choice(device: &Device) -> Option<String> {
+        device
+            .value("SELECT site_id || ' ' || choice FROM favorite_choices WHERE remote_id = '7'")
+            .await
+    }
+
+    #[tokio::test]
+    async fn the_latest_favorite_choice_wins_on_devices_that_name_the_site_differently() {
+        let (url, _) = serve().await;
+        let a = with_site(&url, "on-a").await;
+        let b = with_site(&url, "on-b").await;
+        a.sync(Trigger::Full).await;
+        b.sync(Trigger::Full).await;
+
+        // An import B still owed from before the removal must not favorite the post again.
+        b.sql(&format!("INSERT INTO pending_favorites (user_id, site_id, remote_id, requested_at) VALUES ('{OWNER_ID}', 'on-b', '7', '2020-01-01T00:00:00.000Z')")).await;
+        choose(&a, "on-a", true).await;
+        a.sync(Trigger::Change).await;
+        b.sync(Trigger::Full).await;
+        assert_eq!(choice(&b).await.as_deref(), Some("on-b removed"));
+        assert_eq!(
+            b.value("SELECT remote_id FROM pending_favorites").await,
+            None
+        );
+
+        choose(&b, "on-b", false).await;
+        b.sync(Trigger::Change).await;
+        a.sync(Trigger::Full).await;
+        assert_eq!(choice(&a).await.as_deref(), Some("on-a favorite"));
+
+        choose(&a, "on-a", true).await;
+        a.sync(Trigger::Change).await;
+        b.sync(Trigger::Full).await;
+        assert_eq!(choice(&b).await.as_deref(), Some("on-b removed"));
+    }
+
+    #[tokio::test]
+    async fn a_favorite_choice_synced_late_does_not_undo_a_later_one() {
+        for (early, late) in [(true, false), (false, true)] {
+            let (url, _) = serve().await;
+            let a = with_site(&url, "on-a").await;
+            let b = with_site(&url, "on-b").await;
+            a.sync(Trigger::Full).await;
+            b.sync(Trigger::Full).await;
+            // A chose first, but was offline until after B had chosen and synced.
+            choose(&a, "on-a", early).await;
+            a.sql("UPDATE favorite_choices SET changed_at = '2026-01-01T00:00:00.000Z'")
+                .await;
+            choose(&b, "on-b", late).await;
+            b.sync(Trigger::Change).await;
+            a.sync(Trigger::Full).await;
+            let expected = if late { "removed" } else { "favorite" };
+            assert_eq!(choice(&a).await, Some(format!("on-a {expected}")));
+            b.sync(Trigger::Full).await;
+            assert_eq!(choice(&b).await, Some(format!("on-b {expected}")));
+            let shared = "SELECT json_extract(data, '$.choice') FROM sync_records WHERE kind = 'favorite_choice'";
+            assert_eq!(a.value(shared).await.as_deref(), Some(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_device_joining_a_folder_keeps_and_shares_its_later_favorite_choice() {
+        let (url, _) = serve().await;
+        let a = with_site(&url, "on-a").await;
+        choose(&a, "on-a", false).await;
+        a.sql("UPDATE favorite_choices SET changed_at = '2026-01-01T00:00:00.000Z'")
+            .await;
+        a.sync(Trigger::Full).await;
+        let b = with_site(&url, "on-b").await;
+        choose(&b, "on-b", true).await;
+        b.sync(Trigger::Full).await;
+        assert_eq!(choice(&b).await.as_deref(), Some("on-b removed"));
+        a.sync(Trigger::Full).await;
+        assert_eq!(choice(&a).await.as_deref(), Some("on-a removed"));
+    }
+
+    #[tokio::test]
+    async fn a_favorite_choice_waits_for_its_site_and_a_backup_does_not_undo_a_later_one() {
+        let (url, _) = serve().await;
+        let a = with_site(&url, "on-a").await;
+        choose(&a, "on-a", true).await;
+        let backup = a.db.call(|c| backup_file(c)).await.unwrap();
+        choose(&a, "on-a", false).await;
+        let (worker, bytes) = (a.db.clone(), backup.clone());
+        a.db.call(move |c| import_backup(c, &worker.sync, &bytes))
+            .await
+            .unwrap();
+        assert_eq!(choice(&a).await.as_deref(), Some("on-a favorite"));
+
+        let b = Device::open(&url, &[]).await;
+        b.sql("INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
+            ('favorite_choice', '[\"url:https://booru.example.org\",\"7\"]', '{\"choice\":\"removed\",\"changedAt\":\"2026-01-01T00:00:00.000Z\"}', '2026-01-01T00:00:00.000Z', 0),
+            ('favorite_choice', '[\"url:https://booru.example.org\",\"8\"]', '{\"choice\":\"removed\",\"changedAt\":\"tomorrow\"}', '2026-01-01T00:00:00.000Z', 0)").await;
+        apply_pending_in_steps(&b.db).await.unwrap();
+        assert_eq!(choice(&b).await, None);
+        b.sql(&format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, enabled, sort_order, created_at, updated_at)
+            VALUES ('on-b', '{OWNER_ID}', 'Mine', 'e621', 'https://booru.example.org', 0, 1, 0, {NOW}, {NOW});")).await;
+        apply_pending_in_steps(&b.db).await.unwrap();
+        assert_eq!(
+            b.value("SELECT group_concat(site_id || ' ' || remote_id || ' ' || choice) FROM favorite_choices")
+                .await
+                .as_deref(),
+            Some("on-b 7 removed"),
+            "a choice whose time cannot be compared waits"
         );
     }
 

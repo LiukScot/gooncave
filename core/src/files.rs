@@ -656,7 +656,7 @@ pub(crate) const WAITING_BY_CAUSE: &str = "
     SELECT coalesce(sum(NOT coalesce(deleted, 0)), 0),
         coalesce(sum(sha IS NOT NULL AND NOT deleted AND NOT here), 0),
         coalesce(sum(NOT coalesce(deleted, 0)
-            AND (kind = 'read_post' OR (kind IN ('tag', 'relation', 'favorite') AND here))), 0)
+            AND (kind IN ('read_post', 'favorite_choice') OR (kind IN ('tag', 'relation', 'favorite') AND here))), 0)
     FROM placed";
 
 /// A number that changes whenever the gallery's files, tags, stars or favorites change. Screens
@@ -1349,6 +1349,7 @@ mod tests {
                       ('favorite', '[\"url:https://e6ai.net\",\"1\"]', '{{\"sha256\":\"{away}\"}}', {NOW}, 0),
                       ('tag', '[\"{here}\",\"wolf\",\"url:https://e6ai.net\"]', '{{}}', {NOW}, 0),
                       ('read_post', '[\"url:https://e6ai.net\",\"1\"]', '{{}}', {NOW}, 0),
+                      ('favorite_choice', '[\"url:https://e6ai.net\",\"1\"]', '{{}}', {NOW}, 0),
                       ('setting', '[\"newer.setting\"]', '{{}}', {NOW}, 0),
                       ('tag', '[\"{here}\",\"fur\",\"E621\"]', '{{}}', {NOW}, 1);
                 "))?;
@@ -1360,7 +1361,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             counts,
-            (5, 2, 2),
+            (6, 2, 3),
             "total without deleted files, missing files, missing sites"
         );
     }
