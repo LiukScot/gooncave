@@ -1543,6 +1543,9 @@ pub(crate) async fn delete(db: &Database, id: &str) -> Result<bool> {
     } else {
         purge_before()
     };
+    // The duplicate policy deletes a copy under this lock, after checking that the file it keeps
+    // is not in the trash.
+    let _writes = db.favorites.writes.lock().await;
     db.call(move |c| {
         c.execute(
             &format!(
@@ -1692,11 +1695,11 @@ async fn purge_one(db: &Database, folder: Option<&Folder>, sha: &str) -> Result<
             Ok(rows)
         })
         .await?;
-    {
-        let _writes = db.favorites.writes.lock().await;
-        for (_, path, _, _) in &copies {
-            favorite_library::reverse_before_delete(db, Path::new(path)).await?;
-        }
+    // Held until the files are gone, so the duplicate policy cannot delete a copy in favor of one
+    // of them.
+    let writes = db.favorites.writes.lock().await;
+    for (_, path, _, _) in &copies {
+        favorite_library::reverse_before_delete(db, Path::new(path)).await?;
     }
     for (_, path, root, location) in &copies {
         if location != "LOCAL" {
@@ -1725,6 +1728,7 @@ async fn purge_one(db: &Database, folder: Option<&Folder>, sha: &str) -> Result<
             Ok(orphans)
         })
         .await?;
+    drop(writes);
     library::remove_thumbnails(&db.library().thumbnails, orphans).await;
     // The folder copy goes now when the folder answers; otherwise the next pass of any device
     // removes it (see `purge_folder`).

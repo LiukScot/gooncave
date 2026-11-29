@@ -514,7 +514,13 @@ pub(crate) fn adopt_foreign_site_keys(c: &rusqlite::Connection) -> Result<()> {
 /// seconds on a large library that is not in the file cache, so it holds up no other request.
 pub(crate) async fn adopt_foreign_site_keys_in_background(db: &Database) -> Result<()> {
     let foreign = db.read(foreign_site_keys).await?;
-    db.call(move |c| adopt_site_keys(c, foreign)).await
+    db.call(move |c| {
+        let tx = c.transaction()?;
+        adopt_site_keys(&tx, foreign)?;
+        tx.commit()?;
+        Ok(())
+    })
+    .await
 }
 
 fn adopt_site_keys(
@@ -611,6 +617,39 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(source, "FURAFFINITY");
+    }
+
+    #[tokio::test]
+    async fn a_failed_adoption_leaves_every_row_for_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+        db.call(|c| {
+            c.execute_batch(&format!("
+                INSERT INTO folders (id, user_id, path, type, status, created_at, updated_at)
+                  VALUES ('d', '{OWNER_ID}', '/library', 'LOCAL', 'ACTIVE', {NOW}, {NOW});
+                INSERT INTO files (id, folder_id, path, size_bytes, mtime, sha256, media_type, location_type, created_at, updated_at)
+                  VALUES ('f', 'd', '/library/a.png', 1, {NOW}, 'sha', 'IMAGE', 'LOCAL', {NOW}, {NOW});
+                INSERT INTO file_tags (file_id, tag, canonical_tag, category, source, source_url, created_at, updated_at) VALUES
+                  ('f', 'wolf', 'wolf', 'species', '62b70f81-8605-4841-b7ce-2215cd0dc6e7', 'https://www.furaffinity.net/view/1/', {NOW}, {NOW});
+                INSERT INTO file_post_relations (file_id, source, remote_id, has_children, updated_at)
+                  VALUES ('f', '62b70f81-8605-4841-b7ce-2215cd0dc6e7', '1', 0, {NOW});
+                CREATE TEMP TRIGGER stop BEFORE UPDATE ON file_post_relations BEGIN SELECT RAISE(ABORT, 'stopped'); END;
+            "))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(adopt_foreign_site_keys_in_background(&db).await.is_err());
+        db.call(|c| Ok(c.execute_batch("DROP TRIGGER stop")?))
+            .await
+            .unwrap();
+        // The address that names the site is in the tags, so they must not move without the relation.
+        adopt_foreign_site_keys_in_background(&db).await.unwrap();
+        let relation: String = db
+            .call(|c| Ok(c.query_row("SELECT source FROM file_post_relations", [], |r| r.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(relation, "FURAFFINITY");
     }
 
     #[tokio::test]

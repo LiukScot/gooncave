@@ -1,5 +1,6 @@
 import type { ExplorePost, ExploreSiteError, PoolSubscription } from '@/api';
 import { normalizeTag } from '@/features/settings/blacklist';
+import { localDayKey } from '@/lib/format';
 
 type SubscriptionPage = {
   posts: ExplorePost[];
@@ -103,9 +104,6 @@ export type FeedDay<T> = {
   dayLabel: string | null;
   posts: T[];
 };
-
-const localDayKey = (date: Date): string =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
 /**
  * Splits a feed that is already newest first into runs of posts from the same

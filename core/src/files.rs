@@ -374,6 +374,16 @@ async fn saved_posts(database: &Database, id: String) -> Result<Option<Vec<(Stri
         .await
 }
 
+/// The site a saved post is on. Opening a file must not contact a site the person turned off.
+fn enabled_site<'a>(
+    sites: &'a [crate::boorus::Site],
+    provider: &str,
+) -> Option<&'a crate::boorus::Site> {
+    sites
+        .iter()
+        .find(|site| site.enabled && crate::booru_favorites::provider(site) == provider)
+}
+
 async fn related_posts(
     database: &Database,
     id: String,
@@ -387,10 +397,7 @@ async fn related_posts(
     // One booru being down must not hide a group another favorite can still show.
     let mut failure = None;
     for (provider, remote_id) in saved {
-        let Some(site) = sites
-            .iter()
-            .find(|site| crate::booru_favorites::provider(site) == provider)
-        else {
+        let Some(site) = enabled_site(sites, &provider) else {
             continue;
         };
         // A site without groups would only cost a request, which on a browser-read site waits in a queue.
@@ -457,10 +464,7 @@ async fn file_pools(
     // One booru being down must not hide a pool another favorite can still show.
     let mut failure = None;
     for (provider, remote_id) in saved {
-        let Some(site) = sites
-            .iter()
-            .find(|site| crate::booru_favorites::provider(site) == provider)
-        else {
+        let Some(site) = enabled_site(sites, &provider) else {
             continue;
         };
         match crate::explore::cached_pool_navigators(database, transport, site, &remote_id, None)
@@ -502,12 +506,9 @@ async fn file_comments(
     // One booru being down must not hide the comments another favorite can still show.
     let mut failure = None;
     for (provider, remote_id) in saved {
-        // Opening a file must not contact a site the person turned off.
-        let Some(site) = sites.iter().find(|site| {
-            site.enabled
-                && crate::booru_favorites::provider(site) == provider
-                && crate::post_comments::supported(&site.engine)
-        }) else {
+        let Some(site) = enabled_site(sites, &provider)
+            .filter(|site| crate::post_comments::supported(&site.engine))
+        else {
             continue;
         };
         supported = true;
@@ -582,11 +583,7 @@ async fn file_source_text(
     // One booru being down must not hide the text another favorite can still show.
     let mut failure = None;
     for (provider, remote_id) in saved {
-        // Opening a file must not contact a site the person turned off.
-        let Some(site) = sites
-            .iter()
-            .find(|site| site.enabled && crate::booru_favorites::provider(site) == provider)
-        else {
+        let Some(site) = enabled_site(sites, &provider) else {
             continue;
         };
         match crate::explore::cached_post_text(database, transport, site, &remote_id).await {
@@ -662,13 +659,13 @@ pub(crate) const WAITING_BY_CAUSE: &str = "
             AND (kind = 'read_post' OR (kind IN ('tag', 'relation', 'favorite') AND here))), 0)
     FROM placed";
 
-/// How far the library scan is, and how many synced or imported records still wait for a file.
 /// A number that changes whenever the gallery's files, tags, stars or favorites change. Screens
 /// compare it with the last one they read; its value means nothing on its own.
 async fn version(State(database): State<Database>) -> Json<Value> {
     Json(json!({"version": database.library_version.load(Ordering::Relaxed)}))
 }
 
+/// How far the library scan is, and how many synced or imported records still wait for a file.
 pub(crate) async fn progress(State(database): State<Database>) -> Result<Json<Value>> {
     let scanning = database.scan.running.load(Ordering::Relaxed);
     let found = database.scan.found();
@@ -851,8 +848,6 @@ async fn upload(
     }
     .await;
     let mut imported = imports.join_all().await;
-    // Fields read before a failure still finish, so a refused file never stays on disk.
-    read?;
     imported.sort_by_key(|(index, _)| *index);
     for (_, result) in imported {
         match result {
@@ -860,11 +855,14 @@ async fn upload(
             Err((name, reason)) => rejected.push(json!({"name": name, "reason": reason})),
         }
     }
-    if uploaded.is_empty() && rejected.is_empty() {
-        return Err(Error::Invalid("No files were provided".into()));
-    }
     if !uploaded.is_empty() {
         crate::duplicate_policy::notify(&database, "local-library-changed").await;
+    }
+    // Fields read before a failure still finish, so a refused file never stays on disk and an
+    // added one is checked for duplicates.
+    read?;
+    if uploaded.is_empty() && rejected.is_empty() {
+        return Err(Error::Invalid("No files were provided".into()));
     }
     Ok(Json(json!({"uploaded": uploaded, "rejected": rejected})).into_response())
 }
@@ -1714,6 +1712,59 @@ mod tests {
             json!([]),
             "a file saved from no post is in no pool"
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn opening_a_file_asks_a_turned_off_site_for_no_group_or_pool() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        let app = Router::new().fallback(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async { Json(json!({"posts": []})) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let database =
+            Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+        database
+            .call(|c| {
+                c.execute_batch(&format!("
+                    INSERT INTO folders (id, user_id, path, type, status, created_at, updated_at)
+                      VALUES ('d', '{OWNER_ID}', '/library', 'LOCAL', 'ACTIVE', {NOW}, {NOW});
+                    INSERT INTO active_library_folders (id) VALUES ('d');
+                    INSERT INTO files (id, folder_id, path, size_bytes, mtime, sha256, media_type, location_type, created_at, updated_at)
+                      VALUES ('f', 'd', '/library/a.jpg', 1, {NOW}, 'sha', 'IMAGE', 'LOCAL', {NOW}, {NOW});
+                    INSERT INTO favorite_items (user_id, provider, remote_id, file_path, source_url, created_at, updated_at)
+                      VALUES ('{OWNER_ID}', 'off', '101', '/library/a.jpg', 'x', {NOW}, {NOW});"))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let sites = [crate::boorus::Site {
+            id: "off".into(),
+            name: "Off".into(),
+            engine: "e621".into(),
+            base,
+            username: None,
+            key: None,
+            cookie: None,
+            enabled: false,
+            public: Value::Null,
+        }];
+        let transport = crate::booru_http::Transport {
+            allow_loopback: true,
+        };
+        for response in [
+            related_posts(&database, "f".into(), &sites, &transport).await,
+            file_pools(&database, "f".into(), &sites, &transport).await,
+        ] {
+            assert_eq!(response.unwrap().status(), StatusCode::OK);
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
         server.abort();
     }
 

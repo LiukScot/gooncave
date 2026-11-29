@@ -790,6 +790,7 @@ async fn act(
     remote_id: Option<String>,
     file_id: Option<String>,
     canonical: Option<String>,
+    kept: Option<String>,
 ) -> Result<()> {
     let target = || Error::Invalid("The action is missing its target.".into());
     match kind {
@@ -841,7 +842,9 @@ async fn act(
                 crate::favorites::decline(c, &site, &id, true)
             }).await
         }
-        "delete_file" => delete_copy(db, file_id.ok_or_else(target)?).await,
+        "delete_file" => {
+            delete_copy(db, file_id.ok_or_else(target)?, kept.ok_or_else(target)?).await
+        }
         _ => Ok(()),
     }
 }
@@ -858,8 +861,51 @@ fn keep_oldest_place(c: &Connection, kept: &str, copies: &[String]) -> Result<()
     Ok(())
 }
 
-/// Deletes a redundant copy and its row. A copy that a favorite still points at is kept.
-async fn delete_copy(db: &Database, id: String) -> Result<()> {
+/// The path of the file a group keeps, or `None` when it can no longer stand in for the copies:
+/// it was forgotten, moved to the trash, or its original left this device since the plan.
+async fn kept_path(db: &Database, id: String) -> Result<Option<String>> {
+    let record: Option<(String, String)> = db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT f.path, folders.path FROM files f JOIN library_folders folders ON folders.id = f.folder_id
+                 WHERE f.id = ?1 AND folders.type = 'LOCAL' AND f.location_type = 'LOCAL'
+                   AND f.sha256 NOT IN (SELECT sha256 FROM trash)",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+        })
+        .await?;
+    let Some((path, folder)) = record else {
+        return Ok(None);
+    };
+    let found = match db
+        .library()
+        .resolve_file(Path::new(&folder), Path::new(&path))
+    {
+        Ok(file) => tokio::fs::metadata(&file).await.map_err(Error::from),
+        Err(error) => Err(error),
+    };
+    match found {
+        Ok(metadata) => Ok(metadata.is_file().then_some(path)),
+        // One unreadable file must not stop the run for the other groups.
+        Err(error) => {
+            eprintln!("Cannot open the file a duplicate group keeps: {error}");
+            Ok(None)
+        }
+    }
+}
+
+/// Deletes a redundant copy and its row. A copy that a favorite still points at is kept, and so
+/// is every copy once the file that replaces them is gone.
+async fn delete_copy(db: &Database, id: String, kept: String) -> Result<()> {
+    // A favorites import links files it finds on disk; it must not link this one meanwhile.
+    let _guard = db.favorites.writes.lock().await;
+    if kept_path(db, kept).await?.is_none() {
+        return Err(Error::Invalid(
+            "The file to keep is no longer available".into(),
+        ));
+    }
     let lookup = id.clone();
     let record: Option<(String, String, bool)> = db.call(move |c| {
         Ok(c.query_row(
@@ -934,11 +980,24 @@ async fn execute(db: &Database, id: &str) -> Result<()> {
             .find(|a| a["kind"] == "reuse_file" && a["provider"].is_null())
             .and_then(|a| text(a, "fileId"));
         let canonical = match kept.clone() {
-            Some(file) => db.call(move |c| Ok(c.query_row(
-                "SELECT f.path FROM files f JOIN library_folders folders ON folders.id = f.folder_id WHERE f.id = ?1",
-                [file], |r| r.get::<_, String>(0)).optional()?)).await?,
+            Some(file) => kept_path(db, file).await?,
             None => None,
         };
+        if kept.is_some() && canonical.is_none() {
+            for action in &actions {
+                let message = text(action, "message").unwrap_or_default();
+                mark(
+                    text(action, "id").unwrap_or_default(),
+                    "skipped",
+                    Some(format!(
+                        "{message} Skipped: the file to keep is no longer available."
+                    )),
+                )
+                .await?;
+            }
+            processed += 1;
+            continue;
+        }
         // The kept copy is the largest, which often arrived last: it takes the Gallery place of
         // the oldest copy, so a merge never moves the picture to the top.
         let deleted: Vec<String> = actions
@@ -946,7 +1005,7 @@ async fn execute(db: &Database, id: &str) -> Result<()> {
             .filter(|a| a["kind"] == "delete_file")
             .filter_map(|a| text(a, "fileId"))
             .collect();
-        if let (Some(kept), false) = (kept, deleted.is_empty()) {
+        if let (Some(kept), false) = (kept.clone(), deleted.is_empty()) {
             db.call(move |c| keep_oldest_place(c, &kept, &deleted))
                 .await?;
         }
@@ -973,6 +1032,7 @@ async fn execute(db: &Database, id: &str) -> Result<()> {
                 text(action, "remoteId"),
                 text(action, "fileId"),
                 canonical.clone(),
+                kept.clone(),
             )
             .await
             {
@@ -1389,6 +1449,93 @@ mod tests {
         assert_eq!(run["reason"], "automatic:local-library-changed", "{run}");
         assert!(!root.join("again.png").exists());
         assert!(root.join("other.png").exists() && root.join("larger.png").exists());
+    }
+
+    #[tokio::test]
+    async fn a_group_whose_kept_file_is_gone_or_trashed_since_the_preview_deletes_nothing() {
+        for change in ["trashed", "forgotten", "missing", "a directory"] {
+            let (_dir, db) = open();
+            let root = db.library().root.clone();
+            picture(&root.join("copy.png"), "testsrc=s=160x120");
+            picture(&root.join("copy.bmp"), "testsrc=s=160x120");
+            library::scan(&db).await.unwrap();
+            let preview = preview_and_confirm(&db).await;
+            assert_eq!(preview["counts"]["deleted"], 1, "{preview}");
+            // The bitmap is the copy the preview keeps.
+            match change {
+                "trashed" => db.call(|c| {
+                    c.execute(&format!("INSERT INTO trash (sha256, trashed_at) SELECT sha256, {} FROM files WHERE path LIKE '%copy.bmp'", library::NOW), [])?;
+                    Ok(())
+                }).await.unwrap(),
+                "forgotten" => db.call(|c| {
+                    c.execute("DELETE FROM files WHERE path LIKE '%copy.bmp'", [])?;
+                    Ok(())
+                }).await.unwrap(),
+                _ => {
+                    std::fs::remove_file(root.join("copy.bmp")).unwrap();
+                    if change == "a directory" {
+                        std::fs::create_dir(root.join("copy.bmp")).unwrap();
+                    }
+                }
+            }
+            process(&db).await.unwrap();
+            assert!(
+                root.join("copy.png").exists(),
+                "{change}: the last copy was deleted"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_added_before_its_upload_broke_off_requests_a_run() {
+        let (dir, db) = open();
+        library::scan(&db).await.unwrap();
+        let folder: String = db
+            .call(|c| {
+                write_setting(
+                    c,
+                    SETTINGS_KEY,
+                    &json!({"enabled": true, "style": "favorite_all", "preferredProviders": []}),
+                )?;
+                c.execute("DELETE FROM duplicate_policy_requests", [])?;
+                Ok(c.query_row("SELECT id FROM library_folders", [], |r| r.get(0))?)
+            })
+            .await
+            .unwrap();
+        let source = dir.path().join("source.png");
+        picture(&source, "testsrc=s=160x120");
+        let part = |name: &str| {
+            format!("--cut\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n")
+        };
+        let mut body = part("whole.png").into_bytes();
+        body.extend(std::fs::read(&source).unwrap());
+        body.extend(format!("\r\n{}half", part("half.png")).into_bytes());
+        let response = crate::files::routes()
+            .with_state(db.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/folders/{folder}/uploads"))
+                    .header("content-type", "multipart/form-data; boundary=cut")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400);
+        assert!(db.library().root.join("whole.png").exists());
+        assert!(!db.library().root.join("half.png").exists());
+        let reasons: String = db
+            .call(|c| {
+                Ok(
+                    c.query_row("SELECT reasons FROM duplicate_policy_requests", [], |r| {
+                        r.get(0)
+                    })?,
+                )
+            })
+            .await
+            .unwrap();
+        assert!(reasons.contains("local-library-changed"), "{reasons}");
     }
 
     #[tokio::test]

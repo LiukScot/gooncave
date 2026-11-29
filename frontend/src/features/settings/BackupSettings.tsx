@@ -3,6 +3,7 @@ import { useId, useRef, useState } from 'react';
 
 import { api } from '@/api';
 import type { ImportResult } from '@/api';
+import { localDayKey } from '@/lib/format';
 import { useErrorToast } from '@/lib/useErrorToast';
 
 const inputClass = 'form-control form-control-sm bg-background text-foreground border-secondary';
@@ -97,7 +98,7 @@ export function BackupFile() {
   const picker = useRef<HTMLInputElement>(null);
   const download = useMutation({
     mutationFn: async () => {
-      const name = `gooncave-backup-${new Date().toISOString().slice(0, 10)}.json.gz`;
+      const name = `gooncave-backup-${localDayKey(new Date())}.json.gz`;
       saveFile(await api.downloadBackup(), name);
       return name;
     }

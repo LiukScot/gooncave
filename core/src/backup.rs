@@ -51,13 +51,12 @@ fn bad_upload(error: MultipartError) -> Error {
 
 async fn download(State(db): State<Database>) -> Result<impl IntoResponse> {
     let body = db.call(|c| sync::backup_file(c)).await?;
-    let name = format!("gooncave-backup-{}.json.gz", &sync::now()[..10]);
     Ok((
         [
             (header::CONTENT_TYPE, "application/gzip".to_owned()),
             (
                 header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{name}\""),
+                "attachment; filename=\"gooncave-backup.json.gz\"".to_owned(),
             ),
         ],
         body,
