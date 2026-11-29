@@ -10,6 +10,8 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 const STALL: Duration = Duration::from_secs(60);
 /// A file larger than this is refused instead of filling memory.
 const MAX_DOWNLOAD_BYTES: u64 = 512 << 20;
+/// Tells Nextcloud to delete a file instead of moving it to its trash.
+const SKIP_TRASH: (&str, &str) = ("X-NC-Skip-Trashbin", "true");
 
 /// What a read of a file found.
 pub(crate) enum Fetched {
@@ -35,6 +37,36 @@ pub(crate) enum Condition<'a> {
     Matches(&'a str),
     /// Always.
     Any,
+}
+
+/// What moving an upload over the file did.
+enum Replaced {
+    Done,
+    Stale,
+    /// The server has no usable MOVE.
+    Unsupported,
+}
+
+/// What the folder says about a file without sending it.
+enum Head {
+    Missing,
+    /// The server did not give an ETag.
+    Unknown,
+    Tag(String),
+}
+
+impl Head {
+    fn may_be(&self, etag: &str) -> bool {
+        match self {
+            Head::Missing => false,
+            Head::Unknown => true,
+            Head::Tag(_) => self.is(etag),
+        }
+    }
+
+    fn is(&self, etag: &str) -> bool {
+        matches!(self, Head::Tag(tag) if tag == etag)
+    }
 }
 
 pub(crate) struct Folder {
@@ -209,13 +241,130 @@ impl Folder {
         Ok(Fetched::Found(body, etag))
     }
 
-    /// Writes the file while `condition` holds.
+    /// Writes the file while `condition` holds. The body first goes to `temporary`, a path
+    /// nothing has used yet, and replaces the file once it has all arrived: Nextcloud writes
+    /// straight over an existing file, so an upload cut halfway would leave half of it there.
+    /// A failure can leave `temporary` in the folder. A server without MOVE gets the file
+    /// written in place.
     pub(crate) async fn put(
         &self,
         path: &str,
+        temporary: String,
         body: Vec<u8>,
         condition: Condition<'_>,
     ) -> Result<Put> {
+        let uploaded = match self
+            .write(&temporary, body.clone(), &Condition::Absent)
+            .await?
+        {
+            Put::Written(etag) => etag,
+            Put::Stale => {
+                return Err(Error::Remote(
+                    "The WebDAV folder already has a file with a new upload's name. Try again."
+                        .into(),
+                ))
+            }
+        };
+        let put = match self.replace(path, &temporary, &condition).await? {
+            Replaced::Done => {
+                // Another device may have written since: only this upload's own ETag says that
+                // the folder holds what this device sent. Without it the next read is whole.
+                let current = self.head(path).await.unwrap_or(Head::Unknown);
+                return Ok(Put::Written(uploaded.filter(|etag| current.is(etag))));
+            }
+            Replaced::Stale => Put::Stale,
+            Replaced::Unsupported => self.write(path, body, &condition).await?,
+        };
+        if let Err(error) = self.discard(&temporary).await {
+            eprintln!("[developer] Cannot delete an unfinished upload: {error}");
+        }
+        Ok(put)
+    }
+
+    /// Moves `temporary` over `path` while `condition` holds.
+    async fn replace(
+        &self,
+        path: &str,
+        temporary: &str,
+        condition: &Condition<'_>,
+    ) -> Result<Replaced> {
+        let url = self.url(temporary)?;
+        let target = self.url(path)?;
+        let request = || {
+            self.request(
+                Method::from_bytes(b"MOVE").expect("valid method"),
+                url.clone(),
+            )
+            .header("Destination", target.as_str())
+            .header(
+                "Overwrite",
+                if matches!(condition, Condition::Absent) {
+                    "F"
+                } else {
+                    "T"
+                },
+            )
+            // Nextcloud deletes the file it replaces; each upload would fill its trash.
+            .header(SKIP_TRASH.0, SKIP_TRASH.1)
+        };
+        let mut moving = request();
+        if let Condition::Matches(etag) = condition {
+            // Some servers ignore `If`: this check leaves them only the moment before the MOVE.
+            if !self.head(path).await?.may_be(etag) {
+                return Ok(Replaced::Stale);
+            }
+            // `If-Match` would name the moved file; only `If` can name the one it replaces.
+            moving = moving.header("If", format!("<{target}> ([{etag}])"));
+        }
+        let send = |request: reqwest::RequestBuilder| async {
+            let response = request
+                .send()
+                .await
+                .map_err(|error| unreachable_folder(error, &url))?;
+            Ok::<_, Error>(response.status())
+        };
+        let mut status = send(moving).await?;
+        if let Condition::Matches(etag) = condition {
+            // Some servers know only lock tokens and refuse every ETag in `If`. Without an ETag
+            // here, the refusal may mean another device wrote the file.
+            if status == StatusCode::PRECONDITION_FAILED && self.head(path).await?.is(etag) {
+                status = send(request()).await?;
+            }
+        }
+        match status {
+            StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(Replaced::Done),
+            StatusCode::PRECONDITION_FAILED => Ok(Replaced::Stale),
+            // Apache behind an HTTPS proxy answers 502: it takes the `https` destination for
+            // another server.
+            StatusCode::METHOD_NOT_ALLOWED
+            | StatusCode::NOT_IMPLEMENTED
+            | StatusCode::BAD_GATEWAY => {
+                eprintln!("[developer] The WebDAV folder answered {status} to MOVE, so the file is written in place");
+                Ok(Replaced::Unsupported)
+            }
+            status => Err(refused(status, &url)),
+        }
+    }
+
+    async fn head(&self, path: &str) -> Result<Head> {
+        let url = self.url(path)?;
+        let response = self
+            .request(Method::HEAD, url.clone())
+            .send()
+            .await
+            .map_err(|error| unreachable_folder(error, &url))?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(Head::Missing);
+        }
+        Ok(response
+            .headers()
+            .get(header::ETAG)
+            .filter(|_| response.status().is_success())
+            .and_then(|value| value.to_str().ok())
+            .map_or(Head::Unknown, |etag| Head::Tag(etag.to_owned())))
+    }
+
+    async fn write(&self, path: &str, body: Vec<u8>, condition: &Condition<'_>) -> Result<Put> {
         let url = self.url(path)?;
         let request = match condition {
             Condition::Absent => self
@@ -223,7 +372,7 @@ impl Folder {
                 .header(header::IF_NONE_MATCH, "*"),
             Condition::Matches(etag) => self
                 .request(Method::PUT, url.clone())
-                .header(header::IF_MATCH, etag),
+                .header(header::IF_MATCH, *etag),
             Condition::Any => self.request(Method::PUT, url.clone()),
         };
         let response = request
@@ -406,8 +555,21 @@ impl Folder {
 
     pub(crate) async fn delete(&self, path: &str) -> Result<()> {
         let url = self.url(path)?;
-        let response = self
+        self.remove(self.request(Method::DELETE, url.clone()), url)
+            .await
+    }
+
+    /// Deletes an unfinished upload without keeping it in Nextcloud's trash.
+    pub(crate) async fn discard(&self, path: &str) -> Result<()> {
+        let url = self.url(path)?;
+        let request = self
             .request(Method::DELETE, url.clone())
+            .header(SKIP_TRASH.0, SKIP_TRASH.1);
+        self.remove(request, url).await
+    }
+
+    async fn remove(&self, request: reqwest::RequestBuilder, url: Url) -> Result<()> {
+        let response = request
             .send()
             .await
             .map_err(|error| unreachable_folder(error, &url))?;

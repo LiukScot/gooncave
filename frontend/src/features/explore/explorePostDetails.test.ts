@@ -3,17 +3,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  exploreDetailTags: vi.fn()
+  exploreDetailTags: vi.fn(),
+  explorePost: vi.fn()
 }));
 
 vi.mock('@/api', () => ({
-  api: { exploreDetailTags: mocks.exploreDetailTags },
+  api: { exploreDetailTags: mocks.exploreDetailTags, explorePost: mocks.explorePost },
   API_BASE: '/api'
 }));
 
 import {
   loadFurAffinityGridPreview,
   loadExplorePostDetails,
+  postRemoved,
   preloadAdjacentFurAffinityImages,
   preloadFurAffinityImage
 } from './explorePostDetails';
@@ -69,6 +71,34 @@ afterEach(() => {
   vi.clearAllMocks();
   imageSources.length = 0;
   images.length = 0;
+});
+
+it('checks for removed posts one at a time on each site, even after a failed check', async () => {
+  const answers: Array<(answer: Error | null) => void> = [];
+  mocks.explorePost.mockImplementation(
+    () =>
+      new Promise((resolve, reject) => {
+        answers.push((error) => (error ? reject(error) : resolve({})));
+      })
+  );
+  const asked = () => mocks.explorePost.mock.calls.map(([site, id]) => `${site}:${id}`);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+  const first = postRemoved({ siteId: 'slow', remoteId: '1' });
+  const second = postRemoved({ siteId: 'slow', remoteId: '2' });
+  const other = postRemoved({ siteId: 'quick', remoteId: '1' });
+  await vi.waitFor(() => expect(asked()).toEqual(['slow:1', 'quick:1']));
+
+  answers[1](null);
+  await expect(other).resolves.toBe(false);
+  expect(asked()).toHaveLength(2);
+
+  answers[0](new Error('The site is offline'));
+  await expect(first).resolves.toBe(false);
+  await vi.waitFor(() => expect(asked()).toEqual(['slow:1', 'quick:1', 'slow:2']));
+  answers[2](Object.assign(new Error('Post not found'), { status: 404 }));
+  await expect(second).resolves.toBe(true);
+  warn.mockRestore();
 });
 
 describe('FurAffinity detail preloading', () => {

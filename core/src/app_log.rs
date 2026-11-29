@@ -35,8 +35,9 @@ const MAX_REPORT_LINES: usize = 200;
 const DATABASE_WAIT: Duration = Duration::from_secs(2);
 
 static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-/// Whether anything is written to the log. Turned off from Settings → Report issue, and kept off
-/// by a file in the data folder, so it holds for this device only. Off, lines still reach stderr.
+/// Whether anything is logged. Turned off from Settings → Report issue, and kept off by a file in
+/// the data folder, so it holds for this device only. Off, lines do not reach stderr either: a
+/// Linux desktop keeps what its apps print there, uncleaned, in the system log.
 static LOGGING: AtomicBool = AtomicBool::new(true);
 const LOG_OFF_FILE: &str = "log-off";
 static WRITING: Mutex<Repeats> = Mutex::new(Repeats {
@@ -116,10 +117,11 @@ pub fn start(data_directory: &Path) {
     let mut first = false;
     DIRECTORY.get_or_init(|| {
         first = true;
+        // Before the folder is set, so no other thread writes a line with logs off.
+        LOGGING.store(logging_kept_on(data_directory), Ordering::Relaxed);
         data_directory.to_owned()
     });
     if first {
-        LOGGING.store(logging_kept_on(data_directory), Ordering::Relaxed);
         log_crashes();
         write_line(&format!(
             "GoonCave {} ({}) started on {}",
@@ -127,6 +129,12 @@ pub fn start(data_directory: &Path) {
             commit(),
             platform()
         ));
+        if crate::booru_http::local_sites_allowed() {
+            write_line(&format!(
+                "[developer] {} is on: booru sites on this computer are allowed, for tests only",
+                crate::booru_http::LOCAL_SITES
+            ));
+        }
     }
 }
 
@@ -135,6 +143,9 @@ pub fn start(data_directory: &Path) {
 fn log_crashes() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
+        if !LOGGING.load(Ordering::Relaxed) {
+            return;
+        }
         let payload = panic.payload();
         let message = payload
             .downcast_ref::<&str>()
@@ -152,6 +163,14 @@ fn log_crashes() {
     }));
 }
 
+/// What `eprintln!` does with a line.
+pub fn print(line: &str) {
+    if LOGGING.load(Ordering::Relaxed) {
+        std::eprintln!("{line}");
+        record(line);
+    }
+}
+
 pub fn record(message: &str) {
     write_line(&clean(message));
 }
@@ -161,6 +180,8 @@ fn logging_kept_on(directory: &Path) -> bool {
 }
 
 fn set_logging(directory: Option<&Path>, on: bool) -> io::Result<()> {
+    // Once this returns, no line that was already on its way reaches the file.
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(directory) = directory {
         let marker = directory.join(LOG_OFF_FILE);
         match (on, fs::remove_file(&marker)) {
@@ -184,17 +205,16 @@ fn repeat_note(count: u32) -> String {
 }
 
 fn write_line(text: &str) {
-    if !LOGGING.load(Ordering::Relaxed) {
-        return;
-    }
     let Some(directory) = DIRECTORY.get() else {
         return;
     };
-    let written = write_unless_repeated(
-        directory,
-        &mut WRITING.lock().unwrap_or_else(PoisonError::into_inner),
-        text,
-    );
+    let written = {
+        let mut repeats = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        if !LOGGING.load(Ordering::Relaxed) {
+            return;
+        }
+        write_unless_repeated(directory, &mut repeats, text)
+    };
     // Outside the lock: a broken stderr panics here, and the panic hook writes to the log.
     if let Err(error) = written {
         std::eprintln!("Cannot write the app log: {error}");

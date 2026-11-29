@@ -8,6 +8,8 @@ import UIKit
 public typealias Signal = @convention(c) () -> Void
 /// Starts a pass of the core; true for a processing task, which may run for minutes.
 public typealias Launched = @convention(c) (Bool) -> Void
+/// Adds a line to the app log through the Rust core, unless logs are off.
+public typealias Log = @convention(c) (UnsafePointer<CChar>) -> Void
 
 private let refreshIdentifier = "app.gooncave.ios.refresh"
 private let processingIdentifier = "app.gooncave.ios.processing"
@@ -25,6 +27,14 @@ private var continuedStopped: Signal?
 private var continuedIdentifier: String?
 /// The time iOS gives to upload the last changes after the app leaves the screen.
 private var uploadTask: UIBackgroundTaskIdentifier = .invalid
+/// Set at launch, before anything in this library logs.
+private var addToLog: Log?
+
+/// Use this instead of `NSLog`, which writes to the system log even with logs off.
+func logLine(_ line: String) {
+    guard let addToLog else { return }
+    line.withCString { addToLog($0) }
+}
 
 private func endUpload() {
     guard uploadTask != .invalid else { return }
@@ -44,7 +54,7 @@ private func scheduleBackgroundTasks() {
         do {
             try BGTaskScheduler.shared.submit(request)
         } catch {
-            NSLog("[developer] Cannot schedule %@: %@", request.identifier, error.localizedDescription)
+            logLine("[developer] Cannot schedule \(request.identifier): \(error.localizedDescription)")
         }
     }
 }
@@ -57,9 +67,12 @@ private func complete(_ tasks: [BGTask], success: Bool) {
 /// Registers what iOS runs for the refresh and processing tasks, and schedules them whenever the
 /// app goes to the background. iOS needs this before the app finishes launching. `launched` runs a
 /// pass of the core, `expired` drops it (a sync it started resumes at the next wake), `cancelled` stops the sync a continued task shows,
-/// `left` uploads the last changes when the app leaves the screen.
+/// `left` uploads the last changes when the app leaves the screen, `log` adds a line to the app log.
 @_cdecl("gooncave_background_register")
-public func backgroundRegister(_ launched: Launched, _ expired: Signal, _ cancelled: Signal, _ left: Signal) {
+public func backgroundRegister(
+    _ launched: Launched, _ expired: Signal, _ cancelled: Signal, _ left: Signal, _ log: Log
+) {
+    addToLog = log
     for identifier in [refreshIdentifier, processingIdentifier] {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
             launchedTasks.append(task)
@@ -126,7 +139,7 @@ public func continuedBegin(_ title: UnsafePointer<CChar>, _ subtitle: UnsafePoin
         do {
             try BGTaskScheduler.shared.submit(request)
         } catch {
-            NSLog("[developer] Cannot continue the favorites sync in the background: %@", error.localizedDescription)
+            logLine("[developer] Cannot continue the favorites sync in the background: \(error.localizedDescription)")
         }
     }
 }

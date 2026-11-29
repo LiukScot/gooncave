@@ -1,12 +1,11 @@
-/// Prints to stderr and adds the line to the app log. Being declared first, it replaces the
-/// standard `eprintln!` in every module of this crate; the desktop and iPhone shells import it.
+/// Prints to stderr and adds the line to the app log, unless logs are off. Being declared first,
+/// it replaces the standard `eprintln!` in every module of this crate; the desktop and iPhone
+/// shells import it.
 #[macro_export]
 macro_rules! eprintln {
-    ($($argument:tt)*) => {{
-        let line = format!($($argument)*);
-        ::std::eprintln!("{line}");
-        $crate::app_log::record(&line);
-    }};
+    ($($argument:tt)*) => {
+        $crate::app_log::print(&format!($($argument)*))
+    };
 }
 
 pub mod app_log;
@@ -26,6 +25,7 @@ pub mod decoder;
 mod duplicate_policy;
 mod duplicates;
 mod explore;
+mod explore_copies;
 mod favorite_library;
 mod favorite_links;
 mod favorites;

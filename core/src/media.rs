@@ -14,6 +14,8 @@ const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "avif",
 ];
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "avi", "mkv", "webm", "wmv", "flv", "m4v"];
+/// Videos AVFoundation, which reads them on iPhone, does not open.
+const AVFOUNDATION_UNREADABLE: &[&str] = &["webm", "mkv", "avi", "wmv", "flv"];
 // Same limit as the reference scanner: one unreadable file must not stall a scan.
 pub(crate) const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const THUMB_BOX: u32 = 400;
@@ -94,6 +96,20 @@ pub fn detect_kind(path: &Path) -> Option<MediaKind> {
     } else {
         None
     }
+}
+
+/// The lowercase extensions of the videos this device cannot read a frame of.
+pub(crate) fn unreadable_extensions() -> &'static [&'static str] {
+    if crate::decoder::get().is_some() {
+        AVFOUNDATION_UNREADABLE
+    } else {
+        &[]
+    }
+}
+
+/// Whether this device cannot read a frame of the file because of its format.
+pub(crate) fn unreadable(path: &Path) -> bool {
+    extension(path).is_some_and(|extension| unreadable_extensions().contains(&extension.as_str()))
 }
 
 pub fn is_gif(path: &Path) -> bool {
@@ -376,12 +392,14 @@ fn flat(samples: &[u8]) -> bool {
 }
 
 /// Writes the grid thumbnail into `directory`, named from `hint` and the rule that produced it.
+/// Without `motion`, a GIF gets only its poster; its tile asks for the video.
 pub async fn thumbnail(
     path: &Path,
     kind: MediaKind,
     probe: Probe,
     directory: &Path,
     hint: &str,
+    motion: bool,
 ) -> Result<PathBuf> {
     tokio::fs::create_dir_all(directory).await?;
     let crop = kind == MediaKind::Image && is_strip(probe.width, probe.height);
@@ -449,7 +467,7 @@ pub async fn thumbnail(
             return Err(Error::Storage("No thumbnail frame could be decoded".into()));
         }
     }
-    let target = if let Some(motion_name) = motion_thumbnail_name(&name) {
+    let target = if let Some(motion_name) = motion_thumbnail_name(&name).filter(|_| motion) {
         let video = directory.join(&motion_name);
         let pending = directory.join(format!(".partial-{}-{motion_name}", uuid::Uuid::new_v4()));
         let encoded = async {
@@ -786,9 +804,16 @@ mod tests {
             .expect("FFmpeg must be installed to run the media tests");
         assert!(status.success());
         let probe = probe(&path, MediaKind::Video).await.unwrap();
-        let thumb = thumbnail(&path, MediaKind::Video, probe, directory.path(), "intro")
-            .await
-            .unwrap();
+        let thumb = thumbnail(
+            &path,
+            MediaKind::Video,
+            probe,
+            directory.path(),
+            "intro",
+            true,
+        )
+        .await
+        .unwrap();
         let frame = image::open(thumb).unwrap().to_rgb8();
         let [red, green, blue] = frame.get_pixel(frame.width() / 2, frame.height() / 2).0;
         assert!(
@@ -821,9 +846,16 @@ mod tests {
             .await
             .unwrap();
         assert!(seek < 1.5, "the middle ({middle}) is flat, got {seek}");
-        let thumb = thumbnail(&path, MediaKind::Video, probe, directory.path(), "fade")
-            .await
-            .unwrap();
+        let thumb = thumbnail(
+            &path,
+            MediaKind::Video,
+            probe,
+            directory.path(),
+            "fade",
+            true,
+        )
+        .await
+        .unwrap();
         assert!(thumb.to_string_lossy().ends_with(PICKED_THUMB_SUFFIX));
     }
 
@@ -864,9 +896,16 @@ mod tests {
 
         let probe = probe(&path, MediaKind::Image).await.unwrap();
         assert_eq!((probe.width, probe.height), (Some(120), Some(80)));
-        let thumb = thumbnail(&path, MediaKind::Image, probe, directory.path(), "loop")
-            .await
-            .unwrap();
+        let thumb = thumbnail(
+            &path,
+            MediaKind::Image,
+            probe,
+            directory.path(),
+            "loop",
+            true,
+        )
+        .await
+        .unwrap();
         assert!(std::fs::read(thumb).unwrap().starts_with(&[0xff, 0xd8]));
         assert_eq!(average_hash(&path).await.unwrap().len(), 16);
         let png = tagging_image(&path, MediaKind::Image, None).await.unwrap();

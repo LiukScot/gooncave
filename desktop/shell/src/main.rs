@@ -5,12 +5,12 @@
 //! - out `{"id": n, "fetch": {…}}`, `{"id": n, "file": {…}}` and `{"id": n, "signIn": {…}}` for the hidden browser,
 //!   answered in with `{"id": n, "ok": …}` or `{"id": n, "error": "unreachable" | "closed"}`;
 //! - out `{"failed": {"title", "detail"}}` before exiting when the core cannot run;
-//! - in `{"log": "line"}` adds a line of the window process to the app log.
+//! - in `{"log": "line"}` prints a line of the window process and adds it to the app log, unless
+//!   logs are off;
 //! - in `{"close": true}`, or the end of stdin, uploads the last sync changes and exits.
 //!
 //! Anything else the core prints goes to stderr.
 use gooncave_core::{
-    app_log,
     browser::{
         cookie_domain, cookie_pairs, media_origin, origin, site, Browser, FilePage, Page, Pending,
         CHALLENGED, FETCH, FETCH_FILE, STOPPED, UNREACHABLE, USERNAME,
@@ -260,7 +260,10 @@ async fn read_window(remote: Arc<Remote>, close: mpsc::Sender<()>) {
             Ok(Some(line)) => match serde_json::from_str::<Value>(&line) {
                 Ok(message) if message.get("close").is_some() => break,
                 Ok(message) if message.get("log").is_some() => {
-                    app_log::record(message["log"].as_str().unwrap_or("unreadable log line"));
+                    eprintln!(
+                        "{}",
+                        message["log"].as_str().unwrap_or("unreadable log line")
+                    );
                 }
                 Ok(message) => remote.answer(message),
                 Err(error) => eprintln!("The GoonCave window sent an unreadable line: {error}"),

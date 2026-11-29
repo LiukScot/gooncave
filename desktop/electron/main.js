@@ -26,11 +26,13 @@ const send = (message) => {
   if (core?.stdin.writable) core.stdin.write(`${JSON.stringify(message)}\n`);
 };
 
-// Settings → Report issue shows the core's log, so this process's errors go there too.
+// The core prints this process's errors and adds them to its log, unless logs are off. Without a
+// running core they are printed here: only the core knows whether logs are off, and these lines
+// say why it did not start or how it ended.
 const printError = console.error;
 console.error = (...parts) => {
-  printError(...parts);
-  send({ log: parts.join(' ') });
+  if (core?.stdin.writable) send({ log: parts.join(' ') });
+  else printError(...parts);
 };
 
 const failAndQuit = (title, detail) => {

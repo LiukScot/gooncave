@@ -19,7 +19,7 @@ use std::{
 };
 use tokio::sync::{watch, Notify};
 
-use crate::favorite_library::{import, remove_local};
+use crate::favorite_library::{import, remove_local, Imported};
 /// How far a sync reads each site's favorites.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Mode {
@@ -83,6 +83,27 @@ fn set_pending(c: &rusqlite::Connection, site: &str, id: &str, pending: bool) ->
         )?;
     }
     Ok(())
+}
+/// Whether the person still wants a favorite whose import is owed: removing it clears the record.
+async fn is_pending(db: &Database, site: &str, id: &str) -> Result<bool> {
+    let (site, id) = (site.to_owned(), id.to_owned());
+    db.call(move |c| {
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_favorites WHERE user_id=?1 AND site_id=?2 AND remote_id=?3)",
+            params![OWNER_ID, site, id],
+            |r| r.get(0),
+        )?)
+    })
+    .await
+}
+/// Imports an owed favorite. `None` when the person removed it meanwhile.
+async fn import_pending<'a>(
+    db: &'a Database,
+    t: &Transport,
+    site: &Site,
+    id: &str,
+) -> Result<Option<Imported<'a>>> {
+    import(db, t, site, id, None, || is_pending(db, &site.id, id)).await
 }
 pub(crate) struct Job {
     state: Mutex<Value>,
@@ -488,24 +509,22 @@ async fn sync_site(
             p["total"] = json!(seen.len());
             p["stage"] = json!("downloading");
             {
-                let _guard = db.favorites.writes.lock().await;
-                let removed = db
-                    .favorites
-                    .changes
-                    .lock()
-                    .map_err(|_| Error::Storage("Favorites change lock poisoned.".into()))?
-                    .get(&(remote::provider(site), id.clone()))
-                    == Some(&true);
-                let imported = if removed {
-                    Ok((String::new(), false))
-                } else {
-                    import(db, t, site, &id, Some(post)).await
+                let kept = || async {
+                    Ok(db
+                        .favorites
+                        .changes
+                        .lock()
+                        .map_err(|_| Error::Storage("Favorites change lock poisoned.".into()))?
+                        .get(&(remote::provider(site), id.clone()))
+                        != Some(&true))
                 };
-                match imported {
-                    Ok((file_id, added)) => {
-                        if added {
+                match import(db, t, site, &id, Some(post), kept).await {
+                    Ok(imported) => {
+                        let added = imported.as_ref().is_some_and(|imported| imported.added);
+                        if let Some(imported) = imported.filter(|imported| imported.added) {
                             if let Err(error) =
-                                crate::originals::free_imported_favorite(db, &file_id).await
+                                crate::originals::free_imported_favorite(db, &imported.file_id)
+                                    .await
                             {
                                 eprintln!("Cannot free the original of favorite {id}: {error}");
                             }
@@ -607,7 +626,8 @@ async fn apply_favorite(db: &Database, t: &Transport, site: &Site, id: &str) -> 
     Ok(())
 }
 /// Finishes the favorites that were requested but whose import never completed, for instance
-/// because the app closed right after the tap. A failure keeps the row for the next start.
+/// because the app closed right after the tap. A failure keeps the row for the next start,
+/// unless no later try can work: the site deleted the post, or it has no file to save.
 pub(crate) async fn resume_pending(db: &Database, t: &Transport) {
     let rows = db
         .call(|c| {
@@ -634,11 +654,32 @@ pub(crate) async fn resume_pending(db: &Database, t: &Transport) {
     }
 }
 async fn resume_one(db: &Database, t: &Transport, site_id: &str, id: &str) -> Result<()> {
-    let _guard = db.favorites.writes.lock().await;
+    let writes = db.favorites.writes.lock().await;
+    // The person removed it since the list was read.
+    if !is_pending(db, site_id, id).await? {
+        return Ok(());
+    }
+    // Held until the record is cleared, so a new request for the same post keeps its own.
+    let _imported;
     // The site was removed from Accounts: nothing left to finish.
     if let Some(site) = boorus::site(db, site_id.into()).await? {
-        apply_favorite(db, t, &site, id).await?;
-        import(db, t, &site, id, None).await?;
+        let applied = apply_favorite(db, t, &site, id).await;
+        drop(writes);
+        let finished = match applied {
+            Ok(()) => import_pending(db, t, &site, id).await,
+            Err(error) => Err(error),
+        };
+        match finished {
+            Ok(None) => return Ok(()),
+            Ok(imported) => _imported = imported,
+            Err(error)
+                if matches!(error, Error::Gone(_))
+                    || crate::favorite_library::cannot_save(&error) =>
+            {
+                eprintln!("Favorite {id} on {site_id} is not tried again: {error}");
+            }
+            Err(error) => return Err(error),
+        }
     }
     let (key, post) = (site_id.to_owned(), id.to_owned());
     db.call(move |c| set_pending(c, &key, &post, false)).await
@@ -661,7 +702,7 @@ async fn favorite(
             crate::booru_http::url(raw)?;
         }
     }
-    let _guard = db.favorites.writes.lock().await;
+    let writes = db.favorites.writes.lock().await;
     let t = Transport::default();
     let (key, post) = (site.id.clone(), id.clone());
     db.call(move |c| set_pending(c, &key, &post, true)).await?;
@@ -671,8 +712,22 @@ async fn favorite(
         db.call(move |c| set_pending(c, &key, &post, false)).await?;
         return Err(error);
     }
+    drop(writes);
     // Resolve media from the authenticated post, never from an arbitrary client-supplied URL.
-    let (file_id,_)=import(&db,&t,&site,&id,None).await.map_err(|_|Error::Remote("The remote favorite was saved, but its local copy could not be imported. It will be retried when the app next starts, or use Sync favorites in Accounts.".into()))?;
+    let imported = import_pending(&db, &t, &site, &id).await.map_err(|error| {
+        eprintln!("[developer] Favorite {id} on {} could not be imported: {error}", site.id);
+        Error::Remote("The remote favorite was saved, but its local copy could not be imported. It will be retried when the app next starts, or use Sync favorites in Accounts.".into())
+    })?;
+    let Some(Imported {
+        file_id,
+        writes: _writes,
+        ..
+    }) = imported
+    else {
+        return Err(Error::Gone(
+            "This favorite was removed while its file was downloading.".into(),
+        ));
+    };
     let (key, post) = (site.id.clone(), id.clone());
     db.call(move |c| set_pending(c, &key, &post, false)).await?;
     let vote_error = if v["autoVote"] == true {
@@ -709,6 +764,7 @@ async fn unfavorite(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::booru_http::allows_local_sites;
     use crate::library::NOW;
     use axum::{
         body::{to_bytes, Body},
@@ -1108,16 +1164,21 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let file_url = format!("{base}/file.png");
         let app = axum::Router::new()
-            .route("/favorites.json", axum::routing::post(|| async { Json(json!({})) }))
+            .route(
+                "/favorites.json",
+                axum::routing::post(|| async { Json(json!({})) }),
+            )
             .route("/file.png", axum::routing::get(|| async { PNG }))
             .route(
-                "/posts.json",
+                "/posts/7.json",
                 axum::routing::get(move || {
                     let url = file_url.clone();
                     async move {
-                        Json(json!({"posts":[{"id":7,"file":{"url":url,"ext":"png","width":1,"height":1},
+                        Json(
+                            json!({"id":7,"file":{"url":url,"ext":"png","width":1,"height":1},
                             "preview":{"url":url},"score":{"total":1},"tags":{"general":["x"]},
-                            "pools":[],"relationships":{}}]}))
+                            "pools":[],"relationships":{}}),
+                        )
                     }
                 }),
             );
@@ -1151,5 +1212,236 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+    /// A registered site with favorite 7. The channel says when its file is asked for, and each
+    /// permit of the semaphore lets one request have it.
+    async fn held_download(
+        db: &Database,
+    ) -> (
+        Site,
+        tokio::sync::mpsc::Receiver<()>,
+        std::sync::Arc<tokio::sync::Semaphore>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let post = json!({"id":7,"file":{"url":format!("{base}/file.png"),"ext":"png"},"tags":{"general":["x"]},"pools":[],"relationships":{}});
+        let (asked, asks) = tokio::sync::mpsc::channel(1);
+        let send = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let gate = send.clone();
+        let mut picture = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(64, 64)
+            .write_to(&mut picture, image::ImageFormat::Png)
+            .unwrap();
+        let picture = picture.into_inner();
+        let single = post.clone();
+        let app = axum::Router::new()
+            .route("/favorites.json", post_route())
+            .route(
+                "/posts/{id}",
+                get(move || async move { Json(json!({ "post": single })) }),
+            )
+            .route(
+                "/posts.json",
+                get(move || async move { Json(json!({ "posts": [post] })) }),
+            )
+            .route(
+                "/file.png",
+                get(move || async move {
+                    asked.send(()).await.unwrap();
+                    gate.acquire().await.unwrap().forget();
+                    picture
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let seeded = base.clone();
+        db.call(move |c| {
+            c.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,username,api_key,is_preset,enabled,sort_order,created_at,updated_at) VALUES ('fixture',?1,'Fixture','e621',?2,'fake-user','fake-key',0,1,0,{NOW},{NOW})"), params![OWNER_ID, seeded])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let site = Site {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            engine: "e621".into(),
+            base,
+            username: Some("fake-user".into()),
+            key: Some("fake-key".into()),
+            cookie: None,
+            enabled: true,
+            public: Value::Null,
+        };
+        (site, asks, send)
+    }
+    fn post_route() -> axum::routing::MethodRouter {
+        post(|| async { Json(json!({})) })
+    }
+    /// Files in the library and favorites, as `files,favorites`.
+    async fn saved_counts(db: &Database) -> String {
+        db.call(|c| {
+            Ok(c.query_row(
+                "SELECT (SELECT count(*) FROM files) || ',' || (SELECT count(*) FROM favorite_items)",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap()
+    }
+    #[tokio::test]
+    async fn a_favorite_removed_while_its_file_downloads_stays_removed() {
+        if !allows_local_sites(
+            "favorites::tests::a_favorite_removed_while_its_file_downloads_stays_removed",
+        ) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+        let (site, mut asks, send) = held_download(&db).await;
+        let t = Transport {
+            allow_loopback: true,
+        };
+        for from_sync in [false, true] {
+            db.favorites.changes.lock().unwrap().clear();
+            db.call(|c| set_pending(c, "fixture", "7", true))
+                .await
+                .unwrap();
+            let (worker, site, t) = (db.clone(), site.clone(), t.clone());
+            let import = tokio::spawn(async move {
+                if from_sync {
+                    let mode = Mode::Full {
+                        delete_missing: false,
+                    };
+                    sync_site(&worker, &t, &site, mode, &mut progress(&site)).await
+                } else {
+                    resume_one(&worker, &t, &site.id, "7").await
+                }
+            });
+            asks.recv().await.unwrap();
+            {
+                let _writes =
+                    tokio::time::timeout(Duration::from_secs(5), db.favorites.writes.lock())
+                        .await
+                        .expect("a download kept the other favorite changes waiting");
+                db.call(|c| set_pending(c, "fixture", "7", false))
+                    .await
+                    .unwrap();
+                db.favorites
+                    .changes
+                    .lock()
+                    .unwrap()
+                    .insert(("fixture".into(), "7".into()), true);
+            }
+            send.add_permits(1);
+            import.await.unwrap().unwrap();
+            assert_eq!(saved_counts(&db).await, "0,0", "from sync: {from_sync}");
+        }
+    }
+    #[tokio::test]
+    async fn a_favorite_saved_by_two_requests_at_once_is_saved_once() {
+        if !allows_local_sites(
+            "favorites::tests::a_favorite_saved_by_two_requests_at_once_is_saved_once",
+        ) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+        let (site, mut asks, send) = held_download(&db).await;
+        let t = Transport {
+            allow_loopback: true,
+        };
+        db.call(|c| set_pending(c, "fixture", "7", true))
+            .await
+            .unwrap();
+        let resume = || {
+            let (db, t, site) = (db.clone(), t.clone(), site.id.clone());
+            tokio::spawn(async move { resume_one(&db, &t, &site, "7").await })
+        };
+        let (first, second) = (resume(), resume());
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_secs(5), asks.recv())
+                .await
+                .expect("one download waited for the other")
+                .unwrap();
+        }
+        send.add_permits(2);
+        first.await.unwrap().unwrap();
+        second.await.unwrap().unwrap();
+        assert_eq!(saved_counts(&db).await, "1,1");
+    }
+    #[tokio::test]
+    async fn an_owed_favorite_removed_before_its_turn_is_not_sent_to_the_site() {
+        if !allows_local_sites(
+            "favorites::tests::an_owed_favorite_removed_before_its_turn_is_not_sent_to_the_site",
+        ) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+        let (_, mut asks, send) = held_download(&db).await;
+        send.add_permits(1);
+        let t = Transport {
+            allow_loopback: true,
+        };
+        db.call(|c| decline(c, "fixture", "7", true)).await.unwrap();
+        resume_one(&db, &t, "fixture", "7").await.unwrap();
+        let removed = db
+            .call(|c| declined(c, "fixture", &["7".to_owned()]))
+            .await
+            .unwrap();
+        assert!(!removed.is_empty(), "it was made a favorite again");
+        assert!(asks.try_recv().is_err());
+        assert_eq!(saved_counts(&db).await, "0,0");
+    }
+    #[tokio::test]
+    async fn an_owed_favorite_that_can_never_be_saved_is_dropped_and_other_failures_stay_owed() {
+        use axum::{http::StatusCode, response::IntoResponse, routing::any, Router};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+        // Post 9 was deleted; the site accepts post 8, whose file it no longer has, and refuses
+        // post 7 for another reason.
+        let app = Router::new().fallback(any(|request: Request<Body>| async move {
+            let path = request.uri().path().to_owned();
+            let body = to_bytes(request.into_body(), 1000).await.unwrap();
+            match path.as_str() {
+                "/favorites.json" if body.ends_with(b"post_id=8") => Json(json!({})).into_response(),
+                "/favorites.json" => StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+                "/posts/9.json" => Json(json!({"id": 9, "flags": {"deleted": true}})).into_response(),
+                "/posts/7.json" => Json(json!({"id": 7, "flags": {"deleted": false}, "file": {"url": null}, "tags": {}, "pools": [], "relationships": {}})).into_response(),
+                "/posts.json" => Json(json!({"posts": []})).into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        db.call(move |c| {
+            c.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,username,api_key,is_preset,enabled,sort_order,created_at,updated_at) VALUES ('fixture',?1,'Fixture','e621',?2,'fake-user','fake-key',0,1,0,{NOW},{NOW})"), params![OWNER_ID, base])?;
+            set_pending(c, "fixture", "9", true)?;
+            set_pending(c, "fixture", "8", true)?;
+            set_pending(c, "fixture", "7", true)
+        })
+        .await
+        .unwrap();
+        resume_pending(
+            &db,
+            &Transport {
+                allow_loopback: true,
+            },
+        )
+        .await;
+        server.abort();
+        let owed = db
+            .call(|c| {
+                let mut statement =
+                    c.prepare("SELECT remote_id FROM pending_favorites ORDER BY remote_id")?;
+                let ids = statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(ids)
+            })
+            .await
+            .unwrap();
+        assert_eq!(owed, ["7"]);
     }
 }

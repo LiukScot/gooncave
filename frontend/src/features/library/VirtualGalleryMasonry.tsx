@@ -16,7 +16,6 @@ import { CardVideo } from '@/features/library/CardVideo';
 import { tileRatio } from '@/features/library/masonry';
 import { SelectionLayer } from '@/features/selection/SelectionLayer';
 import { formatDuration } from '@/lib/format';
-import { isIos } from '@/lib/platform';
 import { useAppMenuStore } from '@/stores/appMenuStore';
 
 const THUMB_SIZE = 220;
@@ -316,7 +315,8 @@ const GalleryCard = memo(function GalleryCard({
               width={file.width ?? THUMB_SIZE}
               height={file.height ?? THUMB_SIZE}
               className="gallery-thumb-img rounded"
-              loading="lazy"
+              // Only tiles near the screen exist; lazy loading on WebKit also waited for the
+              // screen itself, so a fast scroll showed them filling in.
               decoding="async"
               fetchPriority="low"
               onLoad={(event) => event.currentTarget.classList.add('is-loaded')}
@@ -330,7 +330,7 @@ const GalleryCard = memo(function GalleryCard({
             className="rounded flex items-center justify-center bg-background h-full"
           >
             <span className="text-muted-foreground text-sm px-3 text-center">
-              {noPreviewReason(file, isIos()) ?? file.mediaType.toLowerCase()}
+              {noPreviewReason(file) ?? file.mediaType.toLowerCase()}
             </span>
           </div>
         )}

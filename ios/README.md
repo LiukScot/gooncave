@@ -133,7 +133,9 @@ verify that taps and scrolling work.
   AVFoundation for thumbnails, sizes and duplicate hashes. GIF tiles play
   a muted H.264 preview near the viewport and keep a still poster for reduced
   motion. AVFoundation does not read WebM, MKV,
-  AVI, WMV or FLV, so those videos have no thumbnail or size on iPhone.
+  AVI, WMV or FLV, so the iPhone makes no thumbnail or size for those videos.
+  A favorite gets its site's preview instead. Automatic
+  tagging skips them too, until sync brings the tags from a computer.
 - The iPhone web view drops the page's downloads, so exporting a backup saves
   no file yet. Where downloads go on iPhone, the Files app or the share sheet,
   is still to be decided.
@@ -166,11 +168,18 @@ verify that taps and scrolling work.
   the events, and a background task keeps the app running while the core
   installs each file. When the phone is full the downloads stop with a message
   in Settings and one file is tried every minute until it fits.
-- Settings → Extra → Face ID lock asks for Face ID, or a code of the person's
-  own, at launch and on every return from the background. The Keychain keeps a
-  salted hash of the code on this device only (`AppLock.swift`,
-  `src-tauri/src/lock.rs`); after five wrong codes each try waits a minute.
-  While the app is not active a plain cover hides it from the app switcher.
+- Settings → Extra → Privacy has two locks, Face ID and Code, each on or off
+  by itself; either one on locks the app at launch, also after iOS closed it, and
+  on a return after five minutes in the background. With both on, either unlocks. Face ID alone has no fallback:
+  turning it on asks for Face ID once, so it works before it locks. Changing a
+  lock while one is on needs Face ID or the code in the last two minutes. The
+  Keychain keeps a salted hash of the code on this device only
+  (`AppLock.swift`, `src-tauri/src/lock.rs`); after five wrong codes each try
+  waits a minute. An app updated from a single lock keeps Face ID on with its
+  code. While the app is not active a plain cover hides it from the app
+  switcher. Its own Face ID prompt does not bring the cover up. When the lock
+  screen asks for Face ID on a return, it is already drawn, and the cover is
+  removed before the prompt appears.
 - Re-signing with KravaSign must keep background tasks working. Check on a
   device that the tasks in `Info.ios.plist` still run after a re-sign.
 - Background tasks on iPhone are slower and have no GPU. The phone processes

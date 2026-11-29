@@ -18,7 +18,8 @@ use tokio::{runtime::Runtime, task::JoinHandle};
 
 type Signal = extern "C" fn();
 type Launched = extern "C" fn(bool);
-type Register = unsafe extern "C" fn(Launched, Signal, Signal, Signal);
+type Log = extern "C" fn(*const c_char);
+type Register = unsafe extern "C" fn(Launched, Signal, Signal, Signal, Log);
 type Finish = unsafe extern "C" fn(bool);
 type Begin = unsafe extern "C" fn(*const c_char, *const c_char);
 type Progress = unsafe extern "C" fn(u64, u64);
@@ -75,7 +76,7 @@ pub fn register() {
         Ok((register, swift)) => {
             if SWIFT.set(swift).is_ok() {
                 // SAFETY: `register` is the Swift function loaded above; the callbacks live forever.
-                unsafe { register(launched, expired, cancelled, left) };
+                unsafe { register(launched, expired, cancelled, left, log) };
                 eprintln!("[developer] Background tasks are registered");
             }
         }
@@ -109,6 +110,12 @@ async fn follow_manual_syncs(database: Database) {
         }
         unsafe { (swift.end)(true) };
     }
+}
+
+/// A line of the Swift library for the app log.
+extern "C" fn log(line: *const c_char) {
+    // SAFETY: Swift passes a null-terminated string that stays valid for this call.
+    eprintln!("{}", unsafe { crate::transfers::text(line) });
 }
 
 /// iOS woke the app for a task: runs one pass, then tells iOS it is done. `long` is a processing
