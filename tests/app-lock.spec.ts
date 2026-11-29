@@ -7,12 +7,26 @@ test.use({
   userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'
 });
 
-type Lock = { code: string | null; face: boolean; faceWorks: boolean; stateFails: boolean; biometricAsks: number };
+type Lock = {
+  code: string | null;
+  face: boolean;
+  faceWorks: boolean;
+  stateFails: boolean;
+  biometricAsks: number;
+  /** Frames that had the lock screen before the last Face ID request. */
+  framesLocked: number;
+};
 
 /** Stands in for the iPhone app: its IPC answers like `AppLock.swift`. */
 const iphone = async (page: Page, start: { code?: string; face?: boolean; faceWorks?: boolean; stateFails?: boolean }) => {
   await page.addInitScript((initial: Lock) => {
     const lock = { ...initial };
+    let frames = 0;
+    const countFrame = () => {
+      frames = document.querySelector('.app-lock') ? frames + 1 : 0;
+      requestAnimationFrame(countFrame);
+    };
+    requestAnimationFrame(countFrame);
     Object.assign(window, {
       isTauri: true,
       gooncaveLock: lock,
@@ -38,6 +52,7 @@ const iphone = async (page: Page, start: { code?: string; face?: boolean; faceWo
               return { face: lock.face };
             case 'biometric':
               lock.biometricAsks += 1;
+              lock.framesLocked = frames;
               return lock.faceWorks ? { ok: true } : { ok: false, fallback: true };
           }
           throw new Error(`Unknown action ${args.action}`);
@@ -50,7 +65,8 @@ const iphone = async (page: Page, start: { code?: string; face?: boolean; faceWo
     face: start.face ?? false,
     faceWorks: start.faceWorks ?? false,
     stateFails: start.stateFails ?? false,
-    biometricAsks: 0
+    biometricAsks: 0,
+    framesLocked: 0
   });
 };
 
@@ -103,6 +119,19 @@ test('the lock asks for Face ID at launch, takes only the right code, and locks 
   await awayFor(page, 5);
   await expect(lock).toBeVisible();
   await expect.poll(() => lockState(page).then((lock) => lock.biometricAsks)).toBe(2);
+});
+
+test('a return asks for Face ID only once the lock screen is drawn', async ({ page }) => {
+  // The iPhone removes its cover on that request: a page still without its lock would show the app.
+  await iphone(page, { face: true, faceWorks: true });
+  await page.goto('/app/gallery');
+  const lock = page.getByRole('dialog', { name: 'GoonCave is locked' });
+  await expect.poll(() => lockState(page).then((state) => state.biometricAsks)).toBe(1);
+  await expect(lock).toBeHidden();
+  await awayFor(page, 6);
+  await expect.poll(() => lockState(page).then((state) => state.biometricAsks)).toBe(2);
+  expect((await lockState(page)).framesLocked).toBeGreaterThan(0);
+  await expect(lock).toBeHidden();
 });
 
 test('a code lock alone never asks for Face ID', async ({ page }) => {

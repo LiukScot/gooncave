@@ -14,7 +14,7 @@ const stateSchema = z.object({
   wait: z.number().int().min(0)
 });
 const checkSchema = z.object({ ok: z.boolean(), wait: z.number().int().min(0) });
-const biometricSchema = z.object({ ok: z.boolean(), fallback: z.boolean().optional() });
+const biometricSchema = z.object({ ok: z.boolean(), fallback: z.boolean().optional(), trace: z.string().optional() });
 
 /** Lets the first frame at launch be locked already, before the iPhone answers. */
 const HINT_KEY = 'gooncave.appLock';

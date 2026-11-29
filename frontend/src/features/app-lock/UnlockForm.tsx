@@ -46,6 +46,7 @@ export function UnlockForm({
       const asked = performance.now();
       const answer = await lockApi.biometric();
       const answered = performance.now();
+      const trace = answer.trace ? ` (${answer.trace})` : '';
       if (answer.ok) {
         onUnlocked();
         // Two frames: the first after unlocking is drawn, the second shows it reached the screen.
@@ -53,13 +54,19 @@ export function UnlockForm({
           requestAnimationFrame(() =>
             logDeveloper(
               `${name ?? 'Face ID'} unlocked: it answered ${Math.round(answered - asked)} ms after asking, ` +
-                `and the app was drawn ${Math.round(performance.now() - answered)} ms later.`
+                `and the app was drawn ${Math.round(performance.now() - answered)} ms later${trace}.`
             )
           )
         );
+        return;
       }
-      else if (!answer.fallback) setError(`${name ?? 'Face ID'} did not unlock. Try again${codeLock ? ' or enter your code' : ''}.`);
+      logDeveloper(
+        `${name ?? 'Face ID'} did not unlock: it answered ${Math.round(answered - asked)} ms after asking` +
+          `${answer.fallback ? ', and the code was chosen' : ''}${trace}.`
+      );
+      if (!answer.fallback) setError(`${name ?? 'Face ID'} did not unlock. Try again${codeLock ? ' or enter your code' : ''}.`);
     } catch (err) {
+      logDeveloper(`${name ?? 'Face ID'} did not unlock: ${message(err)}`);
       setError(message(err));
     }
   };
@@ -71,7 +78,8 @@ export function UnlockForm({
       if (asked.current || document.visibilityState !== 'visible') return;
       // Once per showing: a failed Face ID leaves the code field for the person.
       asked.current = true;
-      void askBiometry();
+      // Two frames: the iPhone's cover goes when Face ID is asked, so the lock must be drawn by then.
+      requestAnimationFrame(() => requestAnimationFrame(() => void askBiometry()));
     };
     ask();
     document.addEventListener('visibilitychange', ask);

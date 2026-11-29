@@ -24,8 +24,8 @@ private let uncoverDelay: TimeInterval = 0.35
 private let unlockValidity: TimeInterval = 120
 private let hashRounds: UInt32 = 100_000
 
-/// While GoonCave's own Face ID prompt is up: the lock screen already hides the app, and covering
-/// it too kept the screen blank for the cover's delay after Face ID. Main queue only.
+/// While GoonCave's own Face ID prompt is up, which must not bring the cover back: it would stay
+/// for its delay after Face ID. Main queue only.
 private var asking = false
 
 /// When Face ID or the code last unlocked, and when Face ID last worked; main queue only.
@@ -132,6 +132,8 @@ private func biometry() -> String {
 private final class Cover {
     static let shared = Cover()
     private var view: UIView?
+    private var away = false
+    private var returnedAt: Date?
 
     private init() {
         let center = NotificationCenter.default
@@ -140,7 +142,12 @@ private final class Cover {
         }
         // Leaving for the Home Screen during the prompt: the app switcher must still see nothing.
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            Cover.shared.away = true
             Cover.shared.show()
+        }
+        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            Cover.shared.away = false
+            Cover.shared.returnedAt = Date()
         }
         center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + uncoverDelay) { Cover.shared.hide() }
@@ -164,6 +171,27 @@ private final class Cover {
     func hide() {
         // Back in the background before the delay ran out: keep covering.
         guard UIApplication.shared.applicationState == .active else { return }
+        remove()
+    }
+
+    /// The page asks for Face ID once its lock screen is drawn, so the cover can go. `hide` cannot
+    /// do it: the prompt keeps the app inactive until after Face ID. Returns what it found, for
+    /// the log.
+    func hideForPrompt() -> String {
+        let state: String
+        switch UIApplication.shared.applicationState {
+        case .active: state = "active"
+        case .inactive: state = "inactive"
+        default: state = "in the background"
+        }
+        let covered = view != nil
+        if !away { remove() }
+        let since = returnedAt.map { "\(Int(Date().timeIntervalSince($0) * 1000)) ms after the last return" }
+            ?? "with no return since launch"
+        return "asked \(since), app \(state), cover \(!covered ? "absent" : away ? "kept" : "removed")"
+    }
+
+    private func remove() {
         view?.removeFromSuperview()
         view = nil
     }
@@ -176,7 +204,8 @@ private final class Cover {
 /// - `check` with a code: `{"ok", "wait"}`; `wait` counts the seconds before the next try
 /// - `clear`: `{"code": false}`
 /// - `faceOn`, `faceOff`: `{"face"}`
-/// - `biometric`: `{"ok"}`, with `"fallback": true` when the person chose the code
+/// - `biometric`: `{"ok", "trace"}`, with `"fallback": true` when the person chose the code;
+///   `trace` goes to the log
 /// Changing a lock while one is on needs Face ID or the code in the last two minutes.
 /// Any of them may answer `{"error"}`.
 @_cdecl("gooncave_lock")
@@ -259,27 +288,29 @@ public func appLock(_ request: UnsafePointer<CChar>, _ done: Done, _ context: Un
             // With only the code on, Face ID unlocks nothing until the code has just been entered.
             let counts = faceLock() || readStored() == nil || recentlyUnlocked()
             asking = true
+            let trace = Cover.shared.hideForPrompt()
             authentication.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Unlock GoonCave") { ok, error in
                 DispatchQueue.main.async { asking = false }
                 if ok {
                     // On the main queue before the answer, so a `clear` that follows finds it.
                     return DispatchQueue.main.async {
                         faceWorkedAt = Date()
-                        guard counts else { return reply(done, context, ["ok": false]) }
+                        guard counts else { return reply(done, context, ["ok": false, "trace": trace]) }
                         resetFailures()
                         unlockedAt = Date()
-                        reply(done, context, ["ok": true])
+                        reply(done, context, ["ok": true, "trace": trace])
                     }
                 }
                 switch (error as? LAError)?.code {
                 case .userFallback:
-                    reply(done, context, ["ok": false, "fallback": true])
+                    reply(done, context, ["ok": false, "fallback": true, "trace": trace])
                 case .biometryLockout:
                     reply(done, context, ["error": "\(biometryLabel()) is paused after too many tries. Lock the iPhone, unlock it with its code, then try again."])
                 case .biometryNotAvailable, .biometryNotEnrolled:
                     reply(done, context, ["error": "\(biometryLabel()) is off for GoonCave. Turn it on in iOS Settings → GoonCave."])
                 default:
-                    reply(done, context, ["ok": false, "fallback": false])
+                    let reason = "\(trace), error \((error as NSError?)?.code ?? 0)"
+                    reply(done, context, ["ok": false, "fallback": false, "trace": reason])
                 }
             }
         default:
