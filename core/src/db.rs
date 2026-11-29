@@ -501,6 +501,38 @@ mod tests {
     }
 
     #[test]
+    fn removed_favorites_keep_their_time_and_tell_a_return_from_a_leftover_link() {
+        let position = MIGRATIONS
+            .iter()
+            .position(|(name, _)| name.starts_with("0043_"))
+            .unwrap();
+        let mut connection = Connection::open_in_memory().unwrap();
+        migrate(&mut connection, &MIGRATIONS[..position]).unwrap();
+        connection.execute_batch("
+            INSERT INTO users (id, username, password_hash, library_root, created_at, updated_at) VALUES ('u', 'u', '', '/', '', '');
+            INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
+              VALUES ('site', 'u', 'e621', 'e621', 'https://e621.net', 1, 'E621', 1, 0, '', '');
+            INSERT INTO declined_favorites (user_id, site_id, remote_id, declined_at) VALUES
+              ('u', 'site', '1', '2026-02-01'), ('u', 'site', '2', '2026-02-01'), ('u', 'site', '3', '2026-02-01');
+            INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at) VALUES
+              ('u', 'E621', '2', '/2.png', '2026-01-01', '2026-03-01'), ('u', 'E621', '3', '/3.png', '2026-03-01', '2026-03-01');
+        ").unwrap();
+        migrate(&mut connection, MIGRATIONS).unwrap();
+        let choices: String = connection
+            .query_row(
+                "SELECT group_concat(remote_id || ' ' || choice || ' ' || changed_at, ', ')
+                 FROM (SELECT * FROM favorite_choices ORDER BY remote_id)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            choices,
+            "1 removed 2026-02-01, 2 removed 2026-02-01, 3 refavorited 2026-02-01"
+        );
+    }
+
+    #[test]
     fn tags_from_far_fluffle_matches_are_removed_unless_a_trusted_match_backs_them() {
         let position = MIGRATIONS
             .iter()
