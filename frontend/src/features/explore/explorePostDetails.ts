@@ -61,16 +61,20 @@ const queueGridPreview = (
   });
 
 const removedChecks = new Map<string, Promise<boolean>>();
+// The last check of each site. A slow site fails many pictures at once, and on FurAffinity
+// each check loads a page ahead of the ones the person opens.
+const lastChecks = new Map<string, Promise<unknown>>();
 
 /**
- * Whether the site no longer has the post, asked once per post. A feed or the cache can still
+ * Whether the site no longer has the post, asked once per post and one at a time per site. A feed or the cache can still
  * hold a post the site deleted later, and its pictures then fail to load.
  */
 export const postRemoved = (post: ExplorePostRef): Promise<boolean> => {
   const key = postKey(post);
   let check = removedChecks.get(key);
   if (!check) {
-    check = api.explorePost(post.siteId, post.remoteId).then(
+    const turn = lastChecks.get(post.siteId) ?? Promise.resolve();
+    check = turn.then(() => api.explorePost(post.siteId, post.remoteId)).then(
       () => false,
       (error: unknown) => {
         if ((error as { status?: number }).status === 404) return true;
@@ -81,6 +85,7 @@ export const postRemoved = (post: ExplorePostRef): Promise<boolean> => {
       }
     );
     removedChecks.set(key, check);
+    lastChecks.set(post.siteId, check);
   }
   return check;
 };

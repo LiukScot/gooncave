@@ -475,7 +475,12 @@ advertise favorites support. Sites without saved account
 credentials are skipped by the default import so they can still be used for browsing.
 
 Downloads are streamed to temporary files and published only after their media
-content is validated. Each download is limited to 500 MiB. Lists are read in
+content is validated. Each download is limited to 500 MiB and ends after 25
+seconds without data, so a slow one goes on while data keeps coming, for up to
+6 hours. API requests, writes and Explore's media still end after 25 seconds
+in all. Other favorite changes do not wait for a download: when it ends, the
+core takes the favorites lock and checks that the post still is a favorite
+before it saves the file. Lists are read in
 pages, with at most 1,000 pages per site. Repeated pages or cursors stop the
 import with a recovery message. Already imported files are skipped when they
 still exist; missing copies are downloaded again. FurAffinity page requests are
@@ -490,7 +495,7 @@ browser engine with the core (Electron's on the desktop, WebKit on iPhone): requ
 run as `fetch()` calls inside a hidden page of that site, with the saved
 session cookies (`a` and `b`, or `user_id` and `pass_hash`) added to its cookie
 store, and a window shows the check when Cloudflare asks the person to complete
-one; on the iPhone the page's `cf-mitigated: challenge` header marks it in any language. FurAffinity's picture hosts (`t.`, `d.`, `a.furaffinity.net`) show the same check: the core downloads their files directly first and, when the host refuses, fetches them the same way, from a hidden page of the file's own host, as base64. When the iPhone's hidden page is refused too, it opens the picture itself as a page and reads it from there. These pages are spaced at least one second apart. The hidden page loads no
+one; on the iPhone the page's `cf-mitigated: challenge` header marks it in any language. FurAffinity's picture hosts (`t.`, `d.`, `a.furaffinity.net`) show the same check: the core downloads their files directly first and, when the host refuses with anything but a missing file or a fault of its own, fetches them the same way, from a hidden page of the file's own host, as base64. A fault (5xx) is asked again once after 2 seconds, and a host that does not answer in time is not asked again: a browser gets the same answers, and its requests run one at a time with the site's pages. When the iPhone's hidden page is refused too, other than by a fault, it opens the picture itself as a page and reads it from there. These pages are spaced at least one second apart. The hidden page loads no
 pictures, fonts or other sites' scripts, except Cloudflare's check. The desktop
 engine keeps its cookies in Electron's `persist:browser` session, and closes the
 hidden page, with its page process, after a minute without requests or when it

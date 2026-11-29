@@ -9,7 +9,7 @@ use crate::{
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{future::Future, path::Path};
 use tokio::io::AsyncWriteExt;
 const MAX_DOWNLOAD: u64 = 500 * 1024 * 1024;
 /// Moves favorites saved under a site's own id to the preset key the site now has, since lookups
@@ -89,15 +89,58 @@ async fn saved(
     })
     .await
 }
-/// Saves the favorite's file unless the library has it. A file whose original is not on this
-/// device counts as saved: the originals worker decides whether to bring it.
-pub(crate) async fn import(
-    db: &Database,
+/// A favorite whose file is in the library.
+pub(crate) struct Imported<'a> {
+    pub file_id: String,
+    /// Whether this import downloaded it.
+    pub added: bool,
+    /// `favorites.writes`, so the caller can finish before another change.
+    pub writes: tokio::sync::MutexGuard<'a, ()>,
+}
+
+/// Saves the favorite's file unless the library has it. Takes `favorites.writes` itself, but not
+/// while the file downloads: that can take minutes, and every other change would wait. So
+/// `wanted` says, before and after the download, whether the favorite is still one. `None` when
+/// it no longer is.
+pub(crate) async fn import<'a, F: Future<Output = Result<bool>>>(
+    db: &'a Database,
     t: &Transport,
     site: &Site,
     id: &str,
     post: Option<Value>,
-) -> Result<(String, bool)> {
+    wanted: impl Fn() -> F,
+) -> Result<Option<Imported<'a>>> {
+    let mut downloaded = None;
+    loop {
+        let writes = db.favorites.writes.lock().await;
+        let (file_id, added) = match existing(db, site, id, post.as_ref()).await? {
+            Some(file_id) => (file_id, false),
+            None if !wanted().await? => return Ok(None),
+            None => match downloaded.take() {
+                Some(download) => (save(db, site, id, download).await?, true),
+                None => {
+                    drop(writes);
+                    downloaded = Some(fetch(db, t, site, id, post.clone()).await?);
+                    continue;
+                }
+            },
+        };
+        return Ok(Some(Imported {
+            file_id,
+            added,
+            writes,
+        }));
+    }
+}
+
+/// The library file of a favorite, updated with what `post` says. A file whose original is not
+/// on this device counts: the originals worker decides whether to bring it.
+async fn existing(
+    db: &Database,
+    site: &Site,
+    id: &str,
+    post: Option<&Value>,
+) -> Result<Option<String>> {
     if let Some((file_id, path, remote, key)) = saved(db, site, id).await? {
         let provider = remote::provider(site);
         if key != provider {
@@ -110,7 +153,7 @@ pub(crate) async fn import(
         }
         // Every full sync passes through here with the page's posts, which is how files
         // saved before the site info existed get theirs, with no request of their own.
-        if let Some(info) = post.as_ref().and_then(|post| site_info(site, post)) {
+        if let Some(info) = post.and_then(|post| site_info(site, post)) {
             let (id, provider) = (id.to_owned(), remote::provider(site));
             db.call(move |c| {
                 c.execute("UPDATE favorite_items SET site_info=?4 WHERE user_id=?1 AND provider=?2 AND remote_id=?3 AND site_info IS NOT ?4", params![OWNER_ID, provider, id, info])?;
@@ -118,7 +161,7 @@ pub(crate) async fn import(
             })
             .await?;
         }
-        if let Some(post) = post.clone() {
+        if let Some(post) = post.cloned() {
             let (file, id, provider) = (file_id.clone(), id.to_owned(), remote::provider(site));
             db.call(move |c| {
                 Ok(crate::files::save_relations(
@@ -128,16 +171,16 @@ pub(crate) async fn import(
             .await?;
         }
         if remote {
-            return Ok((file_id, false));
+            return Ok(Some(file_id));
         }
         let path = db
             .library()
             .resolve_file(&db.library().root, Path::new(&path))?;
         if tokio::fs::try_exists(path).await? {
-            return Ok((file_id, false));
+            return Ok(Some(file_id));
         }
     }
-    download(db, t, site, id, post).await
+    Ok(None)
 }
 const UNAVAILABLE: &str = "The favorite post is unavailable on the site. It may have been deleted.";
 const NO_FILE: &str =
@@ -227,7 +270,7 @@ pub(crate) async fn adopt(
     site: &Site,
     id: &str,
     part: &Path,
-) -> Result<(String, bool)> {
+) -> Result<String> {
     let extension = part
         .extension()
         .and_then(|s| s.to_str())
@@ -241,33 +284,38 @@ pub(crate) async fn adopt(
         }
         tokio::fs::rename(part, &target).await?;
     }
-    download(db, t, site, id, None).await
+    let download = fetch(db, t, site, id, None).await?;
+    save(db, site, id, download).await
 }
 
-/// Downloads the favorite's file from the site into the library.
-pub(crate) async fn download(
+/// What [`fetch`] got from the site, for [`save`]. Dropping it removes the downloaded file.
+pub(crate) struct Download {
+    plan: Plan,
+    /// The post with the category of each tag.
+    tagged: Value,
+    /// `None` when the file was already in its place.
+    part: Option<tempfile::TempPath>,
+}
+
+/// Downloads the favorite's file from the site next to its place in the library. It changes
+/// nothing there, so it needs no lock.
+pub(crate) async fn fetch(
     db: &Database,
     t: &Transport,
     site: &Site,
     id: &str,
     post: Option<Value>,
-) -> Result<(String, bool)> {
-    let Plan {
-        post,
-        raw,
-        url,
-        kind,
-        root,
-        target,
-        ..
-    } = plan(db, t, site, id, post).await?;
-    let provider = remote::provider(site);
-    if !tokio::fs::try_exists(&target).await? {
+) -> Result<Download> {
+    let plan = plan(db, t, site, id, post).await?;
+    let mut part = None;
+    if !tokio::fs::try_exists(&plan.target).await? {
         let tmp = tempfile::Builder::new()
             .prefix(".favorite-")
-            .tempfile_in(&root)?;
+            .tempfile_in(&plan.root)?;
         let mut file = tokio::fs::File::from_std(tmp.reopen()?);
-        let mut response = t.get(url, engines::headers(site, true)?).await?;
+        let mut response = t
+            .download(plan.url.clone(), engines::headers(site, true)?)
+            .await?;
         if response.content_length().is_some_and(|n| n > MAX_DOWNLOAD) {
             return Err(Error::Remote(
                 "The favorite exceeds the 500 MiB download limit.".into(),
@@ -288,11 +336,45 @@ pub(crate) async fn download(
         file.flush().await?;
         file.sync_all().await?;
         drop(file);
-        if !media::content_matches(tmp.path(), kind).await {
+        if !media::content_matches(tmp.path(), plan.kind).await {
             return Err(Error::Remote(MISMATCH.into()));
         }
-        tmp.persist_noclobber(&target)
-            .map_err(|e| Error::Io(e.error))?;
+        part = Some(tmp.into_temp_path());
+    }
+    // Tags go through the one writer every site's tags use: categories, the vocabulary, the
+    // tags no file should carry.
+    let mut tagged = plan.post.clone();
+    if let Err(error) = crate::explore::with_categories(t, site, id, &mut tagged).await {
+        eprintln!("[developer] {} gave no tag categories for a favorite, so its tags are saved as general until the tag refresh after the next favorites sync: {error}", site.id);
+        crate::site_tags::mark(db, &site.id);
+    }
+    Ok(Download { plan, tagged, part })
+}
+
+/// Adds a downloaded favorite to the library and records it. The caller holds
+/// `favorites.writes` and has checked that it still is a favorite. Returns the file's id.
+pub(crate) async fn save(
+    db: &Database,
+    site: &Site,
+    id: &str,
+    download: Download,
+) -> Result<String> {
+    let Download { plan, tagged, part } = download;
+    let Plan {
+        post,
+        raw,
+        kind,
+        root,
+        target,
+        ..
+    } = plan;
+    let provider = remote::provider(site);
+    if let Some(part) = part {
+        // Another request may have saved the same favorite while this one downloaded it.
+        if !tokio::fs::try_exists(&target).await? {
+            part.persist_noclobber(&target)
+                .map_err(|e| Error::Io(e.error))?;
+        }
     }
     if !media::content_matches(&target, kind).await {
         return Err(Error::Storage(
@@ -336,19 +418,11 @@ pub(crate) async fn download(
     .await?;
     let no_thumbnail = scanned.thumb.is_none();
     let id = id.to_owned();
-    let raw = raw.to_owned();
     let info = site_info(site, &post);
     let source = engines::post_url(site, &id)?;
     let path = target.to_string_lossy().to_string();
     let site_id = site.id.clone();
-    // Tags go through the one writer every site's tags use: categories, the vocabulary, the
-    // tags no file should carry.
-    let mut tagged = post.clone();
     let tag_source = source.clone();
-    if let Err(error) = crate::explore::with_categories(t, site, &id, &mut tagged).await {
-        eprintln!("[developer] {} gave no tag categories for a favorite, so its tags are saved as general until the tag refresh after the next favorites sync: {error}", site.id);
-        crate::site_tags::mark(db, &site.id);
-    }
     let file_id=db.call(move|c| {
         let tx=c.transaction()?;let file_id=library::upsert(&tx,&folder,&scanned)?;
         // The account was removed while this post downloaded: the file stays as a plain library
@@ -381,7 +455,7 @@ pub(crate) async fn download(
             );
         }
     }
-    Ok((file_id, true))
+    Ok(file_id)
 }
 pub(crate) async fn remove_local(db: &Database, site: &Site, id: &str) -> Result<bool> {
     let provider = remote::provider(site);
@@ -526,6 +600,17 @@ mod tests {
         let s = site(format!("http://{}", listener.local_addr().unwrap()));
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (s, task)
+    }
+    async fn import(
+        db: &Database,
+        t: &Transport,
+        site: &Site,
+        id: &str,
+        post: Option<Value>,
+    ) -> Result<(String, bool)> {
+        let imported = super::import(db, t, site, id, post, || async { Ok(true) }).await?;
+        let imported = imported.expect("the favorite is wanted");
+        Ok((imported.file_id, imported.added))
     }
     fn png(dir: &Path) -> Vec<u8> {
         let file = dir.join("fixture.png");

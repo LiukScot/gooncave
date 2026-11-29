@@ -170,7 +170,7 @@ pub(crate) async fn download(
     raw: &str,
 ) -> Result<tempfile::NamedTempFile> {
     let url = t.media_url(raw)?;
-    let mut response = t.get(url, booru_engines::headers(site, true)?).await?;
+    let mut response = t.download(url, booru_engines::headers(site, true)?).await?;
     let image = response
         .headers()
         .get(header::CONTENT_TYPE)

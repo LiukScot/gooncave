@@ -810,7 +810,9 @@ async fn fetch_file(site: &'static Site, origin: &str, url: &str) -> Result<File
             force = true;
             continue;
         }
-        if file.page.status < 400 {
+        // A fault of the host is the same for the picture opened as a page, and opening it keeps
+        // every other request waiting.
+        if file.page.status < 400 || (file.page.status >= 500 && !file.challenged) {
             return Ok(file.page);
         }
         eprintln!(

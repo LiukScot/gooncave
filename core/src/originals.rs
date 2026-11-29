@@ -826,12 +826,28 @@ async fn fetch_locked(
         }
     }
     // Also waits out a sync pass, which links synced files to their favorites.
-    let writes = db.favorites.writes.lock().await;
-    for (site, remote_id) in favorite_posts(db, path).await? {
+    let posts = {
+        let _writes = db.favorites.writes.lock().await;
+        favorite_posts(db, path).await?
+    };
+    for (site, remote_id) in posts {
         let provider = booru_favorites::provider(&site);
-        let imported =
-            favorite_library::download(db, &Transport::default(), &site, &remote_id, None).await;
-        match imported {
+        // Downloaded without the lock, so other favorite changes do not wait for it.
+        let download =
+            favorite_library::fetch(db, &Transport::default(), &site, &remote_id, None).await;
+        let _writes = db.favorites.writes.lock().await;
+        let Some((.., location, path)) = db.call(row.clone()).await? else {
+            return Err(Error::Invalid("File not found.".into()));
+        };
+        if location == "LOCAL" {
+            return Ok(());
+        }
+        let saved = match download {
+            Ok(_) if !is_favorite(db, path, &provider, &remote_id).await? => continue,
+            Ok(download) => favorite_library::save(db, &site, &remote_id, download).await,
+            Err(error) => Err(error),
+        };
+        match saved {
             Ok(_) => {
                 if db
                     .call(row.clone())
@@ -844,7 +860,6 @@ async fn fetch_locked(
             Err(error) => eprintln!("Cannot fetch {sha} from {provider}: {error}"),
         }
     }
-    drop(writes);
     if let Some(folder) = unanswered {
         match from_folder(db, &folder, &sha, size, None).await {
             Ok(Some(true)) => return Ok(()),
@@ -884,6 +899,15 @@ async fn favorite_posts(db: &Database, path: String) -> Result<Vec<(boorus::Site
             Some((site.clone(), remote_id))
         })
         .collect())
+}
+
+/// Whether the file at `path` is still the favorite `remote_id` of `provider`: the person may
+/// have removed it while its file downloaded.
+async fn is_favorite(db: &Database, path: String, provider: &str, remote_id: &str) -> Result<bool> {
+    Ok(favorite_posts(db, path)
+        .await?
+        .iter()
+        .any(|(site, id)| booru_favorites::provider(site) == provider && id == remote_id))
 }
 
 /// The name and extension of the original in the folder, or `None` when the folder does not hold it.
@@ -1336,6 +1360,14 @@ async fn install_transfer(db: &Database, key: &Key<'_>, part: &Path) -> Result<(
             ..
         } => {
             let _writes = db.favorites.writes.lock().await;
+            let Some((_, path)) = remote_row(db, sha).await? else {
+                return Ok(tokio::fs::remove_file(part).await?);
+            };
+            if !is_favorite(db, path, provider, remote_id).await? {
+                return Err(Error::Remote(
+                    "This favorite was removed while its file was downloading.".into(),
+                ));
+            }
             let sites = boorus::sites(db).await?;
             let site = sites
                 .iter()
@@ -2350,6 +2382,7 @@ async fn empty(State(db): State<Database>) -> Result<Json<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::booru_http::allows_local_sites;
 
     /// `REMOTE_MOTION` is shared by the whole test binary; tests that take its permits run one
     /// at a time so they never see each other's.
@@ -3027,8 +3060,10 @@ mod tests {
     }
 
     /// Makes the only file of `device` a favorite of post 7 on a local site, which serves
-    /// `picture`, or answers that the post is gone.
-    async fn favorite_of_a_local_site(device: &Device, picture: Option<Vec<u8>>) {
+    /// `picture`, or answers that the post is gone. With `removed`, the person removes the
+    /// favorite while the picture downloads.
+    async fn favorite_of_a_local_site(device: &Device, picture: Option<Vec<u8>>, removed: bool) {
+        let db = device.db.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = match picture {
@@ -3036,7 +3071,21 @@ mod tests {
                 let post = json!({"post": {"id": 7, "file": {"url": format!("{base}/file.png"), "ext": "png"}, "tags": {}}});
                 Router::new()
                     .route("/posts/{id}", get(move || async move { Json(post) }))
-                    .route("/file.png", get(move || async move { bytes }))
+                    .route(
+                        "/file.png",
+                        get(move || async move {
+                            if removed {
+                                let writes = db.favorites.writes.lock();
+                                let _writes = tokio::time::timeout(Duration::from_secs(5), writes)
+                                    .await
+                                    .expect("the download kept the favorites waiting");
+                                db.call(|c| Ok(c.execute("DELETE FROM favorite_items", [])?))
+                                    .await
+                                    .unwrap();
+                            }
+                            bytes
+                        }),
+                    )
             }
             None => Router::new(),
         };
@@ -3051,40 +3100,14 @@ mod tests {
             .await;
     }
 
-    /// Sites on this computer are allowed for a whole process, so `test` runs itself again in one
-    /// that allows them. Returns whether this is that process.
-    fn allows_local_sites(test: &str) -> bool {
-        if crate::booru_http::local_sites_allowed() {
-            return true;
-        }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                &format!("originals::tests::{test}"),
-                "--exact",
-                "--nocapture",
-            ])
-            .env(crate::booru_http::LOCAL_SITES, "1")
-            .output()
-            .unwrap();
-        let printed = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && printed.contains("1 passed"),
-            "{printed}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        false
-    }
-
     #[tokio::test]
     async fn a_favorite_opens_from_its_site_while_the_sync_folder_does_not_answer() {
-        if !allows_local_sites(
-            "a_favorite_opens_from_its_site_while_the_sync_folder_does_not_answer",
-        ) {
+        if !allows_local_sites("originals::tests::a_favorite_opens_from_its_site_while_the_sync_folder_does_not_answer") {
             return;
         }
         let files = fixtures();
         let b = Device::open(&silent().await, &[("one.png", &files.first)]).await;
-        favorite_of_a_local_site(&b, Some(std::fs::read(&files.first).unwrap())).await;
+        favorite_of_a_local_site(&b, Some(std::fs::read(&files.first).unwrap()), false).await;
         let sha = b.value("SELECT sha256 FROM files").await.unwrap();
         let id = b.value("SELECT id FROM files").await.unwrap();
         free_space_of(&b.db, &Listing::default(), Some(&sha))
@@ -3106,6 +3129,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_favorite_removed_while_its_original_downloads_stays_removed() {
+        if !allows_local_sites(
+            "originals::tests::a_favorite_removed_while_its_original_downloads_stays_removed",
+        ) {
+            return;
+        }
+        let files = fixtures();
+        let b = Device::open(&silent().await, &[("one.png", &files.first)]).await;
+        let picture = std::fs::read(&files.first).unwrap();
+        favorite_of_a_local_site(&b, Some(picture.clone()), true).await;
+        let sha = b.value("SELECT sha256 FROM files").await.unwrap();
+        let id = b.value("SELECT id FROM files").await.unwrap();
+        free_space_of(&b.db, &Listing::default(), Some(&sha))
+            .await
+            .unwrap();
+        b.sql("DELETE FROM sync_folder_originals").await;
+
+        let mut opened = tokio::spawn({
+            let (db, id) = (b.db.clone(), id.clone());
+            async move { fetch(&db, &id).await }
+        });
+        // The site is asked first; the silent folder is then asked again without a limit.
+        while b
+            .value("SELECT remote_id FROM favorite_items")
+            .await
+            .is_some()
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(3), &mut opened).await;
+        // It holds the file until the folder answers.
+        opened.abort();
+        let left =
+            "SELECT location_type || ',' || (SELECT count(*) FROM favorite_items) FROM files";
+        assert_eq!(b.value(left).await.as_deref(), Some("REMOTE,0"));
+
+        // The same for a download the system made.
+        let part = b.db.library().root.join(format!(".favorite-{sha}.png"));
+        std::fs::write(&part, picture).unwrap();
+        let key = format!("{FAVORITE_KEY}{sha}:fixture:7");
+        transfer_finished(&b.db, &key, Outcome::Done(part.clone())).await;
+        assert_eq!(b.value(left).await.as_deref(), Some("REMOTE,0"));
+        assert!(!part.exists());
+    }
+
+    #[tokio::test]
     async fn a_site_with_a_refused_address_does_not_stop_the_sync_folder() {
         let (url, _dav) = serve().await;
         let files = fixtures();
@@ -3115,7 +3184,7 @@ mod tests {
         pass(&a.db).await.unwrap();
 
         let b = Device::open(&url, &[("one.png", &files.first)]).await;
-        favorite_of_a_local_site(&b, None).await;
+        favorite_of_a_local_site(&b, None, false).await;
         assert!(boorus::sites(&b.db).await.is_err());
         let sha = b.value("SELECT sha256 FROM files").await.unwrap();
         let id = b.value("SELECT id FROM files").await.unwrap();
@@ -3132,7 +3201,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_favorite_its_site_lost_still_opens_from_a_slow_sync_folder() {
-        if !allows_local_sites("a_favorite_its_site_lost_still_opens_from_a_slow_sync_folder") {
+        if !allows_local_sites(
+            "originals::tests::a_favorite_its_site_lost_still_opens_from_a_slow_sync_folder",
+        ) {
             return;
         }
         let (url, _dav) = serve().await;
@@ -3160,7 +3231,7 @@ mod tests {
             }
         });
         let b = Device::open(&slow, &[("one.png", &files.first)]).await;
-        favorite_of_a_local_site(&b, None).await;
+        favorite_of_a_local_site(&b, None, false).await;
         let sha = b.value("SELECT sha256 FROM files").await.unwrap();
         let id = b.value("SELECT id FROM files").await.unwrap();
         free_space_of(&b.db, &Listing::default(), Some(&sha))
@@ -3720,7 +3791,7 @@ mod tests {
     async fn freeing_a_favorite_does_not_wait_for_the_sync_folder() {
         let files = fixtures();
         let a = Device::open(&silent().await, &[("liked.png", &files.first)]).await;
-        favorite_of_a_local_site(&a, None).await;
+        favorite_of_a_local_site(&a, None, false).await;
         choose(&a, json!({"keepAll": false})).await;
         let id = a.value("SELECT id FROM files").await.unwrap();
 

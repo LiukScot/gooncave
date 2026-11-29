@@ -14,7 +14,11 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 pub(crate) const MAX_API_BYTES: usize = 8 * 1024 * 1024;
 const NETWORK_CONCURRENCY: usize = 4;
 pub(crate) const USER_AGENT: &str = "GoonCave (https://github.com/LiukScot/gooncave)";
+/// How long a request may take, its answer included, and how long one may go without data.
 const TIMEOUT: Duration = Duration::from_secs(25);
+/// How long the download of a whole file may take. It ends much sooner when its data stops, so
+/// this only ends one from a site that keeps sending almost nothing.
+const LONGEST_DOWNLOAD: Duration = Duration::from_secs(6 * 60 * 60);
 /// Seconds between attempts after a CAPTCHA or a 429; its length is the retry
 /// count. Cloudflare challenges only some requests, so a later one often passes.
 #[cfg(not(test))]
@@ -183,6 +187,27 @@ pub fn local_sites_allowed() -> bool {
     *ALLOWED.get_or_init(|| std::env::var_os(LOCAL_SITES).is_some_and(|value| value == "1"))
 }
 
+/// Sites on this computer are allowed for a whole process, so `test` runs itself again in one
+/// that allows them. Returns whether this is that process.
+#[cfg(test)]
+pub(crate) fn allows_local_sites(test: &str) -> bool {
+    if local_sites_allowed() {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture"])
+        .env(LOCAL_SITES, "1")
+        .output()
+        .unwrap();
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && printed.contains("1 passed"),
+        "{printed}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 pub(crate) fn public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => public_v4(ip),
@@ -253,6 +278,12 @@ fn status_message(status: u16) -> &'static str {
         500..=599 => "The site has a problem of its own and could not answer. Try again later.",
         _ => "The site could not complete the request. Try again later.",
     }
+}
+
+/// Whether a file host's `status` is its own answer, which a browser would get too: the file,
+/// its absence, or a fault of the host. Any other may be Cloudflare refusing GoonCave.
+fn answered_by_host(status: u16) -> bool {
+    matches!(status, 200..=299 | 404 | 410 | 500..=599)
 }
 
 /// A write the site rejected: an outage (by status or by its page) or a rate limit says so, any
@@ -480,6 +511,7 @@ impl Transport {
         let client = Client::builder()
             .user_agent(USER_AGENT)
             .timeout(TIMEOUT)
+            .read_timeout(TIMEOUT)
             .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
@@ -495,9 +527,16 @@ impl Transport {
         Ok(client)
     }
     pub async fn get(&self, target: Url, headers: HeaderMap) -> Result<reqwest::Response> {
-        Ok(self.fetch(target, headers, false).await?.0)
+        Ok(self.fetch(target, headers, false, TIMEOUT).await?.0)
     }
-    /// [`Self::get`]; with `limited`, each attempt also takes one of the shared network slots,
+    /// [`Self::get`] for a whole file: a slow download goes on while its data keeps coming.
+    pub async fn download(&self, target: Url, headers: HeaderMap) -> Result<reqwest::Response> {
+        Ok(self
+            .fetch(target, headers, false, LONGEST_DOWNLOAD)
+            .await?
+            .0)
+    }
+    /// [`Self::get`], taking at most `total`; with `limited`, each attempt also takes one of the shared network slots,
     /// returned with the response so it stays taken while the body downloads. A wait between
     /// attempts gives the slot back, or a site asking for a pause would stall every other one.
     async fn fetch(
@@ -505,6 +544,7 @@ impl Transport {
         mut target: Url,
         headers: HeaderMap,
         limited: bool,
+        total: Duration,
     ) -> Result<(reqwest::Response, Option<SemaphorePermit<'static>>)> {
         if let Some(error) = pausing(&target) {
             return Err(error);
@@ -517,9 +557,41 @@ impl Transport {
         if let Some(site) = crate::browser::get().and_then(|_| crate::browser::media_site(&target))
         {
             let client = self.client(&target).await?;
-            match client.get(target.clone()).headers(headers.clone()).send().await {
-                Ok(response) if response.status().is_success() && paused(&response).is_none() => {
-                    return Ok((response, None));
+            let ask = || {
+                client
+                    .get(target.clone())
+                    .headers(headers.clone())
+                    .timeout(total)
+                    .send()
+            };
+            let mut answer = ask().await;
+            if let Ok(response) = &answer {
+                if response.status().is_server_error() && paused(response).is_none() {
+                    eprintln!(
+                        "[developer] {}'s file host has a problem of its own ({}), so GoonCave asks it once more",
+                        site.name,
+                        response.status().as_u16()
+                    );
+                    tokio::time::sleep(Duration::from_secs(RETRY_DELAYS[0])).await;
+                    answer = ask().await;
+                }
+            }
+            match answer {
+                Ok(response)
+                    if paused(&response).is_none()
+                        && answered_by_host(response.status().as_u16()) =>
+                {
+                    return Ok((checked(response).await?, None));
+                }
+                Err(error) if error.is_timeout() => {
+                    eprintln!(
+                        "[developer] {}'s file host did not answer GoonCave in time (connection: {})",
+                        site.name,
+                        error.is_connect()
+                    );
+                    return Err(remote(
+                        "The site took too long to answer. Try again later.",
+                    ));
                 }
                 Ok(response) => eprintln!(
                     "[developer] {}'s file host answered {} to GoonCave (cf-mitigated: {}), so its browser fetches the file",
@@ -528,9 +600,8 @@ impl Transport {
                     response.headers().get("cf-mitigated").is_some()
                 ),
                 Err(error) => eprintln!(
-                    "[developer] {}'s file host did not answer GoonCave (timeout: {}, connection: {}), so its browser fetches the file",
+                    "[developer] {}'s file host did not answer GoonCave (connection: {}), so its browser fetches the file",
                     site.name,
-                    error.is_timeout(),
                     error.is_connect()
                 ),
             }
@@ -558,6 +629,7 @@ impl Transport {
                 let response = client
                     .get(target.clone())
                     .headers(headers.clone())
+                    .timeout(total)
                     .send()
                     .await
                     .map_err(|_| {
@@ -620,7 +692,7 @@ impl Transport {
         Err(remote("The site could not complete the request."))
     }
     pub async fn bytes(&self, target: Url, headers: HeaderMap, max: usize) -> Result<Vec<u8>> {
-        let (mut response, _slot) = self.fetch(target, headers, true).await?;
+        let (mut response, _slot) = self.fetch(target, headers, true, TIMEOUT).await?;
         if response.content_length().is_some_and(|n| n > max as u64) {
             return Err(remote("The site's response exceeds the supported size."));
         }
@@ -663,6 +735,62 @@ mod tests {
         pace(&page).await;
         pace(&page).await;
         assert!(started.elapsed() >= Duration::from_millis(900));
+    }
+    #[test]
+    fn only_a_refused_file_request_needs_the_browser() {
+        for own in [200, 206, 404, 500, 502, 504, 522] {
+            assert!(answered_by_host(own), "{own}");
+        }
+        for refusal in [301, 401, 403, 429] {
+            assert!(!answered_by_host(refusal), "{refusal}");
+        }
+    }
+    /// Serves one file of 30 bytes: a byte a second, or only its first byte.
+    async fn slow_file(stalls: bool) -> Url {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file.gif", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 4096]).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 30\r\n\r\n0")
+                .await
+                .unwrap();
+            if stalls {
+                std::future::pending::<()>().await;
+            }
+            for _ in 1..30 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if socket.write_all(b"0").await.is_err() {
+                    return;
+                }
+            }
+        });
+        Url::parse(&url).unwrap()
+    }
+    #[tokio::test]
+    async fn a_download_ends_when_its_data_stops_not_while_it_is_slow() {
+        let t = Transport {
+            allow_loopback: true,
+        };
+        let read = |url: Url| async {
+            let mut response = t.download(url, HeaderMap::new()).await.unwrap();
+            let mut size = 0;
+            while let Some(chunk) = response.chunk().await? {
+                size += chunk.len();
+            }
+            Ok::<_, reqwest::Error>(size)
+        };
+        let (slow, stalled) = tokio::join!(
+            read(slow_file(false).await),
+            tokio::time::timeout(TIMEOUT * 2, read(slow_file(true).await))
+        );
+        assert_eq!(slow.unwrap(), 30);
+        assert!(stalled
+            .expect("the stalled download never ended")
+            .unwrap_err()
+            .is_timeout());
     }
     #[test]
     fn a_pause_after_a_429_doubles_and_follows_what_the_site_asks_up_to_a_limit() {
