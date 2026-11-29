@@ -14,6 +14,8 @@ const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "avif",
 ];
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "avi", "mkv", "webm", "wmv", "flv", "m4v"];
+/// Videos AVFoundation, which reads them on iPhone, does not open.
+const AVFOUNDATION_UNREADABLE: &[&str] = &["webm", "mkv", "avi", "wmv", "flv"];
 // Same limit as the reference scanner: one unreadable file must not stall a scan.
 pub(crate) const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const THUMB_BOX: u32 = 400;
@@ -94,6 +96,20 @@ pub fn detect_kind(path: &Path) -> Option<MediaKind> {
     } else {
         None
     }
+}
+
+/// The lowercase extensions of the videos this device cannot read a frame of.
+pub(crate) fn unreadable_extensions() -> &'static [&'static str] {
+    if crate::decoder::get().is_some() {
+        AVFOUNDATION_UNREADABLE
+    } else {
+        &[]
+    }
+}
+
+/// Whether this device cannot read a frame of the file because of its format.
+pub(crate) fn unreadable(path: &Path) -> bool {
+    extension(path).is_some_and(|extension| unreadable_extensions().contains(&extension.as_str()))
 }
 
 pub fn is_gif(path: &Path) -> bool {

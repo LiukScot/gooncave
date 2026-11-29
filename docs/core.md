@@ -314,7 +314,12 @@ with nothing to tag, so an idle app does not hold its memory.
 Stop cancels downloads immediately; in-flight CPU work finishes without
 saving its result. Completed tags and results remain. An unreadable file
 shows an error and does not block the remaining files; turn tagging off and
-on to retry. After 100 file failures the job stops. Restarting resumes an
+on to retry. Videos of a format the device cannot open
+(`media::unreadable_extensions`; WebM, MKV, AVI, WMV and FLV on iPhone) are not
+failures: they are left out of the counts and wait until sync brings results
+from a device that can open them. The same list tells the Gallery, as
+`unreadable`, which videos get no preview from their own frames.
+After 100 file failures the job stops. Restarting resumes an
 enabled job and skips completed files. New files enter after the library scan.
 
 `wd14_results` stores results, including empty results, by file SHA-256 and

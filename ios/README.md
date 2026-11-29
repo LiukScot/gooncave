@@ -134,7 +134,8 @@ verify that taps and scrolling work.
   a muted H.264 preview near the viewport and keep a still poster for reduced
   motion. AVFoundation does not read WebM, MKV,
   AVI, WMV or FLV, so the iPhone makes no thumbnail or size for those videos.
-  A favorite gets its site's preview instead.
+  A favorite gets its site's preview instead. Automatic
+  tagging skips them too, until sync brings the tags from a computer.
 - The iPhone web view drops the page's downloads, so exporting a backup saves
   no file yet. Where downloads go on iPhone, the Files app or the share sheet,
   is still to be decided.

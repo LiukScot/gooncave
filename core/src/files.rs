@@ -75,6 +75,7 @@ pub(crate) fn file_json(row: &Row) -> rusqlite::Result<Value> {
     let thumb: Option<String> = row.get("thumb_path")?;
     let thumb_url = thumb_url(thumb.as_deref());
     let sha: String = row.get("sha256")?;
+    let path: String = row.get("path")?;
     let location: String = row.get("location_type")?;
     let provider_gif = location == "REMOTE" && row.get::<_, bool>("provider_gif")?;
     let preview_problem = thumb
@@ -85,7 +86,7 @@ pub(crate) fn file_json(row: &Row) -> rusqlite::Result<Value> {
         "id": row.get::<_, String>("id")?,
         "folderId": row.get::<_, String>("folder_id")?,
         "locationType": location,
-        "path": row.get::<_, String>("path")?,
+        "path": &path,
         "sizeBytes": row.get::<_, i64>("size_bytes")?,
         "mtime": row.get::<_, String>("mtime")?,
         "sha256": row.get::<_, String>("sha256")?,
@@ -98,6 +99,7 @@ pub(crate) fn file_json(row: &Row) -> rusqlite::Result<Value> {
         "thumbUrl": thumb_url,
         "providerGif": provider_gif,
         "previewProblem": preview_problem,
+        "unreadable": crate::media::unreadable(FsPath::new(&path)),
         "stars": row.get::<_, Option<i64>>("vote_score")?.unwrap_or(0),
         "nextStarAt": row.get::<_, Option<String>>("next_vote_at")?,
         "providers": {},

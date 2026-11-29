@@ -16,7 +16,6 @@ import { CardVideo } from '@/features/library/CardVideo';
 import { tileRatio } from '@/features/library/masonry';
 import { SelectionLayer } from '@/features/selection/SelectionLayer';
 import { formatDuration } from '@/lib/format';
-import { isIos } from '@/lib/platform';
 import { useAppMenuStore } from '@/stores/appMenuStore';
 
 const THUMB_SIZE = 220;
@@ -331,7 +330,7 @@ const GalleryCard = memo(function GalleryCard({
             className="rounded flex items-center justify-center bg-background h-full"
           >
             <span className="text-muted-foreground text-sm px-3 text-center">
-              {noPreviewReason(file, isIos()) ?? file.mediaType.toLowerCase()}
+              {noPreviewReason(file) ?? file.mediaType.toLowerCase()}
             </span>
           </div>
         )}

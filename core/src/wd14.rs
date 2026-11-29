@@ -45,7 +45,7 @@ pub(crate) fn routes() -> Router<Database> {
 pub(crate) async fn status(State(db): State<Database>) -> Result<Json<Value>> {
     let (enabled, total, completed) = db
         .call(|c| {
-            let (total, completed) = wd14_store::counts(c)?;
+            let (total, completed) = wd14_store::counts(c, crate::media::unreadable_extensions())?;
             Ok((wd14_store::enabled(c)?, total, completed))
         })
         .await?;
@@ -257,7 +257,7 @@ async fn process(db: &Database, generation: u64) -> Result<()> {
         (failed, next) = db
             .call(move |c| {
                 let failed = wd14_store::still_untagged(c, &earlier)?;
-                let next = wd14_store::pending(c, &failed)?;
+                let next = wd14_store::pending(c, &failed, crate::media::unreadable_extensions())?;
                 Ok((failed, next))
             })
             .await?;

@@ -134,6 +134,8 @@ export type FileItem = {
   thumbUrl: string | null;
   /** Why a file missing here still has no preview, e.g. its site is not answering. */
   previewProblem?: string | null;
+  /** This device cannot read a frame of this format, so it makes no preview or tags from it. */
+  unreadable?: boolean;
   providerGif?: boolean;
   stars: number;
   /** ISO timestamp of the next allowed vote, null when never voted. */
