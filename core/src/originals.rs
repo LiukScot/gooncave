@@ -265,6 +265,8 @@ pub(crate) struct Job {
     pub(crate) wake: tokio::sync::Notify,
     /// Wakes the preview loop, which waits apart from the originals worker.
     pub(crate) previews_wake: tokio::sync::Notify,
+    /// Wakes the preview loop for a favorite saved here without a thumbnail.
+    pub(crate) favorite_wake: tokio::sync::Notify,
 }
 
 impl Job {
@@ -546,27 +548,30 @@ async fn preview_thumbnail(
     .await
 }
 
-/// Gives a booru favorite missing on this device, which never got a preview here, the post's
-/// preview from its site. Favorites not tried yet go first, so ones that keep failing do not
+/// Gives a booru favorite at `location` that has no preview here the post's preview from its
+/// site. Favorites not tried yet go first, so ones that keep failing do not
 /// hold back the rest; a deleted post or a site no longer in Accounts is not asked again until
 /// a restart. A site that cannot answer is skipped for the rest of the batch. Returns `true` when
 /// more never-tried favorites wait and no site refused, so the caller should ask again at once.
 async fn site_previews(
     db: &Database,
     t: &Transport,
+    location: &'static str,
     sites: impl std::future::Future<Output = Result<Vec<boorus::Site>>>,
 ) -> Result<bool> {
-    // One row per freed favorite without a preview: bounded by the library.
+    // One row per favorite without a preview: bounded by the library.
     let candidates: Vec<(String, String, String)> = db
-        .call(|c| {
+        .call(move |c| {
             let mut s = c.prepare(
                 "SELECT f.sha256, MIN(fav.provider), MIN(fav.remote_id) FROM files f
                  JOIN favorite_items fav ON fav.user_id = ?1 AND fav.file_path = f.path
-                 WHERE f.location_type = 'REMOTE' AND f.thumb_path IS NULL
+                 WHERE f.location_type = ?2 AND f.thumb_path IS NULL
                  GROUP BY f.sha256",
             )?;
             let rows = s
-                .query_map([OWNER_ID], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .query_map([OWNER_ID, location], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
                 .collect::<rusqlite::Result<_>>()?;
             Ok(rows)
         })
@@ -651,7 +656,8 @@ async fn site_previews(
                 let stored = thumb.to_string_lossy().into_owned();
                 db.call(move |c| {
                     c.execute(
-                        &format!("UPDATE files SET thumb_path = ?1, updated_at = {NOW} WHERE sha256 = ?2 AND location_type = 'REMOTE'"),
+                        // The original may have left this device or come back meanwhile.
+                        &format!("UPDATE files SET thumb_path = ?1, updated_at = {NOW} WHERE sha256 = ?2 AND thumb_path IS NULL"),
                         params![stored, sha],
                     )?;
                     Ok(())
@@ -1806,15 +1812,22 @@ async fn move_originals(db: Database) {
     }
 }
 
-/// Gives remote files a preview: the sync folder's thumbnail first, which costs a site nothing,
-/// then a freed favorite's preview from its site. `fresh` lists the folder again instead of
-/// trusting a recent listing. Returns `true` when more favorites wait to be asked at once.
+/// Gives files a preview. A favorite whose original is here without one, such as a WebM on
+/// iPhone, gets its site's first: the folder only gives thumbnails of remote files, so one that
+/// does not answer must not delay it. Remote files take the folder's thumbnail first, which costs
+/// a site nothing, then a freed favorite's preview from its site. `fresh` lists the folder again
+/// instead of trusting a recent listing. Returns `true` when more favorites wait to be asked at
+/// once.
 async fn previews(db: &Database, fresh: bool) -> Result<bool> {
+    let t = Transport::default();
+    // A failure here must not keep the folder's thumbnails away; it is returned at the end.
+    let local = site_previews(db, &t, "LOCAL", boorus::sites(db)).await;
     if let Some(folder) = sync::connected_folder(db).await? {
         let listing = listing(db, &folder, fresh).await?;
         fetch_thumbnails(db, &folder, &listing).await?;
     }
-    site_previews(db, &Transport::default(), boorus::sites(db)).await
+    let remote = site_previews(db, &t, "REMOTE", boorus::sites(db)).await?;
+    Ok(local? || remote)
 }
 
 /// Fetches previews apart from moving originals: a long download must not keep gallery tiles
@@ -1837,12 +1850,13 @@ async fn fetch_previews(db: Database) {
         // A finished sync may have brought thumbnails the last listing does not show.
         fresh = tokio::select! {
             _ = db.originals.previews_wake.notified() => true,
+            _ = db.originals.favorite_wake.notified() => false,
             _ = tokio::time::sleep(PERIOD) => false,
         };
     }
 }
 
-/// Moves originals and fetches previews of freed favorites. Runs until dropped.
+/// Moves originals and fetches missing previews. Runs until dropped.
 pub(crate) async fn watch(db: Database) {
     tokio::join!(move_originals(db.clone()), fetch_previews(db));
 }
@@ -2375,6 +2389,7 @@ mod tests {
             &Transport {
                 allow_loopback: true,
             },
+            "REMOTE",
             async { Ok(sites) },
         )
         .await
@@ -2422,6 +2437,7 @@ mod tests {
             &Transport {
                 allow_loopback: true,
             },
+            "REMOTE",
             async { Ok(vec![site]) },
         )
         .await
@@ -2432,6 +2448,7 @@ mod tests {
             &Transport {
                 allow_loopback: true,
             },
+            "REMOTE",
             async { Ok(vec![site]) },
         )
         .await

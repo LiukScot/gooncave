@@ -13,10 +13,9 @@ export const noPreviewReason = (
 ): string | null => {
   if (file.previewProblem) return file.previewProblem;
   if (file.mediaType !== 'VIDEO') return null;
+  if (file.favoriteProviders?.length) return 'No preview yet. GoonCave is downloading one from the site.';
   if (file.locationType === 'REMOTE') {
-    return file.favoriteProviders?.length
-      ? 'No preview yet. GoonCave is downloading one from the site.'
-      : 'No preview yet. The video is not on this device. Open it to download it.';
+    return 'No preview yet. The video is not on this device. Open it to download it.';
   }
   const extension = file.path.split('.').pop()?.toLowerCase() ?? '';
   if (ios && IOS_UNREADABLE.has(extension)) {

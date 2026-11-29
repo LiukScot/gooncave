@@ -83,7 +83,7 @@ pub(crate) struct Scanned {
     phash: Option<String>,
     kind: MediaKind,
     probe: media::Probe,
-    thumb: Option<String>,
+    pub(crate) thumb: Option<String>,
 }
 
 /// Runs a full scan now, again shortly after files change in the library, and every

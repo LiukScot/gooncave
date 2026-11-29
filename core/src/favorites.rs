@@ -684,7 +684,10 @@ async fn favorite(
         return Err(error);
     }
     // Resolve media from the authenticated post, never from an arbitrary client-supplied URL.
-    let (file_id,_)=import(&db,&t,&site,&id,None).await.map_err(|_|Error::Remote("The remote favorite was saved, but its local copy could not be imported. It will be retried when the app next starts, or use Sync favorites in Accounts.".into()))?;
+    let (file_id,_)=import(&db, &t, &site, &id, None).await.map_err(|error| {
+        eprintln!("[developer] Favorite {id} on {} could not be imported: {error}", site.id);
+        Error::Remote("The remote favorite was saved, but its local copy could not be imported. It will be retried when the app next starts, or use Sync favorites in Accounts.".into())
+    })?;
     let (key, post) = (site.id.clone(), id.clone());
     db.call(move |c| set_pending(c, &key, &post, false)).await?;
     let vote_error = if v["autoVote"] == true {

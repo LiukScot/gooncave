@@ -334,6 +334,7 @@ pub(crate) async fn download(
         None,
     )
     .await?;
+    let no_thumbnail = scanned.thumb.is_none();
     let id = id.to_owned();
     let raw = raw.to_owned();
     let info = site_info(site, &post);
@@ -359,6 +360,9 @@ pub(crate) async fn download(
         crate::files::save_relations(&tx,&file_id,&provider,&id,&post)?;
         tx.commit()?;Ok(file_id)
     }).await?;
+    if no_thumbnail {
+        db.originals.favorite_wake.notify_one();
+    }
     if tagged["tags"].is_array() {
         let (file, tag_site) = (file_id.clone(), site.clone());
         let written = db

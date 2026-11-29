@@ -18,6 +18,10 @@ it('says where a video missing here comes from, never another device', () => {
   expect(noPreviewReason(video('/a/clip.mp4', 'REMOTE'), true)).toContain('not on this device');
 });
 
+it('says a favorite video on this device also gets its preview from the site', () => {
+  expect(noPreviewReason(video('/a/clip.webm', 'LOCAL', { favoriteProviders: ['e621'] }), true)).toContain('from the site');
+});
+
 it('repeats why the site gave no preview', () => {
   const problem = 'e621 is not answering, so the preview could not be downloaded.';
   expect(noPreviewReason(video('/a/clip.mp4', 'REMOTE', { favoriteProviders: ['e621'], previewProblem: problem }), true)).toBe(problem);

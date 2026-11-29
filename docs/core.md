@@ -94,7 +94,9 @@ near the viewport. The poster stays available for reduced motion and when
 the video cannot play. Video files get a still frame chosen near the middle.
 Photos are rotated by their EXIF orientation. The image hash is an 8×8
 average hash computed by FFmpeg. A file FFmpeg cannot read gets no thumbnail; it is tried
-again after the app restarts or when the file changes.
+again after the app restarts or when the file changes. A favorite without a
+thumbnail gets its site's preview. If its original is on the device, the site is
+asked without waiting for the sync folder.
 
 ## Duplicates
 

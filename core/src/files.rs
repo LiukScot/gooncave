@@ -77,8 +77,8 @@ pub(crate) fn file_json(row: &Row) -> rusqlite::Result<Value> {
     let sha: String = row.get("sha256")?;
     let location: String = row.get("location_type")?;
     let provider_gif = location == "REMOTE" && row.get::<_, bool>("provider_gif")?;
-    // A copy on this device has its own reason; the site's answer is about the favorite only.
-    let preview_problem = (thumb.is_none() && location == "REMOTE")
+    let preview_problem = thumb
+        .is_none()
         .then(|| crate::originals::preview_problem(&sha))
         .flatten();
     Ok(json!({
