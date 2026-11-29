@@ -136,8 +136,13 @@ after 5 quiet seconds. The
 core reads the folder on start, after connecting and on Sync now, uploads
 when it closes (the desktop shell calls `Database::upload_before_close` when its
 last window closes, before shutdown blocks the main loop), writes `GoonCave/backups/<date>.json.gz` once a day and keeps
-14. Writes use the file's ETag, so two devices uploading at once merge again
-instead of overwriting each other. A failed cycle retries after a minute;
+14. A write uploads the whole file to a new name
+(`GoonCave/upload-<date>-<id>.tmp`) and then moves it over the old one, so an
+upload cut halfway leaves the old file whole
+([ADR 0006](../adr/0006-sync-uploads-move-into-place.md)). The daily backup
+deletes such uploads once they are more than a day old. The move uses the old
+file's ETag, so two devices uploading at once merge again instead of
+overwriting each other. A failed cycle retries after a minute;
 changes made meanwhile wait for that retry. A damaged sync file is rebuilt
 from the newest readable backup and this device's records.
 A remote record that cannot be applied is logged and waits; the others still

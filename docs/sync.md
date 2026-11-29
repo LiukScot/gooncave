@@ -18,6 +18,9 @@ recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
 - After each change, the app waits a few seconds, then uploads. Each upload
   rewrites the whole sync file, so uploads are at least 2 minutes apart; Sync
   now and leaving the app upload at once.
+- An upload goes to a temporary file first and replaces the sync file only
+  once it is complete
+  ([ADR 0006](../adr/0006-sync-uploads-move-into-place.md)).
 - When the app closes, it uploads again. On the desktop the window closes at
   once and the upload finishes in the background, for at most 15 seconds;
   opening GoonCave meanwhile shows the window again.
