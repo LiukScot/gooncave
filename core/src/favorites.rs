@@ -607,7 +607,8 @@ async fn apply_favorite(db: &Database, t: &Transport, site: &Site, id: &str) -> 
     Ok(())
 }
 /// Finishes the favorites that were requested but whose import never completed, for instance
-/// because the app closed right after the tap. A failure keeps the row for the next start.
+/// because the app closed right after the tap. A failure keeps the row for the next start,
+/// unless no later try can work: the site deleted the post, or it has no file to save.
 pub(crate) async fn resume_pending(db: &Database, t: &Transport) {
     let rows = db
         .call(|c| {
@@ -637,8 +638,19 @@ async fn resume_one(db: &Database, t: &Transport, site_id: &str, id: &str) -> Re
     let _guard = db.favorites.writes.lock().await;
     // The site was removed from Accounts: nothing left to finish.
     if let Some(site) = boorus::site(db, site_id.into()).await? {
-        apply_favorite(db, t, &site, id).await?;
-        import(db, t, &site, id, None).await?;
+        let finished = match apply_favorite(db, t, &site, id).await {
+            Ok(()) => import(db, t, &site, id, None).await.map(|_| ()),
+            Err(error) => Err(error),
+        };
+        match finished {
+            Err(error)
+                if matches!(error, Error::Gone(_))
+                    || crate::favorite_library::cannot_save(&error) =>
+            {
+                eprintln!("Favorite {id} on {site_id} is not tried again: {error}");
+            }
+            other => other?,
+        }
     }
     let (key, post) = (site_id.to_owned(), id.to_owned());
     db.call(move |c| set_pending(c, &key, &post, false)).await
@@ -1108,16 +1120,21 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let file_url = format!("{base}/file.png");
         let app = axum::Router::new()
-            .route("/favorites.json", axum::routing::post(|| async { Json(json!({})) }))
+            .route(
+                "/favorites.json",
+                axum::routing::post(|| async { Json(json!({})) }),
+            )
             .route("/file.png", axum::routing::get(|| async { PNG }))
             .route(
-                "/posts.json",
+                "/posts/7.json",
                 axum::routing::get(move || {
                     let url = file_url.clone();
                     async move {
-                        Json(json!({"posts":[{"id":7,"file":{"url":url,"ext":"png","width":1,"height":1},
+                        Json(
+                            json!({"id":7,"file":{"url":url,"ext":"png","width":1,"height":1},
                             "preview":{"url":url},"score":{"total":1},"tags":{"general":["x"]},
-                            "pools":[],"relationships":{}}]}))
+                            "pools":[],"relationships":{}}),
+                        )
                     }
                 }),
             );
@@ -1151,5 +1168,56 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+    #[tokio::test]
+    async fn an_owed_favorite_that_can_never_be_saved_is_dropped_and_other_failures_stay_owed() {
+        use axum::{http::StatusCode, response::IntoResponse, routing::any, Router};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+        // Post 9 was deleted; the site accepts post 8, whose file it no longer has, and refuses
+        // post 7 for another reason.
+        let app = Router::new().fallback(any(|request: Request<Body>| async move {
+            let path = request.uri().path().to_owned();
+            let body = to_bytes(request.into_body(), 1000).await.unwrap();
+            match path.as_str() {
+                "/favorites.json" if body.ends_with(b"post_id=8") => Json(json!({})).into_response(),
+                "/favorites.json" => StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+                "/posts/9.json" => Json(json!({"id": 9, "flags": {"deleted": true}})).into_response(),
+                "/posts/7.json" => Json(json!({"id": 7, "flags": {"deleted": false}, "file": {"url": null}, "tags": {}, "pools": [], "relationships": {}})).into_response(),
+                "/posts.json" => Json(json!({"posts": []})).into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        db.call(move |c| {
+            c.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,username,api_key,is_preset,enabled,sort_order,created_at,updated_at) VALUES ('fixture',?1,'Fixture','e621',?2,'fake-user','fake-key',0,1,0,{NOW},{NOW})"), params![OWNER_ID, base])?;
+            set_pending(c, "fixture", "9", true)?;
+            set_pending(c, "fixture", "8", true)?;
+            set_pending(c, "fixture", "7", true)
+        })
+        .await
+        .unwrap();
+        resume_pending(
+            &db,
+            &Transport {
+                allow_loopback: true,
+            },
+        )
+        .await;
+        server.abort();
+        let owed = db
+            .call(|c| {
+                let mut statement =
+                    c.prepare("SELECT remote_id FROM pending_favorites ORDER BY remote_id")?;
+                let ids = statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(ids)
+            })
+            .await
+            .unwrap();
+        assert_eq!(owed, ["7"]);
     }
 }
