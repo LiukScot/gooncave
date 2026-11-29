@@ -332,6 +332,19 @@ struct Favorite {
     file_path: String,
 }
 
+/// Whether the post was unfavorited and is not a favorite now, so the policy must not add it
+/// back. A sync can bring back a favorite made on the site, which leaves the old record.
+fn removed_favorite(c: &Connection, site: &Site, id: &str) -> Result<bool> {
+    if crate::favorites::declined(c, &site.id, &[id.to_owned()])?.is_empty() {
+        return Ok(false);
+    }
+    Ok(!c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM favorite_items WHERE user_id = ?1 AND provider = ?2 AND remote_id = ?3)",
+        params![OWNER_ID, remote::provider(site), id],
+        |r| r.get::<_, bool>(0),
+    )?)
+}
+
 fn plan_group(
     c: &Connection,
     group: &Value,
@@ -405,7 +418,9 @@ fn plan_group(
                     continue;
                 };
                 let provider = remote::provider(site);
-                if !matches.iter().any(|(p, r, _)| *p == provider && *r == id) {
+                if !matches.iter().any(|(p, r, _)| *p == provider && *r == id)
+                    && !removed_favorite(c, site, &id)?
+                {
                     matches.push((provider, id, false));
                 }
             }
@@ -436,7 +451,7 @@ fn plan_group(
         matches.iter().filter(|(p, _, _)| policy.keeps(p)).collect();
     if policy.style == "preferred_only" && desired.is_empty() {
         return Ok(vec![planned("attention", None, None, canonical_id, canonical_name,
-            "No matching favorite was found on an allowed provider; this group will stay unchanged.".into())]);
+            "No matching favorite that was not removed was found on an allowed provider; this group will stay unchanged.".into())]);
     }
     let name = canonical_name.clone().unwrap_or_default();
     let mut actions = vec![planned(
@@ -802,6 +817,16 @@ async fn act(
             );
             let site = site_for(db, &provider).await?;
             let _guard = db.favorites.writes.lock().await;
+            let (target, post) = (site.clone(), id.clone());
+            if db
+                .call(move |c| removed_favorite(c, &target, &post))
+                .await?
+            {
+                // An error, so the group's other favorites and copies stay until the next plan.
+                return Err(Error::Invalid(
+                    "This favorite was removed, so it was not added back.".into(),
+                ));
+            }
             remote::set(&Transport::default(), &site, &id, true).await?;
             crate::subscription_feed::set_favorited(db, &site.id, &id, true).await?;
             db.favorites.mark_removed(provider.clone(), &id, false)?;
@@ -1484,6 +1509,90 @@ mod tests {
                 "{change}: the last copy was deleted"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_removed_favorite_is_not_planned_or_added_back() {
+        let (_dir, db) = open();
+        let root = db.library().root.clone();
+        picture(&root.join("copy.png"), "testsrc=s=160x120");
+        picture(&root.join("copy.bmp"), "testsrc=s=160x120");
+        library::scan(&db).await.unwrap();
+        add_site(&db, "first").await;
+        db.call(|c| {
+            let results = json!([7, 8].map(|id| json!({"sourceUrl": format!("https://first.example.org/posts/{id}"), "score": 99.0})));
+            c.execute(&format!("INSERT INTO provider_runs (id, file_id, provider, status, cached_hit, results, created_at)
+                SELECT 'run', id, 'SAUCENAO', 'COMPLETED', 0, ?1, {} FROM files WHERE path LIKE '%copy.bmp'", library::NOW), [results.to_string()])?;
+            crate::favorites::decline(c, "first", "7", true)
+        })
+        .await
+        .unwrap();
+        let preview = preview_and_confirm(&db).await;
+        let added: Vec<_> = preview["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "add_favorite")
+            .map(|a| a["remoteId"].as_str().unwrap())
+            .collect();
+        assert_eq!(added, ["8"], "{preview}");
+
+        // Removed after the preview: the run must not reach the site.
+        for kind in ["add_favorite", "confirm_favorite"] {
+            let error = act(
+                &db,
+                kind,
+                Some("first".into()),
+                Some("7".into()),
+                None,
+                Some("/library/copy.bmp".into()),
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error.to_string().contains("This favorite was removed"),
+                "{kind}: {error}"
+            );
+        }
+
+        // Its only allowed match was removed, so the favorite on the other site must stay.
+        add_site(&db, "second").await;
+        let path = root.join("copy.png").to_string_lossy().into_owned();
+        let insert = format!("INSERT INTO favorite_items (user_id,provider,remote_id,file_path,created_at,updated_at) VALUES (?1,?2,?3,?4,{now},{now})", now = library::NOW);
+        let (favorite, copy) = (insert.clone(), path.clone());
+        db.call(move |c| {
+            crate::favorites::decline(c, "first", "8", true)?;
+            c.execute(&favorite, params![OWNER_ID, "second", "9", copy])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let (_, preview) = call(
+            &db,
+            "POST",
+            "/duplicates/policy/preview",
+            json!({"style": "preferred_only", "preferredProviders": ["first"]}),
+        )
+        .await;
+        let kinds: Vec<_> = preview["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["attention"], "{preview}");
+
+        // A sync brought post 7 back after it was favorited on the site.
+        let site = site_for(&db, "first").await.unwrap();
+        let removed = db
+            .call(move |c| {
+                c.execute(&insert, params![OWNER_ID, "first", "7", path])?;
+                removed_favorite(c, &site, "7")
+            })
+            .await
+            .unwrap();
+        assert!(!removed);
     }
 
     #[tokio::test]

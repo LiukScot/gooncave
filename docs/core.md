@@ -533,9 +533,12 @@ library file, so the next favorites sync skips the download. A post already
 recorded for that file is not favorited again.
 
 A post the person unfavorited, directly or by deleting its file or through the
-duplicate policy, is saved in `declined_favorites`. Neither this nor Explore's
-"Favorite every matched copy" favorites it again; a favorite made by the person
-removes the row. The row stays on this device and is not synced.
+duplicate policy, is saved in `declined_favorites`. Automatic
+favoriting, Explore's "Favorite every matched copy" and the duplicate policy do
+not favorite it again. Posts the policy removed with `preferred_only` are not
+added back after switching to `favorite_all` either. A favorite made by the
+person in GoonCave removes the row. One made on the site keeps the row; once a
+sync imports it, the policy treats it as a favorite. The row stays on this device and is not synced.
 
 Accounts → Re-fetch tags reads again, one post every 1.5 seconds, each file
 tagged from that site whose tags have no categories. Nothing is removed first,
