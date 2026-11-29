@@ -126,6 +126,41 @@ async fn chosen_since(
     })
     .await
 }
+/// Whether a favorite of the file `f.path` was removed but its link is still here, as when the
+/// file could not be deleted: removing the favorite again deletes the file. `?2` is the owner.
+pub(crate) const AWAITS_DELETION: &str =
+    "EXISTS(SELECT 1 FROM favorite_items fav
+        JOIN user_booru_sites s ON s.user_id = fav.user_id AND fav.provider = COALESCE(s.preset_key, s.id)
+        JOIN favorite_choices chosen ON chosen.user_id = fav.user_id AND chosen.site_id = s.id
+            AND chosen.remote_id = fav.remote_id
+        WHERE fav.user_id = ?2 AND fav.file_path = f.path AND chosen.choice = 'removed')";
+/// Records that the site lists `posts` as favorites again, after each was removed. `listed` is
+/// when the page was asked for: a later removal is not on it yet.
+async fn mark_refavorited(
+    db: &Database,
+    site: &Site,
+    posts: &[Value],
+    listed: String,
+) -> Result<()> {
+    // The import of the page reports an invalid ID.
+    let ids: Vec<_> = posts
+        .iter()
+        .filter_map(|post| engines::id(&post["remoteId"]).ok())
+        .collect();
+    let (site, ids) = (site.id.clone(), json!(ids).to_string());
+    db.call(move |c| {
+        c.execute(
+            &format!(
+                "UPDATE favorite_choices SET choice='refavorited', changed_at={CHOSEN_AT}
+                 WHERE user_id=?1 AND site_id=?2 AND choice='removed' AND changed_at<?3
+                   AND remote_id IN (SELECT value FROM json_each(?4))"
+            ),
+            params![OWNER_ID, site, listed, ids],
+        )?;
+        Ok(())
+    })
+    .await
+}
 /// Records (`true`) or clears (`false`) a favorite whose local import is still owed.
 fn set_pending(c: &rusqlite::Connection, site: &str, id: &str, pending: bool) -> Result<()> {
     if pending {
@@ -520,6 +555,7 @@ async fn sync_site(
     for n in 1..=remote::PAGE_LIMIT {
         let listed = library::iso_millis(SystemTime::now());
         let (posts, next) = remote::page(t, site, n, cursor).await?;
+        mark_refavorited(db, site, &posts, listed.clone()).await?;
         if mode == Mode::Short && all_saved(db, site, &posts).await? {
             return Ok(());
         }
@@ -1008,6 +1044,94 @@ mod tests {
         assert_eq!(progress["added"], 0);
     }
     #[tokio::test]
+    async fn a_removed_favorite_whose_file_stays_can_be_removed_again_or_favorited_on_the_site() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+        let app = axum::Router::new()
+            .route(
+                "/posts.json",
+                axum::routing::get(|| async {
+                    Json(json!({"posts":[{"id":7,"file":{"url":null},"tags":{},"pools":[],"relationships":{}}]}))
+                }),
+            )
+            .fallback(|| async { Json(json!({})) });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        library::scan(&db).await.unwrap();
+        // A folder where the file should be makes its deletion fail on every system.
+        let path = db.library().root.join("favorite-x-7.png");
+        std::fs::create_dir(&path).unwrap();
+        let saved = path.to_string_lossy().into_owned();
+        let root = db.library().root.to_string_lossy().into_owned();
+        db.call(move |c| {
+            c.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,username,api_key,is_preset,enabled,sort_order,created_at,updated_at) VALUES ('fixture',?1,'Fixture','e621',?2,'fake-user','fake-key',0,1,0,{NOW},{NOW})"), params![OWNER_ID, base])?;
+            c.execute(&format!("INSERT INTO files (id,folder_id,path,size_bytes,mtime,sha256,media_type,location_type,created_at,updated_at) SELECT 'f',id,?1,1,{NOW},'cafe','IMAGE','LOCAL',{NOW},{NOW} FROM folders WHERE path=?2"), params![saved, root])?;
+            c.execute(&format!("INSERT INTO favorite_items (user_id,provider,remote_id,file_path,created_at,updated_at) VALUES (?1,'fixture','7',?2,{NOW},{NOW})"), params![OWNER_ID, saved])?;
+            decline(c, "fixture", "7", true)
+        })
+        .await
+        .unwrap();
+        let site = boorus::site(&db, "fixture".into()).await.unwrap().unwrap();
+        assert!(remove_local(&db, &site, "7").await.is_err());
+        let state = async || {
+            db.call(|c| {
+                Ok((
+                    c.query_row("SELECT count(*) FROM favorite_items", [], |r| {
+                        r.get::<_, i64>(0)
+                    })?,
+                    removed(c, "fixture", "7")?,
+                    !declined(c, "fixture", &["7".to_owned()])?.is_empty(),
+                ))
+            })
+            .await
+            .unwrap()
+        };
+        assert_eq!(
+            state().await,
+            (1, true, true),
+            "the link stays for a retry, but is no favorite"
+        );
+
+        // The page was asked for before the removal.
+        let posts = [json!({"remoteId": "7"})];
+        mark_refavorited(&db, &site, &posts, "2020-01-01T00:00:00.000Z".into())
+            .await
+            .unwrap();
+        assert!(state().await.1);
+
+        // The person favorited it on the site. A short sync stops at a page it already has.
+        db.call(|c| {
+            c.execute(
+                "UPDATE favorite_choices SET changed_at='2020-01-01T00:00:00.000Z'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let t = Transport {
+            allow_loopback: true,
+        };
+        sync_site(&db, &t, &site, Mode::Short, &mut progress(&site))
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(
+            state().await,
+            (1, false, true),
+            "a favorite again, which automatic favoriting still leaves alone"
+        );
+
+        // Removed again, with the file no longer blocked.
+        db.call(|c| decline(c, "fixture", "7", true)).await.unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"x").unwrap();
+        assert!(remove_local(&db, &site, "7").await.unwrap());
+        assert!(!path.exists());
+        assert_eq!(state().await, (0, true, true));
+    }
+    #[tokio::test]
     async fn a_favorite_that_can_never_be_saved_does_not_stop_removals() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
@@ -1097,6 +1221,24 @@ mod tests {
         assert_eq!(progress["errors"], json!([]));
         assert_eq!(progress["removed"], 0);
         assert!(db.call(|c| removed(c, "fixture", "7")).await.unwrap());
+    }
+    #[tokio::test]
+    async fn an_invalid_post_id_does_not_keep_the_others_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+        db.call(|c| {
+            decline(c, "fixture", "7", true)?;
+            c.execute("UPDATE favorite_choices SET changed_at='2020-01-01T00:00:00.000Z'", [])?;
+            c.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,username,api_key,is_preset,enabled,sort_order,created_at,updated_at) VALUES ('fixture',?1,'Fixture','e621','https://example.org','fake-user','fake-key',0,1,0,{NOW},{NOW})"), [OWNER_ID])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let site = boorus::site(&db, "fixture".into()).await.unwrap().unwrap();
+        let posts = [json!({"remoteId": "7"}), json!({"remoteId": "../8"})];
+        let listed = library::iso_millis(SystemTime::now());
+        mark_refavorited(&db, &site, &posts, listed).await.unwrap();
+        assert!(!db.call(|c| removed(c, "fixture", "7")).await.unwrap());
     }
     #[tokio::test]
     async fn sync_keeps_favorites_added_after_its_remote_snapshot() {

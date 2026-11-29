@@ -543,6 +543,11 @@ as a favorite, automatic favoriting still leaves it alone. The rows sync, and
 the latest choice wins (see [sync.md](sync.md) and
 [ADR 0006](../adr/0006-synced-favorite-choices.md)).
 
+When the downloaded file of a removed favorite cannot be deleted, the link
+between them stays, so removing the favorite again deletes the file. Until
+then the post counts as removed, and the duplicate policy leaves that file out
+of its groups: it neither keeps it in place of the copies nor deletes it.
+
 Accounts → Re-fetch tags reads again, one post every 1.5 seconds, each file
 tagged from that site whose tags have no categories. Nothing is removed first,
 and an answer without categories keeps the stored tags. A post that fails is

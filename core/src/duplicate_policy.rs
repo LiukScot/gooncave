@@ -332,17 +332,19 @@ struct Favorite {
     file_path: String,
 }
 
-/// Whether the post was unfavorited and is not a favorite now, so the policy must not add it
-/// back. A sync can bring back a favorite made on the site, which leaves the old record.
-fn removed_favorite(c: &Connection, site: &Site, id: &str) -> Result<bool> {
-    if crate::favorites::declined(c, &site.id, &[id.to_owned()])?.is_empty() {
-        return Ok(false);
+/// Refuses to touch a favorite removed since the plan. Call it with the favorites lock held.
+async fn refuse_removed(db: &Database, site: &Site, id: &str) -> Result<()> {
+    let (site, id) = (site.id.clone(), id.to_owned());
+    if db
+        .call(move |c| crate::favorites::removed(c, &site, &id))
+        .await?
+    {
+        // An error, so the group's other favorites and copies stay until the next plan.
+        return Err(Error::Invalid(
+            "This favorite was removed, so the rest of its group was left unchanged.".into(),
+        ));
     }
-    Ok(!c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM favorite_items WHERE user_id = ?1 AND provider = ?2 AND remote_id = ?3)",
-        params![OWNER_ID, remote::provider(site), id],
-        |r| r.get::<_, bool>(0),
-    )?)
+    Ok(())
 }
 
 fn plan_group(
@@ -353,6 +355,22 @@ fn plan_group(
 ) -> Result<Vec<Planned>> {
     let key = group["key"].as_str().unwrap_or_default().to_owned();
     let mut files: Vec<&Value> = group["files"].as_array().into_iter().flatten().collect();
+    // Removing the favorite again deletes a file that waits for it. If that file had replaced its
+    // copies, the last one would go with it.
+    let mut awaits = c.prepare(&format!(
+        "SELECT 1 FROM files f WHERE f.path = ?1 AND {}",
+        crate::favorites::AWAITS_DELETION
+    ))?;
+    let mut kept = Vec::new();
+    for file in files {
+        if !awaits.exists(params![file["path"].as_str(), OWNER_ID])? {
+            kept.push(file);
+        }
+    }
+    files = kept;
+    if files.len() < 2 {
+        return Ok(Vec::new());
+    }
     let area = |f: &Value| f["width"].as_i64().unwrap_or(0) * f["height"].as_i64().unwrap_or(0);
     files.sort_by(|a, b| {
         area(b)
@@ -419,7 +437,7 @@ fn plan_group(
                 };
                 let provider = remote::provider(site);
                 if !matches.iter().any(|(p, r, _)| *p == provider && *r == id)
-                    && !removed_favorite(c, site, &id)?
+                    && !crate::favorites::removed(c, &site.id, &id)?
                 {
                     matches.push((provider, id, false));
                 }
@@ -817,16 +835,7 @@ async fn act(
             );
             let site = site_for(db, &provider).await?;
             let _guard = db.favorites.writes.lock().await;
-            let (target, post) = (site.clone(), id.clone());
-            if db
-                .call(move |c| removed_favorite(c, &target, &post))
-                .await?
-            {
-                // An error, so the group's other favorites and copies stay until the next plan.
-                return Err(Error::Invalid(
-                    "This favorite was removed, so it was not added back.".into(),
-                ));
-            }
+            refuse_removed(db, &site, &id).await?;
             remote::set(&Transport::default(), &site, &id, true).await?;
             crate::subscription_feed::set_favorited(db, &site.id, &id, true).await?;
             db.favorites.mark_removed(provider.clone(), &id, false)?;
@@ -848,6 +857,15 @@ async fn act(
                 remote_id.ok_or_else(target)?,
                 canonical.ok_or_else(target)?,
             );
+            let site = boorus::sites(db)
+                .await?
+                .into_iter()
+                .find(|s| remote::provider(s) == provider);
+            let _guard = db.favorites.writes.lock().await;
+            // Its link must stay on the file that removing it again deletes.
+            if let Some(site) = site {
+                refuse_removed(db, &site, &id).await?;
+            }
             db.call(move |c| {
                 c.execute(&format!("UPDATE favorite_items SET file_path = ?1, updated_at = {} WHERE user_id = ?2 AND provider = ?3 AND remote_id = ?4", library::NOW),
                     params![path, OWNER_ID, provider, id])?;
@@ -887,15 +905,16 @@ fn keep_oldest_place(c: &Connection, kept: &str, copies: &[String]) -> Result<()
 }
 
 /// The path of the file a group keeps, or `None` when it can no longer stand in for the copies:
-/// it was forgotten, moved to the trash, or its original left this device since the plan.
+/// it was forgotten, moved to the trash, waits to be deleted, or its original left this device
+/// since the plan.
 async fn kept_path(db: &Database, id: String) -> Result<Option<String>> {
     let record: Option<(String, String)> = db
         .call(move |c| {
             Ok(c.query_row(
-                "SELECT f.path, folders.path FROM files f JOIN library_folders folders ON folders.id = f.folder_id
+                &format!("SELECT f.path, folders.path FROM files f JOIN library_folders folders ON folders.id = f.folder_id
                  WHERE f.id = ?1 AND folders.type = 'LOCAL' AND f.location_type = 'LOCAL'
-                   AND f.sha256 NOT IN (SELECT sha256 FROM trash)",
-                [id],
+                   AND f.sha256 NOT IN (SELECT sha256 FROM trash) AND NOT {}", crate::favorites::AWAITS_DELETION),
+                params![id, OWNER_ID],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
@@ -1583,16 +1602,52 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["attention"], "{preview}");
 
-        // A sync brought post 7 back after it was favorited on the site.
-        let site = site_for(&db, "first").await.unwrap();
-        let removed = db
+        // The file of post 7 could not be deleted, so its link stays. The file must not replace
+        // its copy, which removing the favorite again would leave as the only one.
+        let file = path.clone();
+        db.call(move |c| {
+            c.execute(&insert, params![OWNER_ID, "first", "7", path])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let preview = async || {
+            let body = json!({"style": "favorite_all", "preferredProviders": []});
+            call(&db, "POST", "/duplicates/policy/preview", body)
+                .await
+                .1["actions"]
+                .clone()
+        };
+        assert_eq!(preview().await, json!([]));
+        let lookup = file.clone();
+        let id: String = db
             .call(move |c| {
-                c.execute(&insert, params![OWNER_ID, "first", "7", path])?;
-                removed_favorite(c, &site, "7")
+                Ok(
+                    c.query_row("SELECT id FROM files WHERE path = ?1", [lookup], |r| {
+                        r.get(0)
+                    })?,
+                )
             })
             .await
             .unwrap();
-        assert!(!removed);
+        assert_eq!(kept_path(&db, id.clone()).await.unwrap(), None);
+        let relink = act(
+            &db,
+            "reuse_file",
+            Some("first".into()),
+            Some("7".into()),
+            None,
+            Some("/library/copy.bmp".into()),
+            None,
+        );
+        assert!(relink.await.is_err());
+
+        // It is a favorite like any other once the person favorites it again.
+        db.call(|c| crate::favorites::decline(c, "first", "7", false))
+            .await
+            .unwrap();
+        assert_eq!(kept_path(&db, id).await.unwrap(), Some(file));
+        assert_ne!(preview().await, json!([]));
     }
 
     #[tokio::test]
