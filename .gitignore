@@ -67,3 +67,6 @@ desktop/src-tauri/gen/
 flatpak-build/
 flatpak-repo/
 .flatpak-builder/
+
+# Local Repowise index sync hook (repowise hook install)
+.husky/post-commit
