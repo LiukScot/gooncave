@@ -1,4 +1,4 @@
-version: 35
+version: 36
 - always update version (+1) when editing this file
 
 # Agent instructions
@@ -449,3 +449,22 @@ issues and PRs from being smaller than that cost.
 - Do not edit generated files manually. Change their source and run the
   documented generator; commit generated output only when the project
   tracks it.
+
+## 18. Repowise
+
+Skip this section when `repowise` is not on `PATH` or the checkout has no
+`.repowise/` index.
+
+- Before a commit, run Repowise's `get_change_risk` on the change. Read the
+  files and tests it names and check each finding in the code before fixing
+  it. When the Repowise MCP tools are not available or the index is behind
+  `HEAD`, say so and continue with `git grep` and the tests.
+- When the owner authorizes the merge of a pull request that adds or changes
+  tests, regenerate the coverage before merging, from the repository root
+  with the pull request's branch checked out, and check that the import prints
+  `Ingested coverage for`. If a test fails, do not merge: report the test and
+  the error to the owner.
+
+  ```bash
+  (cd frontend && { npm ls @vitest/coverage-v8 >/dev/null 2>&1 || npm install --no-save --ignore-scripts "@vitest/coverage-v8@$(jq -r .version node_modules/vitest/package.json)"; } && npm test -- --coverage.enabled --coverage.reporter=lcov --coverage.reportsDirectory=coverage) && (cd desktop/electron && mkdir -p coverage && node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info *.test.js) && cargo llvm-cov --locked -p gooncave-core -p gooncave-desktop --lcov --output-path target/coverage-lcov.info && REPOWISE_OFFLINE=1 repowise coverage add target/coverage-lcov.info 'frontend/coverage/lcov.info=frontend' 'desktop/electron/coverage/lcov.info=desktop/electron' --strict && REPOWISE_OFFLINE=1 repowise health --recompute
+  ```
