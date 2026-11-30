@@ -39,7 +39,8 @@ recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
   and copy its media files into the library folder.
 - An import adds and updates records; it never deletes. Its records count as
   changes made at the time of the import, so they win over older ones and
-  reach the other devices at the next sync.
+  reach the other devices at the next sync. Favorite choices keep their own
+  time instead; see Conflicts.
 - Records of files the device does not have yet wait and apply when the files
   arrive.
 
@@ -59,6 +60,13 @@ recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
 - Every synced record therefore needs the time of its last change.
 - A deleted record must leave a deletion marker with its time. Without the
   marker, the next merge would bring the record back from another device.
+- A favorite choice (favorited or removed) carries the time it was made, not
+  the time it was synced. Between two devices that removed and favorited the
+  same post, the later action wins, even when the earlier one syncs last or
+  comes from a backup. Both actions are records, so neither needs a deletion
+  marker. A removal also cancels an older import that the device still owes.
+  The reasons are in
+  [ADR 0007](../adr/0007-synced-favorite-choices.md).
 
 ## What syncs
 
@@ -78,6 +86,7 @@ The table maps each table of the current database
 | `read_marks`, scope `post` | Yes, with the post History shows | Site + `remote_id` | `read_at` |
 | `read_marks`, scope `opened` (files opened in the Gallery, for History) | Yes | File | `read_at` |
 | `favorite_items` (booru favorites) | Yes | `provider` + `remote_id` | `updated_at` |
+| `favorite_choices` (posts removed from or added to the favorites by the person, or removed by the duplicate policy) | Yes; a choice for a site this device lacks waits for the site | Site + `remote_id` | `changed_at` |
 | `user_settings` | Only `blacklist.settings`, `duplicates.policy`, `shortcuts.bindings`, `subscriptions.tags`, `subscriptions.artists`, `source_targets`, `source_display`, `source_display_initialized`, `trash.enabled`, `explore.recentSearches` | `key` | Stamped by the sync |
 | `user_settings` key `subscriptions.pools` (followed pools) | One record per pool, under its site's own ID on each device; a pool of a site this device lacks waits for the site | Site + `poolId` | Stamped by the sync |
 | `user_booru_sites` | Name, engine, address, enabled and order; no credentials and no per-site automation switches. A site whose address or engine changes loses the credentials saved on each device | `preset_key`, or `base_url` for a custom site | Stamped by the sync |
@@ -237,8 +246,8 @@ stores the sync state beside them, in `sync_records`:
   records nor deletion markers in the folder. A file the folder already knew
   keeps syncing, even after its original leaves the folder.
 - Site keys. A custom site's random id becomes `url:<base_url>` on export and
-  the local id again on import. Read marks of posts use the site key instead
-  of `<siteId>`.
+  the local id again on import. Read marks of posts and favorite choices use
+  the site key instead of `<siteId>`.
 - Favorites carry the file's `sha256`; each device points the favorite at its
   own copy of that file.
 - `provider_runs`: only the latest `COMPLETED` run per file and provider is
@@ -246,4 +255,5 @@ stores the sync state beside them, in `sync_records`:
 - Copies of one file on a device share one record; the oldest copy, the
   latest star or the latest read mark speaks for them.
 - A device connecting to a folder for the first time takes the folder's
-  version of each shared record, then adds what only it has.
+  version of each shared record, then adds what only it has. A later favorite
+  choice of its own stays and reaches the folder.

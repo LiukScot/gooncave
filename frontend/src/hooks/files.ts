@@ -37,21 +37,3 @@ export function useStarFile() {
     }
   });
 }
-
-export function useRunProvider() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({
-      fileId,
-      provider
-    }: {
-      fileId: string;
-      provider: 'saucenao' | 'fluffle';
-    }) => api.runProvider(fileId, provider),
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.files.providers(variables.fileId)
-      });
-    }
-  });
-}

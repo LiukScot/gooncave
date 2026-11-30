@@ -5,6 +5,10 @@ export const formatDateTime = (value: string | null | undefined): string => {
   return date.toLocaleString();
 };
 
+/** The local calendar day, `YYYY-MM-DD`. */
+export const localDayKey = (date: Date): string =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
 export const basenameFromPath = (value: string): string => {
   if (!value) return '';
   const parts = value.split(/[\\/]/);

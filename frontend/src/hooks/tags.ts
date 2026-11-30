@@ -30,16 +30,6 @@ export function useRefreshFileTags() {
   });
 }
 
-export function useClearFileTags() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (fileId: string) => api.clearFileTags(fileId),
-    onSuccess: (_data, fileId) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.files.tags(fileId) });
-    }
-  });
-}
-
 export function useAddManualTag() {
   const queryClient = useQueryClient();
   return useMutation({

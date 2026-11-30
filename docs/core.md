@@ -103,12 +103,13 @@ asked without waiting for the sync folder.
 
 ## Duplicates
 
-A scan compares files of the same media type, width and height. Each file
+A scan compares files of the same media type whose shapes are within 3%. Each file
 gets a 96×96 grayscale signature made by FFmpeg; a video gets one from three
 frames spread over its length. Signatures are cached in `file_signatures`
-and recomputed when the file's SHA-256 changes. Two files match when their
-mean pixel difference is at most 0.5%. Copies with different dimensions are
-never compared.
+and recomputed when the file's SHA-256 changes. Two pictures of the same size
+match when their mean pixel difference is at most 0.05% and no sample differs
+by more than 10 of 255 levels. Copies at different resolutions, and videos of
+the same size, can also match within the wider site-preview tolerance.
 
 The scan reads each file from disk, so it leaves out files whose original is
 not on the device. On a device that does not keep every file (the iPhone by
@@ -118,8 +119,9 @@ result reaches the others by sync.
 
 A confirmed policy keeps the largest file of each group, points the kept
 favorites at it, removes favorites on other sites with `preferred_only`, and
-deletes the other copies for good on every device, without the trash. Only
-the background worker applies a policy. While the policy is on, a library
+deletes the other copies for good on every device, without the trash. A
+group whose file to keep is gone or in the trash when the run reaches it is
+skipped. Only the background worker applies a policy. While the policy is on, a library
 change, a finished favorites sync or a new source match queues another run.
 A run interrupted by closing the app is marked failed and runs again on the
 next start.
@@ -198,8 +200,8 @@ allowlist is enabled.
 | `POST /files/{id}/tags/manual` | Add a tag or change its manual category; normalise names and resolve aliases |
 | `POST /files/{id}/tags/suppress` | Remove 1–64 canonical tag names; delete manual rows and suppress provider rows |
 | `DELETE /files/{id}/tags` | Clear the file's stored tags |
-| `GET /files/{id}/relations` | The parent/child group of the first post the file was saved from (its favorites) that has one, looked up on the booru when the panel opens; the file's own post is marked `isCurrent` |
-| `GET /files/{id}/pools` | The pools of the first post this file was saved from that is in one |
+| `GET /files/{id}/relations` | The parent/child group of the first post the file was saved from (its favorites) on an enabled site that has one, looked up on the booru when the panel opens; the file's own post is marked `isCurrent` |
+| `GET /files/{id}/pools` | The pools of the first post this file was saved from on an enabled site that is in one |
 | `GET /files/{id}/source-text` | `{ sources: [{ siteName, sourceUrl, title, description }] }`: the text of the posts this file was saved as a favorite from, read live from enabled sites. Only e621-type sites, Philomena and FurAffinity have this text |
 | `GET /files/{id}/comments` | Comments of every post the file was saved from on an enabled site that publishes them, as `sources` of `{siteName, sourceUrl, comments}` with comments in the shape of `/explore/post-comments`. Posts without comments are left out. An error only when a site failed and no source has comments; `supported` is false when no site applies |
 | `GET /files/{id}/site-info` | The site's facts about the first post the file was saved from (`uploader`, `postedAt`, `rating`, `score`, `favorites`, `engine`), read from `favorite_items.site_info`. Favorites sync writes it on import and every full sync refreshes it from the pages it already reads, so files saved earlier fill in without extra requests; `info` is null when none is stored |
@@ -566,9 +568,20 @@ library file, so the next favorites sync skips the download. A post already
 recorded for that file is not favorited again.
 
 A post the person unfavorited, directly or by deleting its file or through the
-duplicate policy, is saved in `declined_favorites`. Neither this nor Explore's
-"Favorite every matched copy" favorites it again; a favorite made by the person
-removes the row. The row stays on this device and is not synced.
+duplicate policy, is saved in `favorite_choices` as `removed`. Automatic
+favoriting, Explore's "Favorite every matched copy" and the duplicate policy do
+not favorite it again. Posts the policy removed with `preferred_only` are not
+added back after switching to `favorite_all` either. A favorite made by the
+person in GoonCave changes the row to `favorite`. One made on the site changes
+it to `refavorited` once a favorites sync lists the post: the policy treats it
+as a favorite, automatic favoriting still leaves it alone. The rows sync, and
+the latest choice wins (see [sync.md](sync.md) and
+[ADR 0007](../adr/0007-synced-favorite-choices.md)).
+
+When the downloaded file of a removed favorite cannot be deleted, the link
+between them stays, so removing the favorite again deletes the file. Until
+then the post counts as removed, and the duplicate policy leaves that file out
+of its groups: it neither keeps it in place of the copies nor deletes it.
 
 Accounts → Re-fetch tags reads again, one post every 1.5 seconds, each file
 tagged from that site whose tags have no categories. Nothing is removed first,
