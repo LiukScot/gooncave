@@ -29,11 +29,21 @@ pub(crate) fn set_enabled(c: &Connection, enabled: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn pending(c: &Connection, excluded: &[String]) -> Result<Option<File>> {
-    let id = c.query_row("SELECT f.id FROM files f JOIN library_folders folders ON folders.id=f.folder_id
+/// Leaves out files of a format this device cannot read (?3), unless results for their content
+/// exist, for example from another device. ?2 is the model.
+const TAGGABLE: &str = "(NOT EXISTS(SELECT 1 FROM json_each(?3) WHERE f.path LIKE '%.' || value)
+    OR EXISTS(SELECT 1 FROM wd14_results r WHERE r.sha256=f.sha256 AND r.model=?2))";
+
+/// The next file to tag. `unreadable` holds extensions, as in `media::unreadable_extensions`.
+pub(crate) fn pending(
+    c: &Connection,
+    excluded: &[String],
+    unreadable: &[&str],
+) -> Result<Option<File>> {
+    let id = c.query_row(&format!("SELECT f.id FROM files f JOIN library_folders folders ON folders.id=f.folder_id
         WHERE folders.user_id=?1 AND f.location_type='LOCAL' AND NOT EXISTS(SELECT 1 FROM wd14_applied a WHERE a.file_id=f.id AND a.sha256=f.sha256 AND a.model=?2)
-        AND f.id NOT IN (SELECT value FROM json_each(?3)) ORDER BY f.created_at,f.id LIMIT 1",
-        params![OWNER_ID,REVISION,serde_json::json!(excluded).to_string()],|r|r.get::<_,String>(0)).optional()?;
+        AND {TAGGABLE} AND f.id NOT IN (SELECT value FROM json_each(?4)) ORDER BY f.created_at,f.id LIMIT 1"),
+        params![OWNER_ID,REVISION,serde_json::json!(unreadable).to_string(),serde_json::json!(excluded).to_string()],|r|r.get::<_,String>(0)).optional()?;
     id.map(|id| source_store::file(c, &id))
         .transpose()
         .map(Option::flatten)
@@ -54,9 +64,10 @@ pub(crate) fn still_untagged(c: &Connection, ids: &[String]) -> Result<Vec<Strin
     Ok(found)
 }
 
-pub(crate) fn counts(c: &Connection) -> Result<(i64, i64)> {
-    Ok(c.query_row("SELECT count(*),coalesce(sum(EXISTS(SELECT 1 FROM wd14_applied a WHERE a.file_id=f.id AND a.sha256=f.sha256 AND a.model=?2)),0)
-        FROM files f JOIN library_folders folders ON folders.id=f.folder_id WHERE folders.user_id=?1 AND f.location_type='LOCAL'",params![OWNER_ID,REVISION],|r|Ok((r.get(0)?,r.get(1)?)))?)
+/// How many files can be tagged here, and how many of them are.
+pub(crate) fn counts(c: &Connection, unreadable: &[&str]) -> Result<(i64, i64)> {
+    Ok(c.query_row(&format!("SELECT count(*),coalesce(sum(EXISTS(SELECT 1 FROM wd14_applied a WHERE a.file_id=f.id AND a.sha256=f.sha256 AND a.model=?2)),0)
+        FROM files f JOIN library_folders folders ON folders.id=f.folder_id WHERE folders.user_id=?1 AND f.location_type='LOCAL' AND {TAGGABLE}"),params![OWNER_ID,REVISION,serde_json::json!(unreadable).to_string()],|r|Ok((r.get(0)?,r.get(1)?)))?)
 }
 
 pub(crate) fn cached(c: &Connection, sha: &str) -> Result<Option<Vec<Tag>>> {
@@ -159,22 +170,46 @@ mod tests {
             }
             let one = source_store::file(c,"one")?.unwrap();
             assert!(apply(c,&one,&[])?);
-            assert_eq!(counts(c)?,(2,1));
+            assert_eq!(counts(c,&[])?,(2,1));
             assert!(cached(c,"shared-sha")?.unwrap().is_empty());
-            let two = pending(c,&[])?.unwrap();
+            let two = pending(c,&[],&[])?.unwrap();
             assert_eq!(two.id,"two");
             c.execute("UPDATE wd14_results SET updated_at='2026-01-01T00:00:00.000Z'",[])?;
             assert!(apply(c,&two,&cached(c,"shared-sha")?.unwrap())?);
             assert_eq!(c.query_row("SELECT updated_at FROM wd14_results",[],|r|r.get::<_,String>(0))?,"2026-01-01T00:00:00.000Z");
-            assert!(pending(c,&[])?.is_none());
+            assert!(pending(c,&[],&[])?.is_none());
             c.execute("UPDATE files SET sha256='new-sha' WHERE id='one'",[])?;
             assert!(!apply(c,&one,&[])?);
-            assert_eq!(pending(c,&[])?.unwrap().id,"one");
-            assert_eq!(counts(c)?,(2,1));
+            assert_eq!(pending(c,&[],&[])?.unwrap().id,"one");
+            assert_eq!(counts(c,&[])?,(2,1));
             let ids=["one".to_owned(),"two".to_owned()];
             assert_eq!(still_untagged(c,&ids)?,["one"]);
             c.execute("UPDATE files SET location_type='REMOTE' WHERE id='one'",[])?;
             assert!(still_untagged(c,&ids)?.is_empty(),"a file that left the device is no failure");
+            Ok(())
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_format_waits_for_results_from_another_device() {
+        let temporary = tempfile::tempdir().unwrap();
+        let db = Database::open(
+            &temporary.path().join("data"),
+            &temporary.path().join("library"),
+        )
+        .unwrap();
+        db.call(|c| {
+            c.execute(&format!("INSERT INTO folders (id,user_id,path,type,status,created_at,updated_at) VALUES ('folder',?1,'/fixture','LOCAL','IDLE',{NOW},{NOW})"),[OWNER_ID])?;
+            c.execute("INSERT INTO active_library_folders (id) VALUES ('folder')",[])?;
+            c.execute(&format!("INSERT INTO files (id,folder_id,location_type,path,size_bytes,mtime,sha256,media_type,created_at,updated_at) VALUES ('clip','folder','LOCAL','/fixture/clip.WEBM',1,{NOW},'clip-sha','VIDEO',{NOW},{NOW})"),[])?;
+            assert_eq!(pending(c,&[],&[])?.unwrap().id,"clip");
+            assert!(pending(c,&[],&["webm"])?.is_none());
+            assert_eq!(counts(c,&["webm"])?,(0,0));
+            c.execute(&format!("INSERT INTO wd14_results (sha256,model,results,updated_at) VALUES ('clip-sha',?1,'[]',{NOW})"),[REVISION])?;
+            let clip = pending(c,&[],&["webm"])?.unwrap();
+            assert_eq!(counts(c,&["webm"])?,(1,0));
+            assert!(apply(c,&clip,&[])?);
+            assert_eq!(counts(c,&["webm"])?,(1,1));
             Ok(())
         }).await.unwrap();
     }

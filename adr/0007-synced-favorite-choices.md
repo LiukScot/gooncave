@@ -1,4 +1,4 @@
-# ADR 0006: Favorite Choices Synced Between Devices
+# ADR 0007: Favorite Choices Synced Between Devices
 
 ## Status
 

@@ -265,6 +265,8 @@ pub(crate) struct Job {
     pub(crate) wake: tokio::sync::Notify,
     /// Wakes the preview loop, which waits apart from the originals worker.
     pub(crate) previews_wake: tokio::sync::Notify,
+    /// Wakes the preview loop for a favorite saved here without a thumbnail.
+    pub(crate) favorite_wake: tokio::sync::Notify,
 }
 
 impl Job {
@@ -542,31 +544,35 @@ async fn preview_thumbnail(
         probe,
         directory,
         &sha[..12],
+        true,
     )
     .await
 }
 
-/// Gives a booru favorite missing on this device, which never got a preview here, the post's
-/// preview from its site. Favorites not tried yet go first, so ones that keep failing do not
+/// Gives a booru favorite at `location` that has no preview here the post's preview from its
+/// site. Favorites not tried yet go first, so ones that keep failing do not
 /// hold back the rest; a deleted post or a site no longer in Accounts is not asked again until
 /// a restart. A site that cannot answer is skipped for the rest of the batch. Returns `true` when
 /// more never-tried favorites wait and no site refused, so the caller should ask again at once.
 async fn site_previews(
     db: &Database,
     t: &Transport,
+    location: &'static str,
     sites: impl std::future::Future<Output = Result<Vec<boorus::Site>>>,
 ) -> Result<bool> {
-    // One row per freed favorite without a preview: bounded by the library.
+    // One row per favorite without a preview: bounded by the library.
     let candidates: Vec<(String, String, String)> = db
-        .call(|c| {
+        .call(move |c| {
             let mut s = c.prepare(
                 "SELECT f.sha256, MIN(fav.provider), MIN(fav.remote_id) FROM files f
                  JOIN favorite_items fav ON fav.user_id = ?1 AND fav.file_path = f.path
-                 WHERE f.location_type = 'REMOTE' AND f.thumb_path IS NULL
+                 WHERE f.location_type = ?2 AND f.thumb_path IS NULL
                  GROUP BY f.sha256",
             )?;
             let rows = s
-                .query_map([OWNER_ID], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .query_map([OWNER_ID, location], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
                 .collect::<rusqlite::Result<_>>()?;
             Ok(rows)
         })
@@ -651,7 +657,8 @@ async fn site_previews(
                 let stored = thumb.to_string_lossy().into_owned();
                 db.call(move |c| {
                     c.execute(
-                        &format!("UPDATE files SET thumb_path = ?1, updated_at = {NOW} WHERE sha256 = ?2 AND location_type = 'REMOTE'"),
+                        // The original may have left this device or come back meanwhile.
+                        &format!("UPDATE files SET thumb_path = ?1, updated_at = {NOW} WHERE sha256 = ?2 AND thumb_path IS NULL"),
                         params![stored, sha],
                     )?;
                     Ok(())
@@ -739,6 +746,10 @@ async fn recall_set_aside(db: &Database, listing: &Listing) -> Result<()> {
     Ok(())
 }
 
+/// How long opening a favorite waits for the sync folder to say whether it has the original
+/// before asking the favorite's site.
+const FOLDER_ANSWER: Duration = Duration::from_secs(5);
+
 /// Brings the original of a file missing on this device: from the sync folder, otherwise from
 /// one of its booru favorites. Returns once the file's row is `LOCAL`.
 pub(crate) async fn fetch(db: &Database, id: &str) -> Result<()> {
@@ -800,20 +811,43 @@ async fn fetch_locked(
         return Ok(());
     }
     let mut folder_error = None;
+    let mut unanswered = None;
     if let Some(folder) = sync::connected_folder(db).await? {
-        match from_folder(db, &folder, &sha, size).await {
-            Ok(true) => return Ok(()),
-            Ok(false) => {}
+        // The folder may have the original even when the sites cannot be read; reading them
+        // again below reports why.
+        let favorite = favorite_posts(db, path.clone())
+            .await
+            .is_ok_and(|posts| !posts.is_empty());
+        match from_folder(db, &folder, &sha, size, favorite.then_some(FOLDER_ANSWER)).await {
+            Ok(Some(true)) => return Ok(()),
+            Ok(Some(false)) => {}
+            Ok(None) => unanswered = Some(folder),
             Err(error) => folder_error = Some(error),
         }
     }
     // Also waits out a sync pass, which links synced files to their favorites.
-    let _writes = db.favorites.writes.lock().await;
-    for (site, remote_id) in favorite_posts(db, path).await? {
+    let posts = {
+        let _writes = db.favorites.writes.lock().await;
+        favorite_posts(db, path).await?
+    };
+    for (site, remote_id) in posts {
         let provider = booru_favorites::provider(&site);
-        let imported =
-            favorite_library::download(db, &Transport::default(), &site, &remote_id, None).await;
-        match imported {
+        // Downloaded without the lock, so other favorite changes do not wait for it.
+        let download =
+            favorite_library::fetch(db, &Transport::default(), &site, &remote_id, None).await;
+        let _writes = db.favorites.writes.lock().await;
+        let Some((.., location, path)) = db.call(row.clone()).await? else {
+            return Err(Error::Invalid("File not found.".into()));
+        };
+        if location == "LOCAL" {
+            return Ok(());
+        }
+        let saved = match download {
+            Ok(_) if !is_favorite(db, path, &provider, &remote_id).await? => continue,
+            Ok(download) => favorite_library::save(db, &site, &remote_id, download).await,
+            Err(error) => Err(error),
+        };
+        match saved {
             Ok(_) => {
                 if db
                     .call(row.clone())
@@ -824,6 +858,13 @@ async fn fetch_locked(
                 }
             }
             Err(error) => eprintln!("Cannot fetch {sha} from {provider}: {error}"),
+        }
+    }
+    if let Some(folder) = unanswered {
+        match from_folder(db, &folder, &sha, size, None).await {
+            Ok(Some(true)) => return Ok(()),
+            Ok(_) => {}
+            Err(error) => folder_error = Some(error),
         }
     }
     Err(folder_error.unwrap_or_else(|| {
@@ -860,6 +901,15 @@ async fn favorite_posts(db: &Database, path: String) -> Result<Vec<(boorus::Site
         .collect())
 }
 
+/// Whether the file at `path` is still the favorite `remote_id` of `provider`: the person may
+/// have removed it while its file downloaded.
+async fn is_favorite(db: &Database, path: String, provider: &str, remote_id: &str) -> Result<bool> {
+    Ok(favorite_posts(db, path)
+        .await?
+        .iter()
+        .any(|(site, id)| booru_favorites::provider(site) == provider && id == remote_id))
+}
+
 /// The name and extension of the original in the folder, or `None` when the folder does not hold it.
 async fn listed_original(
     db: &Database,
@@ -877,10 +927,28 @@ async fn listed_original(
 }
 
 /// Downloads the original from the folder into `Synced` and imports it. Returns `false` when
-/// the folder does not hold it.
-async fn from_folder(db: &Database, folder: &Folder, sha: &str, size: i64) -> Result<bool> {
-    let Some((name, extension)) = listed_original(db, folder, sha).await? else {
-        return Ok(false);
+/// the folder does not hold it, and `None` when the folder has not said so within `answer`.
+/// The download itself has no such limit, so a large original is never cut.
+async fn from_folder(
+    db: &Database,
+    folder: &Folder,
+    sha: &str,
+    size: i64,
+    answer: Option<Duration>,
+) -> Result<Option<bool>> {
+    let listed = listed_original(db, folder, sha);
+    let listed = match answer {
+        Some(limit) => match tokio::time::timeout(limit, listed).await {
+            Ok(listed) => listed?,
+            Err(_) => {
+                eprintln!("[developer] The sync folder has not said within {} s whether it has an original, so the favorite's site is asked", limit.as_secs());
+                return Ok(None);
+            }
+        },
+        None => listed.await?,
+    };
+    let Some((name, extension)) = listed else {
+        return Ok(Some(false));
     };
     let (folder_id, directory) = db.call(|c| synced_folder(c)).await?;
     let part = tempfile::Builder::new()
@@ -900,7 +968,7 @@ async fn from_folder(db: &Database, folder: &Folder, sha: &str, size: i64) -> Re
         got.as_deref(),
     )
     .await?;
-    Ok(true)
+    Ok(Some(true))
 }
 
 /// Adds the original downloaded to `part` to the library if its SHA-256, `got`, is `sha`.
@@ -929,15 +997,15 @@ static REMOTE_MOTION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new
 /// Larger GIFs keep a still tile rather than spend that much traffic on a thumbnail.
 const MAX_MOTION_SOURCE_BYTES: i64 = 25 << 20;
 
-/// Makes an animated tile from a temporary copy of a remote GIF. Each device encodes
-/// the video in a format its own player reads. Returns whether `video`
-/// exists afterwards; failures are already in the log.
+/// Makes an animated tile from the original of a GIF on this device, or from a temporary copy
+/// of a remote one. Each device encodes the video in a format its own player reads. Returns
+/// whether `video` exists afterwards; failures are already in the log.
 pub(crate) async fn remote_motion(db: &Database, poster: &Path, video: &Path) -> Result<bool> {
     // A tile that leaves the screen cancels its request and drops this future, so the slots go
     // to the tiles still in view.
     let made = make_remote_motion(db, poster, video, &Transport::default()).await;
     if let Err(error) = &made {
-        eprintln!("Cannot make the animated tile of a file on another device: {error}");
+        eprintln!("Cannot make the animated tile of a GIF: {error}");
     }
     made
 }
@@ -956,11 +1024,13 @@ async fn make_remote_motion(
         Ok(false)
     };
     let stored = poster.to_string_lossy().into_owned();
-    let Some((sha, size, width, height, path)) = db
+    let Some((sha, size, width, height, path, local_root)) = db
         .call(move |c| {
             Ok(c.query_row(
-                "SELECT sha256, size_bytes, width, height, path FROM files
-                 WHERE thumb_path = ?1 AND location_type = 'REMOTE' LIMIT 1",
+                "SELECT f.sha256, f.size_bytes, f.width, f.height, f.path,
+                   CASE f.location_type WHEN 'LOCAL' THEN lf.path END
+                 FROM files f JOIN library_folders lf ON lf.id = f.folder_id
+                 WHERE f.thumb_path = ?1 ORDER BY f.location_type LIMIT 1",
                 [stored],
                 |r| {
                     Ok((
@@ -969,6 +1039,7 @@ async fn make_remote_motion(
                         r.get(2)?,
                         r.get(3)?,
                         r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
                     ))
                 },
             )
@@ -976,9 +1047,19 @@ async fn make_remote_motion(
         })
         .await?
     else {
-        return skipped("no file on another device has this preview");
+        return skipped("no file has this preview");
     };
-    if size > MAX_MOTION_SOURCE_BYTES {
+    let local = match local_root {
+        Some(root) => Some(
+            db.library()
+                .resolve_file(Path::new(&root), Path::new(&path))?,
+        ),
+        None => None,
+    };
+    if local.as_deref().is_some_and(|path| !media::is_gif(path)) {
+        return skipped("the file is not a GIF");
+    }
+    if local.is_none() && size > MAX_MOTION_SOURCE_BYTES {
         return skipped("the GIF is too large to download for a preview");
     }
     let _slot = REMOTE_MOTION
@@ -995,7 +1076,11 @@ async fn make_remote_motion(
     let gif = work.path().join("source.gif");
     let limit = u64::try_from(size).unwrap_or(0);
     let mut downloaded = false;
-    if let Some(folder) = sync::connected_folder(db).await? {
+    let folder = match local {
+        Some(_) => None,
+        None => sync::connected_folder(db).await?,
+    };
+    if let Some(folder) = folder {
         match listing(db, &folder, false).await {
             Ok(listing) => {
                 if let Some(name) = listing
@@ -1015,7 +1100,9 @@ async fn make_remote_motion(
         }
     }
     let provider_source;
-    let source = if downloaded {
+    let source = if let Some(local) = &local {
+        local.as_path()
+    } else if downloaded {
         gif.as_path()
     } else {
         let Some(source) = provider_motion_source(db, transport, path, &sha).await? else {
@@ -1273,6 +1360,14 @@ async fn install_transfer(db: &Database, key: &Key<'_>, part: &Path) -> Result<(
             ..
         } => {
             let _writes = db.favorites.writes.lock().await;
+            let Some((_, path)) = remote_row(db, sha).await? else {
+                return Ok(tokio::fs::remove_file(part).await?);
+            };
+            if !is_favorite(db, path, provider, remote_id).await? {
+                return Err(Error::Remote(
+                    "This favorite was removed while its file was downloading.".into(),
+                ));
+            }
             let sites = boorus::sites(db).await?;
             let site = sites
                 .iter()
@@ -1810,15 +1905,22 @@ async fn move_originals(db: Database) {
     }
 }
 
-/// Gives remote files a preview: the sync folder's thumbnail first, which costs a site nothing,
-/// then a freed favorite's preview from its site. `fresh` lists the folder again instead of
-/// trusting a recent listing. Returns `true` when more favorites wait to be asked at once.
+/// Gives files a preview. A favorite whose original is here without one, such as a WebM on
+/// iPhone, gets its site's first: the folder only gives thumbnails of remote files, so one that
+/// does not answer must not delay it. Remote files take the folder's thumbnail first, which costs
+/// a site nothing, then a freed favorite's preview from its site. `fresh` lists the folder again
+/// instead of trusting a recent listing. Returns `true` when more favorites wait to be asked at
+/// once.
 async fn previews(db: &Database, fresh: bool) -> Result<bool> {
+    let t = Transport::default();
+    // A failure here must not keep the folder's thumbnails away; it is returned at the end.
+    let local = site_previews(db, &t, "LOCAL", boorus::sites(db)).await;
     if let Some(folder) = sync::connected_folder(db).await? {
         let listing = listing(db, &folder, fresh).await?;
         fetch_thumbnails(db, &folder, &listing).await?;
     }
-    site_previews(db, &Transport::default(), boorus::sites(db)).await
+    let remote = site_previews(db, &t, "REMOTE", boorus::sites(db)).await?;
+    Ok(local? || remote)
 }
 
 /// Fetches previews apart from moving originals: a long download must not keep gallery tiles
@@ -1841,12 +1943,13 @@ async fn fetch_previews(db: Database) {
         // A finished sync may have brought thumbnails the last listing does not show.
         fresh = tokio::select! {
             _ = db.originals.previews_wake.notified() => true,
+            _ = db.originals.favorite_wake.notified() => false,
             _ = tokio::time::sleep(PERIOD) => false,
         };
     }
 }
 
-/// Moves originals and fetches previews of freed favorites. Runs until dropped.
+/// Moves originals and fetches missing previews. Runs until dropped.
 pub(crate) async fn watch(db: Database) {
     tokio::join!(move_originals(db.clone()), fetch_previews(db));
 }
@@ -2128,7 +2231,25 @@ async fn free_unused(db: &Database, sha: &str) -> Result<()> {
     if db.scan.running.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(());
     }
-    let listing = match sync::connected_folder(db).await? {
+    let lookup = sha.to_owned();
+    let favorite = db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM files f JOIN favorite_items fav ON fav.file_path = f.path
+                   WHERE f.sha256 = ?1 AND f.location_type = 'LOCAL' AND fav.user_id = ?2)",
+                params![lookup, OWNER_ID],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })
+        .await?;
+    // A favorite's other copy is on its booru. Asking the folder too would hold the favorites
+    // sync, and the openings that wait for it, while the folder cannot be reached.
+    let folder = if favorite {
+        None
+    } else {
+        sync::connected_folder(db).await?
+    };
+    let listing = match folder {
         Some(folder) => listing(db, &folder, false).await?,
         None => Arc::new(Listing::default()),
     };
@@ -2265,6 +2386,7 @@ async fn empty(State(db): State<Database>) -> Result<Json<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::booru_http::allows_local_sites;
 
     /// `REMOTE_MOTION` is shared by the whole test binary; tests that take its permits run one
     /// at a time so they never see each other's.
@@ -2379,6 +2501,7 @@ mod tests {
             &Transport {
                 allow_loopback: true,
             },
+            "REMOTE",
             async { Ok(sites) },
         )
         .await
@@ -2426,6 +2549,7 @@ mod tests {
             &Transport {
                 allow_loopback: true,
             },
+            "REMOTE",
             async { Ok(vec![site]) },
         )
         .await
@@ -2436,6 +2560,7 @@ mod tests {
             &Transport {
                 allow_loopback: true,
             },
+            "REMOTE",
             async { Ok(vec![site]) },
         )
         .await
@@ -2695,6 +2820,24 @@ mod tests {
             Some("REMOTE"),
             "the original is not kept"
         );
+
+        // Opening the GIF shows it without converting it first; its tile converts the copy that
+        // is now on the device.
+        std::fs::remove_file(&video).unwrap();
+        let id = b.value("SELECT id FROM files").await.unwrap();
+        fetch(&b.db, &id).await.unwrap();
+        assert_eq!(
+            b.value("SELECT location_type FROM files").await.as_deref(),
+            Some("LOCAL")
+        );
+        assert!(!video.exists(), "opening waited for the tile's video");
+        assert_eq!(
+            b.value("SELECT thumb_path FROM files").await.as_deref(),
+            poster.to_str(),
+            "the tile can still animate"
+        );
+        assert!(remote_motion(&b.db, &poster, &video).await.unwrap());
+        assert!(video.is_file());
     }
 
     #[tokio::test]
@@ -2904,6 +3047,205 @@ mod tests {
         assert_eq!(
             count(&b, "SELECT CAST(count(*) AS TEXT) FROM files").await,
             "1"
+        );
+    }
+
+    /// A server that takes connections and never answers, like a folder that cannot be reached.
+    async fn silent() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/dav", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        url
+    }
+
+    /// Makes the only file of `device` a favorite of post 7 on a local site, which serves
+    /// `picture`, or answers that the post is gone. With `removed`, the person removes the
+    /// favorite while the picture downloads.
+    async fn favorite_of_a_local_site(device: &Device, picture: Option<Vec<u8>>, removed: bool) {
+        let db = device.db.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = match picture {
+            Some(bytes) => {
+                let post = json!({"post": {"id": 7, "file": {"url": format!("{base}/file.png"), "ext": "png"}, "tags": {}}});
+                Router::new()
+                    .route("/posts/{id}", get(move || async move { Json(post) }))
+                    .route(
+                        "/file.png",
+                        get(move || async move {
+                            if removed {
+                                let writes = db.favorites.writes.lock();
+                                let _writes = tokio::time::timeout(Duration::from_secs(5), writes)
+                                    .await
+                                    .expect("the download kept the favorites waiting");
+                                db.call(|c| Ok(c.execute("DELETE FROM favorite_items", [])?))
+                                    .await
+                                    .unwrap();
+                            }
+                            bytes
+                        }),
+                    )
+            }
+            None => Router::new(),
+        };
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        device
+            .sql(&format!(
+                "INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,username,api_key,is_preset,enabled,sort_order,site_auto_fav_enabled,created_at,updated_at)
+                   VALUES ('fixture','{OWNER_ID}','Fixture','e621','{base}','fake-user','fake-key',0,1,0,0,{NOW},{NOW});
+                 INSERT INTO favorite_items (user_id,provider,remote_id,file_path,created_at,updated_at)
+                   SELECT '{OWNER_ID}','fixture','7',path,{NOW},{NOW} FROM files"
+            ))
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_favorite_opens_from_its_site_while_the_sync_folder_does_not_answer() {
+        if !allows_local_sites("originals::tests::a_favorite_opens_from_its_site_while_the_sync_folder_does_not_answer") {
+            return;
+        }
+        let files = fixtures();
+        let b = Device::open(&silent().await, &[("one.png", &files.first)]).await;
+        favorite_of_a_local_site(&b, Some(std::fs::read(&files.first).unwrap()), false).await;
+        let sha = b.value("SELECT sha256 FROM files").await.unwrap();
+        let id = b.value("SELECT id FROM files").await.unwrap();
+        free_space_of(&b.db, &Listing::default(), Some(&sha))
+            .await
+            .unwrap();
+        assert_eq!(
+            b.value("SELECT location_type FROM files").await.as_deref(),
+            Some("REMOTE")
+        );
+
+        tokio::time::timeout(FOLDER_ANSWER + Duration::from_secs(10), fetch(&b.db, &id))
+            .await
+            .expect("opening waited for the sync folder")
+            .unwrap();
+        assert_eq!(
+            b.value("SELECT location_type FROM files").await.as_deref(),
+            Some("LOCAL")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_favorite_removed_while_its_original_downloads_stays_removed() {
+        if !allows_local_sites(
+            "originals::tests::a_favorite_removed_while_its_original_downloads_stays_removed",
+        ) {
+            return;
+        }
+        let files = fixtures();
+        let b = Device::open(&silent().await, &[("one.png", &files.first)]).await;
+        let picture = std::fs::read(&files.first).unwrap();
+        favorite_of_a_local_site(&b, Some(picture.clone()), true).await;
+        let sha = b.value("SELECT sha256 FROM files").await.unwrap();
+        let id = b.value("SELECT id FROM files").await.unwrap();
+        free_space_of(&b.db, &Listing::default(), Some(&sha))
+            .await
+            .unwrap();
+        b.sql("DELETE FROM sync_folder_originals").await;
+
+        let mut opened = tokio::spawn({
+            let (db, id) = (b.db.clone(), id.clone());
+            async move { fetch(&db, &id).await }
+        });
+        // The site is asked first; the silent folder is then asked again without a limit.
+        while b
+            .value("SELECT remote_id FROM favorite_items")
+            .await
+            .is_some()
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(3), &mut opened).await;
+        // It holds the file until the folder answers.
+        opened.abort();
+        let left =
+            "SELECT location_type || ',' || (SELECT count(*) FROM favorite_items) FROM files";
+        assert_eq!(b.value(left).await.as_deref(), Some("REMOTE,0"));
+
+        // The same for a download the system made.
+        let part = b.db.library().root.join(format!(".favorite-{sha}.png"));
+        std::fs::write(&part, picture).unwrap();
+        let key = format!("{FAVORITE_KEY}{sha}:fixture:7");
+        transfer_finished(&b.db, &key, Outcome::Done(part.clone())).await;
+        assert_eq!(b.value(left).await.as_deref(), Some("REMOTE,0"));
+        assert!(!part.exists());
+    }
+
+    #[tokio::test]
+    async fn a_site_with_a_refused_address_does_not_stop_the_sync_folder() {
+        let (url, _dav) = serve().await;
+        let files = fixtures();
+        let a = Device::open(&url, &[("one.png", &files.first)]).await;
+        choose(&a, json!({"upload": true, "keepAll": true})).await;
+        a.sync(Trigger::Full).await;
+        pass(&a.db).await.unwrap();
+
+        let b = Device::open(&url, &[("one.png", &files.first)]).await;
+        favorite_of_a_local_site(&b, None, false).await;
+        assert!(boorus::sites(&b.db).await.is_err());
+        let sha = b.value("SELECT sha256 FROM files").await.unwrap();
+        let id = b.value("SELECT id FROM files").await.unwrap();
+        free_space_of(&b.db, &Listing::default(), Some(&sha))
+            .await
+            .unwrap();
+
+        fetch(&b.db, &id).await.unwrap();
+        assert_eq!(
+            b.value("SELECT location_type FROM files").await.as_deref(),
+            Some("LOCAL")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_favorite_its_site_lost_still_opens_from_a_slow_sync_folder() {
+        if !allows_local_sites(
+            "originals::tests::a_favorite_its_site_lost_still_opens_from_a_slow_sync_folder",
+        ) {
+            return;
+        }
+        let (url, _dav) = serve().await;
+        let files = fixtures();
+        let a = Device::open(&url, &[("one.png", &files.first)]).await;
+        choose(&a, json!({"upload": true, "keepAll": true})).await;
+        a.sync(Trigger::Full).await;
+        pass(&a.db).await.unwrap();
+
+        // The folder takes longer to answer than a favorite waits for it.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow = format!("http://{}/dav", listener.local_addr().unwrap());
+        let target = url
+            .trim_start_matches("http://")
+            .trim_end_matches("/dav")
+            .to_owned();
+        tokio::spawn(async move {
+            while let Ok((mut from, _)) = listener.accept().await {
+                let target = target.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(FOLDER_ANSWER + Duration::from_secs(1)).await;
+                    let mut to = tokio::net::TcpStream::connect(target).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
+                });
+            }
+        });
+        let b = Device::open(&slow, &[("one.png", &files.first)]).await;
+        favorite_of_a_local_site(&b, None, false).await;
+        let sha = b.value("SELECT sha256 FROM files").await.unwrap();
+        let id = b.value("SELECT id FROM files").await.unwrap();
+        free_space_of(&b.db, &Listing::default(), Some(&sha))
+            .await
+            .unwrap();
+
+        fetch(&b.db, &id).await.unwrap();
+        assert_eq!(
+            b.value("SELECT location_type FROM files").await.as_deref(),
+            Some("LOCAL")
         );
     }
 
@@ -3443,6 +3785,25 @@ mod tests {
         a.sql("DELETE FROM kept_files").await;
         free_imported_favorite(&a.db, &id).await.unwrap();
         assert!(!a.db.library().root.join("liked.png").exists());
+        assert_eq!(
+            a.value("SELECT location_type FROM files").await.as_deref(),
+            Some("REMOTE")
+        );
+    }
+
+    #[tokio::test]
+    async fn freeing_a_favorite_does_not_wait_for_the_sync_folder() {
+        let files = fixtures();
+        let a = Device::open(&silent().await, &[("liked.png", &files.first)]).await;
+        favorite_of_a_local_site(&a, None, false).await;
+        choose(&a, json!({"keepAll": false})).await;
+        let id = a.value("SELECT id FROM files").await.unwrap();
+
+        // The favorites sync frees each new favorite while openings wait for it to finish.
+        tokio::time::timeout(Duration::from_secs(10), free_imported_favorite(&a.db, &id))
+            .await
+            .expect("freeing waited for the sync folder")
+            .unwrap();
         assert_eq!(
             a.value("SELECT location_type FROM files").await.as_deref(),
             Some("REMOTE")

@@ -14,7 +14,11 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 pub(crate) const MAX_API_BYTES: usize = 8 * 1024 * 1024;
 const NETWORK_CONCURRENCY: usize = 4;
 pub(crate) const USER_AGENT: &str = "GoonCave (https://github.com/LiukScot/gooncave)";
+/// How long a request may take, its answer included, and how long one may go without data.
 const TIMEOUT: Duration = Duration::from_secs(25);
+/// How long the download of a whole file may take. It ends much sooner when its data stops, so
+/// this only ends one from a site that keeps sending almost nothing.
+const LONGEST_DOWNLOAD: Duration = Duration::from_secs(6 * 60 * 60);
 /// Seconds between attempts after a CAPTCHA or a 429; its length is the retry
 /// count. Cloudflare challenges only some requests, so a later one often passes.
 #[cfg(not(test))]
@@ -28,6 +32,90 @@ static CLIENTS: OnceLock<std::sync::Mutex<HashMap<String, (Instant, Client)>>> =
 const CLIENT_LIFETIME: Duration = Duration::from_secs(5 * 60);
 const MAX_CLIENTS: usize = 64;
 static PAGE_REQUEST: OnceLock<tokio::sync::Mutex<tokio::time::Instant>> = OnceLock::new();
+/// A site that answered 429 is asked nothing for this long, doubled for each 429 in a row.
+const FIRST_PAUSE: Duration = Duration::from_secs(5);
+const LONGEST_PAUSE: Duration = Duration::from_secs(5 * 60);
+/// A site's pause after a 429.
+struct Pause {
+    since: Instant,
+    until: Instant,
+    /// Its 429s in a row.
+    strikes: u32,
+}
+/// Sites pausing after a 429, by host and port.
+static LIMITED: std::sync::Mutex<Option<HashMap<String, Pause>>> = std::sync::Mutex::new(None);
+
+fn site_key(target: &Url) -> String {
+    format!(
+        "{}:{}",
+        target.host_str().unwrap_or_default(),
+        target.port_or_known_default().unwrap_or_default()
+    )
+}
+
+fn rate_limited() -> Error {
+    Error::Refused {
+        code: "BOORU_RATE_LIMITED",
+        message: "The site is limiting requests. Wait a moment and try again.".into(),
+    }
+}
+
+/// How long a site is left alone after its `strikes`-th 429 in a row; `asked` is its Retry-After.
+fn pause_after(strikes: u32, asked: Option<Duration>) -> Duration {
+    FIRST_PAUSE
+        .saturating_mul(1 << strikes.saturating_sub(1).min(16))
+        .max(asked.unwrap_or_default())
+        .min(LONGEST_PAUSE)
+}
+
+/// The error for a site still pausing after a 429. Every part of the app asks the sites on its
+/// own, so without this each one keeps sending requests the site only answers with another 429.
+fn pausing(target: &Url) -> Option<Error> {
+    let sites = LIMITED.lock().unwrap_or_else(|p| p.into_inner());
+    let pause = sites.as_ref()?.get(&site_key(target))?;
+    (Instant::now() < pause.until).then(rate_limited)
+}
+
+/// Records a site's answer to a request `sent` then: a 429 starts or lengthens its pause, a
+/// success ends it. A success sent before the pause began says nothing about the limit.
+fn note(target: &Url, status: u16, asked: Option<Duration>, sent: Instant) {
+    let mut sites = LIMITED.lock().unwrap_or_else(|p| p.into_inner());
+    let sites = sites.get_or_insert_with(HashMap::new);
+    let key = site_key(target);
+    if status == 429 {
+        let strikes = sites.get(&key).map_or(0, |pause| pause.strikes) + 1;
+        let pause = pause_after(strikes, asked);
+        eprintln!(
+            "[developer] {} is limiting requests (429, {strikes} in a row); GoonCave asks it nothing for {} seconds.",
+            target.host_str().unwrap_or_default(),
+            pause.as_secs()
+        );
+        let since = Instant::now();
+        let until = since + pause;
+        sites.insert(
+            key,
+            Pause {
+                since,
+                until,
+                strikes,
+            },
+        );
+    } else if (200..300).contains(&status)
+        && sites.get(&key).is_some_and(|pause| sent >= pause.since)
+    {
+        sites.remove(&key);
+    }
+}
+
+fn note_response(target: &Url, response: &reqwest::Response, sent: Instant) {
+    let asked = response
+        .headers()
+        .get("retry-after")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.parse::<u64>().ok())
+        .map(Duration::from_secs);
+    note(target, response.status().as_u16(), asked, sent);
+}
 
 async fn pace(target: &Url) {
     // Only pages behind a browser check are paced; their thumbnail and file hosts are a CDN.
@@ -62,10 +150,7 @@ fn paused(response: &reqwest::Response) -> Option<Error> {
     {
         return Some(captcha());
     }
-    (response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS).then(|| Error::Refused {
-        code: "BOORU_RATE_LIMITED",
-        message: "The site is limiting requests. Wait a moment and try again.".into(),
-    })
+    (response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS).then(rate_limited)
 }
 fn public_v4(ip: Ipv4Addr) -> bool {
     let [a, b, _, _] = ip.octets();
@@ -92,6 +177,37 @@ fn public_v6(ip: Ipv6Addr) -> bool {
         && s[0] != 0x2002
         && !(s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0xdb8))
 }
+/// The variable that lets this run reach booru sites on this computer. Only the end-to-end tests
+/// set it, to talk to a fake booru; otherwise a sync record could point a site at the device.
+pub const LOCAL_SITES: &str = "GOONCAVE_TEST_LOCAL_SITES";
+
+/// Whether [`LOCAL_SITES`] is `1` for this run.
+pub fn local_sites_allowed() -> bool {
+    static ALLOWED: OnceLock<bool> = OnceLock::new();
+    *ALLOWED.get_or_init(|| std::env::var_os(LOCAL_SITES).is_some_and(|value| value == "1"))
+}
+
+/// Sites on this computer are allowed for a whole process, so `test` runs itself again in one
+/// that allows them. Returns whether this is that process.
+#[cfg(test)]
+pub(crate) fn allows_local_sites(test: &str) -> bool {
+    if local_sites_allowed() {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture"])
+        .env(LOCAL_SITES, "1")
+        .output()
+        .unwrap();
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && printed.contains("1 passed"),
+        "{printed}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 pub(crate) fn public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => public_v4(ip),
@@ -123,7 +239,9 @@ pub(crate) fn url(raw: &str) -> Result<Url> {
     if host == "localhost"
         || host.ends_with(".localhost")
         || host.ends_with(".local")
-        || host.parse::<IpAddr>().is_ok_and(|ip| !public_ip(ip))
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| !(public_ip(ip) || ip.is_loopback() && local_sites_allowed()))
     {
         return Err(Error::Invalid(
             "Choose a public booru address. Local and private addresses cannot be used.".into(),
@@ -160,6 +278,12 @@ fn status_message(status: u16) -> &'static str {
         500..=599 => "The site has a problem of its own and could not answer. Try again later.",
         _ => "The site could not complete the request. Try again later.",
     }
+}
+
+/// Whether a file host's `status` is its own answer, which a browser would get too: the file,
+/// its absence, or a fault of the host. Any other may be Cloudflare refusing GoonCave.
+fn answered_by_host(status: u16) -> bool {
+    matches!(status, 200..=299 | 404 | 410 | 500..=599)
 }
 
 /// A write the site rejected: an outage (by status or by its page) or a rate limit says so, any
@@ -235,10 +359,12 @@ async fn browse(target: &Url, headers: &HeaderMap) -> Result<Option<reqwest::Res
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     pace(target).await;
+    let sent = Instant::now();
     let page = browser
         .fetch(target.to_string(), cookie)
         .await
         .map_err(remote)?;
+    note(target, page.status, None, sent);
     let response = axum::http::Response::builder()
         .status(page.status)
         .body(page.body)
@@ -282,9 +408,15 @@ pub(crate) struct Transport {
     pub allow_loopback: bool,
 }
 impl Transport {
-    pub fn media_url(&self, raw: &str) -> Result<Url> {
+    fn loopback_allowed(&self) -> bool {
         #[cfg(test)]
         if self.allow_loopback {
+            return true;
+        }
+        local_sites_allowed()
+    }
+    pub fn media_url(&self, raw: &str) -> Result<Url> {
+        if self.loopback_allowed() {
             if let Ok(url) = Url::parse(raw) {
                 if url.scheme() == "http"
                     && url.host_str() == Some("127.0.0.1")
@@ -304,6 +436,9 @@ impl Transport {
         method: reqwest::Method,
         body: Option<String>,
     ) -> Result<reqwest::Response> {
+        if let Some(error) = pausing(&target) {
+            return Err(error);
+        }
         if method == reqwest::Method::GET && body.is_none() {
             if let Some(response) = browse(&target, &headers).await? {
                 return Ok(response);
@@ -326,10 +461,14 @@ impl Transport {
                 request = request.body(body.clone());
             }
             // A lost response may follow a successful write; never repeat a mutation automatically.
+            let sent = Instant::now();
             let response = request.send().await.map_err(|_| remote("The site's answer was interrupted. Check the post on the original site before retrying."))?;
-            // A CAPTCHA or a 429 means the site did not run the write, so sending it again is safe.
+            note_response(&target, &response, sent);
+            // A CAPTCHA means the site did not run the write, so sending it again is safe. A 429
+            // is not sent again here: the site is pausing (see `pausing`).
+            let limited = response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
             match paused(&response) {
-                Some(error) => match RETRY_DELAYS.get(attempt) {
+                Some(error) => match RETRY_DELAYS.get(attempt).filter(|_| !limited) {
                     Some(&delay) => tokio::time::sleep(Duration::from_secs(delay)).await,
                     None => return Err(error),
                 },
@@ -363,13 +502,7 @@ impl Transport {
         })?
         .map_err(|_| remote("The site could not be reached. Check your connection and try again."))?
         .collect();
-        let allowed = |ip: IpAddr| {
-            #[cfg(test)]
-            if self.allow_loopback && ip.is_loopback() {
-                return true;
-            }
-            public_ip(ip)
-        };
+        let allowed = |ip: IpAddr| public_ip(ip) || (ip.is_loopback() && self.loopback_allowed());
         if addrs.is_empty() || addrs.iter().any(|a| !allowed(a.ip())) {
             return Err(remote(
                 "The site points to a local or private address. Choose a public booru.",
@@ -378,6 +511,7 @@ impl Transport {
         let client = Client::builder()
             .user_agent(USER_AGENT)
             .timeout(TIMEOUT)
+            .read_timeout(TIMEOUT)
             .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
@@ -393,9 +527,16 @@ impl Transport {
         Ok(client)
     }
     pub async fn get(&self, target: Url, headers: HeaderMap) -> Result<reqwest::Response> {
-        Ok(self.fetch(target, headers, false).await?.0)
+        Ok(self.fetch(target, headers, false, TIMEOUT).await?.0)
     }
-    /// [`Self::get`]; with `limited`, each attempt also takes one of the shared network slots,
+    /// [`Self::get`] for a whole file: a slow download goes on while its data keeps coming.
+    pub async fn download(&self, target: Url, headers: HeaderMap) -> Result<reqwest::Response> {
+        Ok(self
+            .fetch(target, headers, false, LONGEST_DOWNLOAD)
+            .await?
+            .0)
+    }
+    /// [`Self::get`], taking at most `total`; with `limited`, each attempt also takes one of the shared network slots,
     /// returned with the response so it stays taken while the body downloads. A wait between
     /// attempts gives the slot back, or a site asking for a pause would stall every other one.
     async fn fetch(
@@ -403,23 +544,66 @@ impl Transport {
         mut target: Url,
         headers: HeaderMap,
         limited: bool,
+        total: Duration,
     ) -> Result<(reqwest::Response, Option<SemaphorePermit<'static>>)> {
+        if let Some(error) = pausing(&target) {
+            return Err(error);
+        }
         if let Some(response) = browse(&target, &headers).await? {
             return Ok((checked(response).await?, None));
         }
         // The engine fetches one file at a time from a hidden page, so a grid of thumbnails
         // queues for seconds; it is needed only while the host shows Cloudflare's check.
-        if crate::browser::get().is_some() && crate::browser::media_site(&target).is_some() {
+        if let Some(site) = crate::browser::get().and_then(|_| crate::browser::media_site(&target))
+        {
             let client = self.client(&target).await?;
-            if let Ok(response) = client
-                .get(target.clone())
-                .headers(headers.clone())
-                .send()
-                .await
-            {
-                if response.status().is_success() && paused(&response).is_none() {
-                    return Ok((response, None));
+            let ask = || {
+                client
+                    .get(target.clone())
+                    .headers(headers.clone())
+                    .timeout(total)
+                    .send()
+            };
+            let mut answer = ask().await;
+            if let Ok(response) = &answer {
+                if response.status().is_server_error() && paused(response).is_none() {
+                    eprintln!(
+                        "[developer] {}'s file host has a problem of its own ({}), so GoonCave asks it once more",
+                        site.name,
+                        response.status().as_u16()
+                    );
+                    tokio::time::sleep(Duration::from_secs(RETRY_DELAYS[0])).await;
+                    answer = ask().await;
                 }
+            }
+            match answer {
+                Ok(response)
+                    if paused(&response).is_none()
+                        && answered_by_host(response.status().as_u16()) =>
+                {
+                    return Ok((checked(response).await?, None));
+                }
+                Err(error) if error.is_timeout() => {
+                    eprintln!(
+                        "[developer] {}'s file host did not answer GoonCave in time (connection: {})",
+                        site.name,
+                        error.is_connect()
+                    );
+                    return Err(remote(
+                        "The site took too long to answer. Try again later.",
+                    ));
+                }
+                Ok(response) => eprintln!(
+                    "[developer] {}'s file host answered {} to GoonCave (cf-mitigated: {}), so its browser fetches the file",
+                    site.name,
+                    response.status().as_u16(),
+                    response.headers().get("cf-mitigated").is_some()
+                ),
+                Err(error) => eprintln!(
+                    "[developer] {}'s file host did not answer GoonCave (connection: {}), so its browser fetches the file",
+                    site.name,
+                    error.is_connect()
+                ),
             }
         }
         if let Some(response) = browse_file(&target).await? {
@@ -441,9 +625,11 @@ impl Transport {
                     None
                 };
                 pace(&target).await;
+                let sent = Instant::now();
                 let response = client
                     .get(target.clone())
                     .headers(headers.clone())
+                    .timeout(total)
                     .send()
                     .await
                     .map_err(|_| {
@@ -451,6 +637,7 @@ impl Transport {
                             "The site could not be reached. Check your connection and try again.",
                         )
                     })?;
+                note_response(&target, &response, sent);
                 // Cloudflare in front of FurAffinity's image hosts refuses a burst of
                 // thumbnails with 403 for a short while.
                 let refused_burst = response.status().as_u16() == 403
@@ -459,8 +646,10 @@ impl Transport {
                         .is_some_and(|host| host.ends_with(".furaffinity.net"))
                     && !crate::browser::serves(&target);
                 let delay = RETRY_DELAYS.get(attempt).copied();
-                if let Some(delay) = delay.filter(|_| paused(&response).is_some() || refused_burst)
-                {
+                // A 429 is not asked again here: the site is pausing (see `pausing`).
+                let checked_again = paused(&response).is_some()
+                    && response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS;
+                if let Some(delay) = delay.filter(|_| checked_again || refused_burst) {
                     let wait = response
                         .headers()
                         .get("retry-after")
@@ -503,7 +692,7 @@ impl Transport {
         Err(remote("The site could not complete the request."))
     }
     pub async fn bytes(&self, target: Url, headers: HeaderMap, max: usize) -> Result<Vec<u8>> {
-        let (mut response, _slot) = self.fetch(target, headers, true).await?;
+        let (mut response, _slot) = self.fetch(target, headers, true, TIMEOUT).await?;
         if response.content_length().is_some_and(|n| n > max as u64) {
             return Err(remote("The site's response exceeds the supported size."));
         }
@@ -546,6 +735,135 @@ mod tests {
         pace(&page).await;
         pace(&page).await;
         assert!(started.elapsed() >= Duration::from_millis(900));
+    }
+    #[test]
+    fn only_a_refused_file_request_needs_the_browser() {
+        for own in [200, 206, 404, 500, 502, 504, 522] {
+            assert!(answered_by_host(own), "{own}");
+        }
+        for refusal in [301, 401, 403, 429] {
+            assert!(!answered_by_host(refusal), "{refusal}");
+        }
+    }
+    /// Serves one file of 30 bytes: a byte a second, or only its first byte.
+    async fn slow_file(stalls: bool) -> Url {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file.gif", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 4096]).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 30\r\n\r\n0")
+                .await
+                .unwrap();
+            if stalls {
+                std::future::pending::<()>().await;
+            }
+            for _ in 1..30 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if socket.write_all(b"0").await.is_err() {
+                    return;
+                }
+            }
+        });
+        Url::parse(&url).unwrap()
+    }
+    #[tokio::test]
+    async fn a_download_ends_when_its_data_stops_not_while_it_is_slow() {
+        let t = Transport {
+            allow_loopback: true,
+        };
+        let read = |url: Url| async {
+            let mut response = t.download(url, HeaderMap::new()).await.unwrap();
+            let mut size = 0;
+            while let Some(chunk) = response.chunk().await? {
+                size += chunk.len();
+            }
+            Ok::<_, reqwest::Error>(size)
+        };
+        let (slow, stalled) = tokio::join!(
+            read(slow_file(false).await),
+            tokio::time::timeout(TIMEOUT * 2, read(slow_file(true).await))
+        );
+        assert_eq!(slow.unwrap(), 30);
+        assert!(stalled
+            .expect("the stalled download never ended")
+            .unwrap_err()
+            .is_timeout());
+    }
+    #[test]
+    fn a_pause_after_a_429_doubles_and_follows_what_the_site_asks_up_to_a_limit() {
+        assert_eq!(pause_after(1, None), Duration::from_secs(5));
+        assert_eq!(pause_after(3, None), Duration::from_secs(20));
+        assert_eq!(
+            pause_after(1, Some(Duration::from_secs(30))),
+            Duration::from_secs(30)
+        );
+        assert_eq!(pause_after(40, None), LONGEST_PAUSE);
+        assert_eq!(
+            pause_after(1, Some(Duration::from_secs(3600))),
+            LONGEST_PAUSE
+        );
+    }
+    #[test]
+    fn a_success_sent_before_a_429_does_not_end_the_pause() {
+        let target = Url::parse("https://pause.example/posts").unwrap();
+        let before = Instant::now();
+        note(&target, 429, None, before);
+        note(&target, 200, None, before);
+        assert!(pausing(&target).is_some());
+        note(&target, 200, None, Instant::now());
+        assert!(pausing(&target).is_none());
+    }
+    #[tokio::test]
+    async fn a_site_that_answered_429_is_asked_nothing_until_its_pause_ends() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let app = axum::Router::new().route(
+            "/posts",
+            axum::routing::get(|| async {
+                ASKED.fetch_add(1, Ordering::SeqCst);
+                axum::http::StatusCode::TOO_MANY_REQUESTS
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target =
+            Url::parse(&format!("http://{}/posts", listener.local_addr().unwrap())).unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let t = Transport {
+            allow_loopback: true,
+        };
+        let limited = |r: Result<reqwest::Response>| {
+            matches!(
+                r,
+                Err(Error::Refused {
+                    code: "BOORU_RATE_LIMITED",
+                    ..
+                })
+            )
+        };
+
+        assert!(limited(t.get(target.clone(), HeaderMap::new()).await));
+        let asked = ASKED.load(Ordering::SeqCst);
+        assert_eq!(asked, 1, "the request asked again during its own pause");
+        // Another part of the app asks the same site while it pauses.
+        assert!(limited(t.get(target.clone(), HeaderMap::new()).await));
+        let write = t.write(target.clone(), HeaderMap::new(), reqwest::Method::GET, None);
+        assert!(limited(write.await));
+        assert_eq!(
+            ASKED.load(Ordering::SeqCst),
+            asked,
+            "the site was asked again"
+        );
+
+        note(&target, 200, None, Instant::now());
+        assert!(limited(t.get(target.clone(), HeaderMap::new()).await));
+        assert!(
+            ASKED.load(Ordering::SeqCst) > asked,
+            "the pause did not end"
+        );
+        task.abort();
     }
     #[test]
     fn a_file_from_the_browser_engine_says_what_it_is() {
@@ -753,6 +1071,8 @@ mod tests {
                 expected
             );
         }
+        // The 429s above left the site pausing; a later success is what ends that.
+        note(&at("/"), 200, None, Instant::now());
         // Cloudflare challenges only some requests: a later attempt goes through.
         assert!(t.get(at("/flaky"), HeaderMap::new()).await.is_ok());
         assert!(t

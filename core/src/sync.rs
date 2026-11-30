@@ -35,6 +35,8 @@ const SNAPSHOT: &str = "GoonCave/library.json.gz";
 const FOLDER: &str = "GoonCave/";
 const BACKUPS: &str = "GoonCave/backups/";
 const KEEP_BACKUPS: usize = 14;
+/// The start of an unfinished upload's name; its date follows.
+const UPLOAD: &str = "upload-";
 const FORMAT: u64 = 1;
 /// A snapshot larger than this once unpacked is refused rather than filling memory.
 const MAX_SNAPSHOT_BYTES: u64 = 1 << 30;
@@ -2376,7 +2378,10 @@ async fn cycle(db: &Database, folder: &Folder, place: &str, trigger: Trigger) ->
             // A server without ETags cannot detect a concurrent write; the next merge repairs it.
             None => Condition::Any,
         };
-        match folder.put(SNAPSHOT, body.clone(), condition).await? {
+        match folder
+            .put(SNAPSHOT, temporary(), body.clone(), condition)
+            .await?
+        {
             Put::Written(etag) => {
                 job.pending_upload.store(false, Ordering::Relaxed);
                 job.set_in_step(place, etag);
@@ -2435,14 +2440,40 @@ async fn backup(db: &Database, folder: &Folder, body: Option<Vec<u8>>) -> Result
     };
     folder.create_folder(BACKUPS).await?;
     folder
-        .put(&format!("{BACKUPS}{today}.json.gz"), body, Condition::Any)
+        .put(
+            &format!("{BACKUPS}{today}.json.gz"),
+            temporary(),
+            body,
+            Condition::Any,
+        )
         .await?;
     prune(folder).await?;
     db.call(move |c| write_setting(c, BACKUP_KEY, &json!(today)))
         .await
 }
 
+/// A new path for an upload. [`prune`] reads the date to find what a cut upload left.
+fn temporary() -> String {
+    format!(
+        "{FOLDER}{UPLOAD}{}-{}.tmp",
+        &now()[..10],
+        uuid::Uuid::new_v4()
+    )
+}
+
+/// Keeps the latest [`KEEP_BACKUPS`] and deletes unfinished uploads more than a day old; a
+/// newer one may still be another device's upload.
 async fn prune(folder: &Folder) -> Result<()> {
+    let yesterday = iso_millis(SystemTime::now() - Duration::from_secs(24 * 60 * 60));
+    for name in folder.list(FOLDER).await? {
+        let date = name
+            .strip_prefix(UPLOAD)
+            .filter(|rest| rest.ends_with(".tmp"))
+            .and_then(|rest| rest.get(..10));
+        if date.is_some_and(|date| date < &yesterday[..10]) {
+            folder.discard(&format!("{FOLDER}{name}")).await?;
+        }
+    }
     let mut names: Vec<String> = folder
         .list(BACKUPS)
         .await?
@@ -2700,7 +2731,23 @@ pub(crate) mod tests {
 
     /// An in-memory WebDAV folder with ETags; a path ending in `/` marks a folder.
     #[derive(Clone, Default)]
-    pub(crate) struct Dav(pub(crate) Arc<Mutex<Files>>);
+    pub(crate) struct Dav(pub(crate) Arc<Mutex<Files>>, Arc<Mutex<Quirks>>);
+
+    /// How the folder misbehaves.
+    #[derive(Default)]
+    struct Quirks {
+        /// The next PUT stops halfway. Like Nextcloud, a PUT over an existing file leaves half
+        /// of it there, and a PUT to a new path leaves nothing.
+        cut_next_put: bool,
+        /// Another device writes the sync file right after the next PUT.
+        write_after_next_put: bool,
+        /// MOVE is not supported.
+        no_move: bool,
+        /// MOVE refuses every `If` header, as a server that only knows lock tokens does.
+        refuse_if: bool,
+        /// HEAD gives no ETag.
+        no_head_etag: bool,
+    }
 
     impl Dav {
         pub(crate) fn files(&self) -> HashMap<String, (Vec<u8>, u64)> {
@@ -2717,6 +2764,7 @@ pub(crate) mod tests {
     ) -> Response {
         let path = uri.path().to_owned();
         let mut files = dav.0.lock().unwrap();
+        let mut quirks = dav.1.lock().unwrap();
         let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
         match method.as_str() {
             "GET" => match files.get(&path) {
@@ -2738,8 +2786,47 @@ pub(crate) mod tests {
                     return StatusCode::PRECONDITION_FAILED.into_response();
                 }
                 let version = files.values().map(|(_, v)| *v).max().unwrap_or(0) + 1;
+                if std::mem::take(&mut quirks.cut_next_put) {
+                    if current.is_some() {
+                        files.insert(path, (body[..body.len() / 2].to_vec(), version));
+                    }
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
                 files.insert(path, (body.to_vec(), version));
+                if std::mem::take(&mut quirks.write_after_next_put) {
+                    files.insert(
+                        "/dav/GoonCave/library.json.gz".into(),
+                        (b"another device".to_vec(), version + 1),
+                    );
+                }
                 (StatusCode::CREATED, [("etag", format!("\"{version}\""))]).into_response()
+            }
+            "HEAD" if quirks.no_head_etag && files.contains_key(&path) => {
+                StatusCode::OK.into_response()
+            }
+            "HEAD" => match files.get(&path) {
+                Some((_, version)) => [("etag", format!("\"{version}\""))].into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            },
+            "MOVE" if quirks.no_move => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+            "MOVE" => {
+                let target = header("destination").unwrap().to_owned();
+                let target_path = reqwest::Url::parse(&target).unwrap().path().to_owned();
+                let current = files.get(&target_path).map(|(_, v)| *v);
+                let expected = current.map(|v| format!("<{target}> ([\"{v}\"])"));
+                if (header("overwrite") == Some("F") && current.is_some())
+                    || header("if")
+                        .is_some_and(|tag| quirks.refuse_if || expected.as_deref() != Some(tag))
+                {
+                    return StatusCode::PRECONDITION_FAILED.into_response();
+                }
+                match files.remove(&path) {
+                    Some(file) => {
+                        files.insert(target_path, file);
+                        StatusCode::CREATED.into_response()
+                    }
+                    None => StatusCode::NOT_FOUND.into_response(),
+                }
             }
             "MKCOL" if files.contains_key(&path) => StatusCode::METHOD_NOT_ALLOWED.into_response(),
             "MKCOL" => {
@@ -3393,6 +3480,145 @@ pub(crate) mod tests {
             Some("1"),
             "the rebuilt file carries the repairing device's records"
         );
+    }
+
+    fn leftovers(dav: &Dav) -> Vec<String> {
+        let mut names: Vec<String> = dav
+            .files()
+            .into_keys()
+            .filter(|path| path.ends_with(".tmp"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn an_upload_cut_halfway_leaves_the_sync_file_as_it_was() {
+        let (url, dav) = serve().await;
+        let files = fixtures();
+        let a = Device::open(&url, &[("a.png", &files.first)]).await;
+        a.sync(Trigger::Full).await;
+        let snapshot = "/dav/GoonCave/library.json.gz";
+        let before = dav.files()[snapshot].clone();
+
+        a.sql(&vote(1)).await;
+        dav.1.lock().unwrap().cut_next_put = true;
+        assert!(run(&a.db, Trigger::Full).await.is_err());
+        assert!(
+            dav.files()[snapshot] == before,
+            "the good file is untouched"
+        );
+
+        a.sync(Trigger::Full).await;
+        assert_eq!(a.db.sync.snapshot()["state"], "idle");
+        let b = Device::open(&url, &[("b.png", &files.first)]).await;
+        b.sync(Trigger::Full).await;
+        assert_eq!(
+            b.value("SELECT CAST(score AS TEXT) FROM file_votes")
+                .await
+                .as_deref(),
+            Some("1")
+        );
+        assert_eq!(leftovers(&dav), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_write_never_replaces_what_another_device_wrote_during_the_upload() {
+        let (url, dav) = serve().await;
+        let folder = Folder::new(&url, "", "").unwrap();
+        for refuse_if in [false, true] {
+            dav.0
+                .lock()
+                .unwrap()
+                .remove("/dav/GoonCave/library.json.gz");
+            dav.1.lock().unwrap().refuse_if = refuse_if;
+            let write = |body: &'static [u8], condition| {
+                folder.put(SNAPSHOT, temporary(), body.to_vec(), condition)
+            };
+            let Put::Written(Some(etag)) = write(b"first", Condition::Absent).await.unwrap() else {
+                panic!("the first write has nothing to conflict with")
+            };
+            let Put::Written(Some(next)) =
+                write(b"second", Condition::Matches(&etag)).await.unwrap()
+            else {
+                panic!("nobody else wrote")
+            };
+            assert!(matches!(
+                write(b"stale", Condition::Matches(&etag)).await.unwrap(),
+                Put::Stale
+            ));
+            assert!(matches!(
+                write(b"stale", Condition::Absent).await.unwrap(),
+                Put::Stale
+            ));
+            dav.1.lock().unwrap().write_after_next_put = true;
+            assert!(matches!(
+                write(b"stale", Condition::Matches(&next)).await.unwrap(),
+                Put::Stale
+            ));
+            assert_eq!(
+                dav.files()["/dav/GoonCave/library.json.gz"].0,
+                b"another device"
+            );
+            assert_eq!(leftovers(&dav), Vec::<String>::new());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_move_is_not_repeated_when_the_folder_does_not_say_its_version() {
+        let (url, dav) = serve().await;
+        let folder = Folder::new(&url, "", "").unwrap();
+        dav.1.lock().unwrap().no_head_etag = true;
+        folder
+            .put(SNAPSHOT, temporary(), b"first".to_vec(), Condition::Absent)
+            .await
+            .unwrap();
+        let Fetched::Found(_, Some(etag)) = folder.get(SNAPSHOT, None).await.unwrap() else {
+            panic!("GET gives the ETag")
+        };
+        dav.1.lock().unwrap().write_after_next_put = true;
+        let put = folder
+            .put(
+                SNAPSHOT,
+                temporary(),
+                b"stale".to_vec(),
+                Condition::Matches(&etag),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(put, Put::Stale));
+        assert_eq!(
+            dav.files()["/dav/GoonCave/library.json.gz"].0,
+            b"another device"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_folder_without_move_still_syncs() {
+        let (url, dav) = serve().await;
+        dav.1.lock().unwrap().no_move = true;
+        let a = Device::open(&url, &[]).await;
+        a.sync(Trigger::Full).await;
+        assert_eq!(a.db.sync.snapshot()["state"], "idle");
+        assert!(dav.files().contains_key("/dav/GoonCave/library.json.gz"));
+        assert_eq!(leftovers(&dav), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn the_daily_cleanup_removes_only_old_unfinished_uploads() {
+        let (url, dav) = serve().await;
+        let recent = format!("/dav/{}", temporary());
+        let old = "/dav/GoonCave/upload-2020-01-01-x.tmp";
+        let other = "/dav/GoonCave/2020-01-01.tmp";
+        {
+            let mut files = dav.0.lock().unwrap();
+            files.insert("/dav/GoonCave/".into(), (Vec::new(), 0));
+            for path in [recent.as_str(), old, other] {
+                files.insert(path.into(), (Vec::new(), 1));
+            }
+        }
+        prune(&Folder::new(&url, "", "").unwrap()).await.unwrap();
+        assert_eq!(leftovers(&dav), [other.to_owned(), recent]);
     }
 
     #[tokio::test]

@@ -124,6 +124,7 @@ async fn baseline_jpeg_gets_a_nonempty_thumbnail() {
         probe,
         directory.path(),
         "baseline",
+        true,
     )
     .await
     .unwrap();

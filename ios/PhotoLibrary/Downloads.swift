@@ -114,7 +114,7 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
         }
         let isAddress = IPv4Address(host) != nil || IPv6Address(host) != nil || host.contains(":")
         guard request.url?.scheme == "https", !isAddress, host != "localhost", !host.hasSuffix(".local") else {
-            NSLog("[developer] A background download redirect to another host was refused")
+            logLine("[developer] A background download redirect to another host was refused")
             return completionHandler(nil)
         }
         var next = request

@@ -8,7 +8,10 @@ use std::{
 };
 
 use block2::RcBlock;
-use gooncave_core::media::{thumb_tallest, ANIMATED_THUMB_MAX_FRAMES, THUMB_BOX};
+use gooncave_core::{
+    eprintln,
+    media::{thumb_tallest, ANIMATED_THUMB_MAX_FRAMES, THUMB_BOX},
+};
 use image::{codecs::gif::GifDecoder, imageops, AnimationDecoder, ImageDecoder, RgbaImage};
 use objc2::runtime::AnyObject;
 use objc2_av_foundation::{
