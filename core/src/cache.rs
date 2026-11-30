@@ -455,20 +455,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_stale_copy_answers_at_once_and_is_refreshed_for_next_time() {
+        // REFRESHING is shared by the whole process: a test that refreshes in the background needs
+        // a key no other test uses, or a parallel test holding the same key stops its refresh.
         let (_dir, db) = open();
         let calls = Arc::new(AtomicUsize::new(0));
         remember(
             &db,
-            "text:a",
+            "text:stale",
             Keep::Revalidate(DAY),
             answer(json!("old"), &calls),
         )
         .await
         .unwrap();
-        age(&db, "text:a", DAY + 1).await;
+        age(&db, "text:stale", DAY + 1).await;
         let shown = remember(
             &db,
-            "text:a",
+            "text:stale",
             Keep::Revalidate(DAY),
             answer(json!("new"), &calls),
         )
@@ -476,7 +478,7 @@ mod tests {
         .unwrap();
         assert_eq!(shown, json!("old"));
         for _ in 0..100 {
-            if get(&db, "text:a")
+            if get(&db, "text:stale")
                 .await
                 .unwrap()
                 .is_some_and(|e| e.bytes == b"\"new\"")
@@ -494,21 +496,21 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         remember(
             &db,
-            "text:a",
+            "text:removed",
             Keep::Revalidate(DAY),
             answer(json!("old"), &calls),
         )
         .await
         .unwrap();
-        age(&db, "text:a", DAY + 1).await;
+        age(&db, "text:removed", DAY + 1).await;
         let removed =
             || std::future::ready(Err(crate::booru_http::remote(crate::booru_http::NOT_FOUND)));
-        let shown = remember(&db, "text:a", Keep::Revalidate(DAY), removed)
+        let shown = remember(&db, "text:removed", Keep::Revalidate(DAY), removed)
             .await
             .unwrap();
         assert_eq!(shown, json!("old"));
         for _ in 0..100 {
-            if get(&db, "text:a").await.unwrap().is_none() {
+            if get(&db, "text:removed").await.unwrap().is_none() {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
