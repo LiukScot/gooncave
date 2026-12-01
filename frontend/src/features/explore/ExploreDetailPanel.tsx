@@ -120,7 +120,10 @@ function usePostDetails(post: ExplorePost, postKey: string) {
   } | null>(null);
   const [detailAttempt, setDetailAttempt] = useState(0);
   const [fullMediaLoading, setFullMediaLoading] = useState(false);
-  const [fullMediaError, setFullMediaError] = useState<string | null>(null);
+  const [fullMediaError, setFullMediaError] = useState<{
+    postKey: string;
+    message: string;
+  } | null>(null);
   const resolvedFileUrl =
     resolvedMedia?.postKey === postKey ? resolvedMedia.fileUrl : null;
 
@@ -128,9 +131,10 @@ function usePostDetails(post: ExplorePost, postKey: string) {
   // The categories exist, they are just not in the search response, so the
   // detail view asks for them once per post (issue #311). A History post is
   // saved without tags, so it asks too.
-  const [detailTags, setDetailTags] = useState<ExplorePost['tags'] | null>(
-    null
-  );
+  const [detailTags, setDetailTags] = useState<{
+    postKey: string;
+    tags: ExplorePost['tags'];
+  } | null>(null);
   const uncategorised = needsDetailTags(post);
   const needsFullMedia = post.engine === 'furaffinity' && !post.fileUrl;
 
@@ -143,18 +147,19 @@ function usePostDetails(post: ExplorePost, postKey: string) {
     loadExplorePostDetails({ siteId: post.siteId, remoteId: post.remoteId })
       .then((result) => {
         if (disposed) return;
-        if (result.tags.length) setDetailTags(result.tags);
+        if (result.tags.length) setDetailTags({ postKey, tags: result.tags });
         if (result.fileUrl) {
           setResolvedMedia({ postKey, fileUrl: result.fileUrl });
         } else if (needsFullMedia) {
-          setFullMediaError(
-            'FurAffinity did not return a full-resolution file.'
-          );
+          setFullMediaError({
+            postKey,
+            message: 'FurAffinity did not return a full-resolution file.'
+          });
         }
       })
       .catch((err: Error) => {
         if (disposed) return;
-        if (needsFullMedia) setFullMediaError(err.message);
+        if (needsFullMedia) setFullMediaError({ postKey, message: err.message });
         else console.warn(`[explore] post tags failed: ${err.message}`);
       })
       .finally(() => {
@@ -173,11 +178,13 @@ function usePostDetails(post: ExplorePost, postKey: string) {
   ]);
 
   return {
-    detailTags,
+    // The panel stays mounted from post to post: what is kept for another post is not this one's.
+    detailTags: detailTags?.postKey === postKey ? detailTags.tags : null,
     resolvedFileUrl,
     needsFullMedia,
     fullMediaLoading,
-    fullMediaError,
+    fullMediaError:
+      fullMediaError?.postKey === postKey ? fullMediaError.message : null,
     retry: () => setDetailAttempt((value) => value + 1)
   };
 }
