@@ -68,24 +68,6 @@ const SHARED_SETTINGS: &[&str] = &[
     "trash.enabled",
     "explore.recentSearches",
 ];
-/// Tables whose writes can change a shared record.
-const TABLES: &[&str] = &[
-    "files",
-    "file_tags",
-    "file_tag_suppressions",
-    "file_votes",
-    "provider_runs",
-    "file_post_relations",
-    "read_marks",
-    "favorite_items",
-    "favorite_choices",
-    "user_settings",
-    "user_booru_sites",
-    "tag_aliases",
-    "wd14_results",
-    "trash",
-    "sync_folder_originals",
-];
 /// The kinds each table feeds as a whole. Records of [`FILE_KINDS`] follow the hash of the
 /// file a write touched instead: see [`track_files`].
 fn kinds_of(table: &str) -> &'static [&'static str] {
@@ -112,6 +94,8 @@ const FILE_KINDS: &[&str] = &[
     "read_file",
     "opened_file",
 ];
+/// Kinds whose key starts with a site that [`Sites::post_site`] finds under any name.
+const POST_KINDS: &[&str] = &["read_post", "pool", "favorite_choice"];
 /// Tables with rows of one file, and the hash of a row's file; `{row}` is `OLD` or `NEW`.
 const FILE_TABLES: &[(&str, &str)] = &[
     ("files", "{row}.sha256"),
@@ -276,7 +260,8 @@ impl Job {
         // Rows of a newly active folder enter the export without a write to `files`, and a site
         // names records of every kind.
         let every = matches!(table, "active_library_folders" | "user_booru_sites");
-        if !every && !TABLES.contains(&table) {
+        let kinds = kinds_of(table);
+        if !every && kinds.is_empty() && !FILE_TABLES.iter().any(|(name, _)| *name == table) {
             return;
         }
         // Applied records are compared again too, as a full export would.
@@ -285,7 +270,7 @@ impl Job {
             if every {
                 *dirty = Dirty::all();
             } else {
-                dirty.kinds.extend(kinds_of(table));
+                dirty.kinds.extend(kinds);
             }
         }
         if !self.applying.load(Ordering::Relaxed) {
@@ -518,7 +503,7 @@ impl Device {
             "file" | "suppression" | "vote" | "source" | "read_file" | "opened_file" => has_file(0),
             "tag" => has_file(0) && has_token(2),
             "relation" => has_file(0) && has_token(1),
-            "read_post" | "pool" | "favorite_choice" => key
+            _ if POST_KINDS.contains(&kind) => key
                 .first()
                 .is_some_and(|s| self.sites.post_site(s).is_some()),
             "favorite" => has_token(0),
@@ -1040,7 +1025,7 @@ fn diff(
             continue;
         }
         let key_parts = parts(&id.1)?;
-        if matches!(id.0.as_str(), "read_post" | "pool" | "favorite_choice")
+        if POST_KINDS.contains(&id.0.as_str())
             && device
                 .sites
                 .own_post_key(&key_parts)
@@ -1496,8 +1481,6 @@ fn flag(data: &Value, name: &str) -> Result<bool> {
         .ok_or_else(|| Error::Remote(format!("A sync record has an invalid {name}.")))
 }
 
-/// Writes one remote record into the shared tables. Returns `false` when this device lacks the
-/// file or site it belongs to; it is tried again on later cycles.
 /// Rewrites the sites a duplicate policy setting prefers with `token`, dropping the ones it cannot
 /// name. Custom sites have a random id on each device; the folder names them by address.
 fn preferred_sites(value: &mut Value, token: impl Fn(&str) -> Option<String>) {
@@ -1513,6 +1496,8 @@ fn preferred_sites(value: &mut Value, token: impl Fn(&str) -> Option<String>) {
     }
 }
 
+/// Writes one remote record into the shared tables. Returns `false` when this device lacks the
+/// file or site it belongs to; it is tried again on later cycles.
 fn apply(
     tx: &Connection,
     device: &Device,
@@ -3145,6 +3130,148 @@ pub(crate) mod tests {
         assert_eq!(job.take_dirty().kinds, HashSet::from(["read_post"]));
         job.written("active_library_folders");
         assert_eq!(job.take_dirty(), Dirty::all());
+    }
+
+    /// The tables `read` reads, as SQLite reports them while it prepares each statement.
+    fn tables_read(
+        c: &mut Connection,
+        read: impl FnOnce(&Connection) -> Result<()>,
+    ) -> Result<HashSet<String>> {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let tables = Arc::new(Mutex::new(HashSet::new()));
+        let seen = tables.clone();
+        c.authorizer(Some(move |context: AuthContext<'_>| {
+            if let AuthAction::Read { table_name, .. } = context.action {
+                seen.lock().unwrap().insert(table_name.to_owned());
+            }
+            Authorization::Allow
+        }))?;
+        let result = read(c);
+        c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+        result?;
+        let found = std::mem::take(&mut *tables.lock().unwrap());
+        Ok(found)
+    }
+
+    #[tokio::test]
+    async fn a_write_to_a_table_a_kind_reads_compares_that_kind_again() {
+        let device = Device::open_unshared("http://127.0.0.1/dav", &[]).await;
+        let (reads, with_triggers, without_rowid) = device
+            .db
+            .call(|c| {
+                let names = |c: &Connection, sql: &str| -> Result<HashSet<String>> {
+                    let mut s = c.prepare(sql)?;
+                    let found = s
+                        .query_map([], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    Ok(found)
+                };
+                let here = super::Device::load(c)?;
+                let sharing = tables_read(c, |c| super::Device::load_sharing(c).map(drop))?;
+                let mut reads = Vec::new();
+                for &kind in KINDS {
+                    let mut tables = tables_read(c, |c| {
+                        export_kinds(c, &here, &HashSet::from([kind]), None).map(drop)
+                    })?;
+                    assert!(!tables.is_empty(), "{kind} is not exported");
+                    // Records of a file are kept back until the folder may hear of it.
+                    if FILE_KINDS.contains(&kind) {
+                        tables.extend(sharing.iter().cloned());
+                    }
+                    // Folders enter the export through this table, which the `library_folders`
+                    // view joins with `USING`: SQLite does not report that as a read.
+                    if tables.remove("library_folders") {
+                        tables.insert("active_library_folders".into());
+                    }
+                    tables.remove("folders");
+                    // What the export is compared with, not part of it.
+                    tables.remove("sync_records");
+                    reads.push((kind, tables));
+                }
+                Ok((
+                    reads,
+                    names(
+                        c,
+                        "SELECT tbl_name FROM temp.sqlite_master
+                         WHERE type = 'trigger' AND sql LIKE '%sync_file_written(%'
+                         GROUP BY tbl_name HAVING count(*) = 3",
+                    )?,
+                    names(c, "SELECT name FROM pragma_table_list WHERE wr = 1")?,
+                ))
+            })
+            .await
+            .unwrap();
+        for (kind, tables) in reads {
+            for table in tables {
+                let job = Job::default();
+                job.take_dirty();
+                job.written(&table);
+                assert!(
+                    job.changed.load(Ordering::Relaxed),
+                    "a write to {table} does not upload {kind}"
+                );
+                let dirty = job.take_dirty();
+                let compared = if FILE_KINDS.contains(&kind) {
+                    dirty.files.is_none() || with_triggers.contains(&table)
+                } else {
+                    dirty.kinds.contains(kind)
+                };
+                assert!(compared, "a write to {table} does not compare {kind}");
+                // SQLite's update hook never reports these, so their changes would not upload.
+                assert!(!without_rowid.contains(&table), "{table} is WITHOUT ROWID");
+            }
+        }
+        assert!(FILE_KINDS.iter().all(|kind| KINDS.contains(kind)));
+    }
+
+    #[test]
+    fn a_post_record_under_another_name_of_its_site_is_not_a_deletion() {
+        let device = |sites| super::Device {
+            files: HashMap::new(),
+            sites: Sites(sites),
+            reachable: HashSet::new(),
+            known: HashSet::new(),
+        };
+        let here = device(vec![SiteRow {
+            id: "site".into(),
+            preset: Some("booru".into()),
+            base: "https://booru.example.org".into(),
+        }]);
+        for kind in ["read_post", "pool", "favorite_choice"] {
+            let id = |site| (kind.to_owned(), key(&[site, "7"]));
+            let elsewhere = id("url:https://booru.example.org");
+            let known = HashMap::from([(
+                elsewhere.clone(),
+                Stored {
+                    data: Some("{}".into()),
+                    at: now(),
+                    applied: 1,
+                },
+            )]);
+            let changes = |device: &super::Device, local: Records| {
+                let mut changes = Changes::default();
+                diff(device, &local, &known, &mut changes).unwrap();
+                (changes.saves, changes.flags)
+            };
+
+            let own = Records::from([(id("booru"), "{}".into())]);
+            assert_eq!(
+                changes(&here, own),
+                (vec![(id("booru"), Some("{}".into()))], vec![]),
+                "{kind}"
+            );
+            assert_eq!(
+                changes(&here, Records::new()),
+                (vec![(elsewhere.clone(), None)], vec![]),
+                "{kind}"
+            );
+            // Without the site, the record waits for it instead.
+            assert_eq!(
+                changes(&device(vec![]), Records::new()),
+                (vec![], vec![(elsewhere.clone(), false)]),
+                "{kind}"
+            );
+        }
     }
 
     #[tokio::test]

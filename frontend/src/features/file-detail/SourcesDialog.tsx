@@ -193,7 +193,7 @@ export function SourcesDialog({
 
         {cards.length === 0 ? (
           <div className="file-detail-topmatches-empty text-muted-foreground text-sm">
-            {emptyLabel}
+            {providerMeta ? emptyLabel : '—'}
           </div>
         ) : (
           <div
@@ -269,9 +269,11 @@ export function SourcesDialog({
               <span className="font-semibold file-detail-label">
                 Provider scans:
               </span>{' '}
-              {providerMeta?.hasRuns
-                ? `last run ${formatDateTime(providerMeta.latestRunAt)}`
-                : 'never run yet'}
+              {!providerMeta
+                ? '—'
+                : providerMeta.hasRuns
+                  ? `last run ${formatDateTime(providerMeta.latestRunAt)}`
+                  : 'never run yet'}
             </div>
             {providerMeta?.missingProviders.length ? (
               <div>

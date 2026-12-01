@@ -25,9 +25,6 @@ import {
   buildTagGroups,
   buildTagSourceSummary,
   canonicalizeSourceKey,
-  providerScoreThresholds,
-  resolveProviderScore,
-  sourceKeyFromResult,
   type ProviderKind
 } from './sections';
 import { canShareFiles } from './share';
@@ -55,6 +52,7 @@ import {
   type FileItem,
   type FileTagRefreshStatus,
   type FileTag,
+  type NextSearch,
   type ProviderRun,
   type SourceSettings
 } from '@/api';
@@ -192,6 +190,50 @@ const formatRemaining = (ms: number): string => {
   return `in ${parts.join(' ')}`;
 };
 
+const IDLE: FetchState = { loading: false, error: null };
+const NO_PROVIDER_RUNS: readonly ProviderRun[] = [];
+const NO_TAGS: FileTag[] = [];
+const NO_IMPLIED_TAGS: string[] = [];
+const NO_FAVORITE_SOURCES: FavoriteSourceLink[] = [];
+
+const buildProviderMeta = (
+  providerInfo: readonly ProviderRun[],
+  nextSearch: NextSearch | null
+): ProviderMeta => {
+  const searched = new Set(providerInfo.map((run) => run.provider));
+  const latestRunMs = Math.max(
+    0,
+    ...providerInfo
+      .map((run) => new Date(run.completedAt || run.createdAt).getTime())
+      .filter((runMs) => !Number.isNaN(runMs))
+  );
+  return {
+    hasRuns: providerInfo.length > 0,
+    missingProviders:
+      nextSearch?.state === 'found'
+        ? []
+        : providerKinds.filter((provider) => !searched.has(provider)),
+    latestRunAt: latestRunMs ? new Date(latestRunMs).toISOString() : null
+  };
+};
+
+const NEXT_SEARCH_TEXT: Record<Exclude<NextSearch['state'], 'scheduled'>, string> = {
+  running: 'running now',
+  found: 'stopped (target found)',
+  expired: 'stopped (no target found in 7 days)',
+  off: 'off. Choose a Target in Settings → File sources',
+  away: 'off until the original is on this device'
+};
+
+const formatNextSearch = (next: NextSearch | null): string => {
+  if (!next) return '—';
+  if (next.state !== 'scheduled') return NEXT_SEARCH_TEXT[next.state];
+  return formatRemaining(new Date(next.at).getTime() - Date.now());
+};
+
+/** The last action of one kind and its file: another file must not show it. */
+type FileAction<State> = State & { fileId: string; loading: boolean };
+
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
@@ -209,11 +251,12 @@ export type FileDetailControllerInput = {
   mediaFullscreen: boolean;
   onFullscreenChange: (next: boolean) => void;
   onClose: () => void;
-  /** Fires only once the file is gone from disk, never on a cancelled or
-   * failed delete. The gallery list prunes the file from here. */
+  /** Fires when a delete is confirmed, before its undo window: the gallery hides the file. */
   onFileDeleted: (fileId: string) => void;
-  /** Puts a file the gallery pruned back at its old index, on undo. */
-  onFileRestored: (file: FileItem, index: number) => void;
+  /** Fires once the server has deleted the file. */
+  onDeleteSent: (fileId: string) => void;
+  /** Shows a file the gallery hid again, on undo or a failed delete. */
+  onFileRestored: (fileId: string) => void;
 };
 
 export type FileDetailControllerOutput = {
@@ -242,6 +285,7 @@ export function useFileDetailController(
     onFullscreenChange,
     onClose,
     onFileDeleted,
+    onDeleteSent,
     onFileRestored
   } = input;
   const queryClient = useQueryClient();
@@ -294,41 +338,49 @@ export function useFileDetailController(
     loading: false,
     error: null
   });
-  const [tagState, setTagState] = useState<FetchState>({
-    loading: false,
-    error: null
-  });
-  const [tagRefreshStatus, setTagRefreshStatus] =
-    useState<FileTagRefreshStatus | null>(null);
-  const [providerState, setProviderState] = useState<FetchState>({
-    loading: false,
-    error: null
-  });
+  const [tagAction, setTagAction] =
+    useState<FileAction<{ refresh: FileTagRefreshStatus | null }> | null>(null);
+  const [scan, setScan] = useState<FileAction<FetchState> | null>(null);
   // --- provider & tags data ------------------------------------------------
-  const [providerInfo, setProviderInfo] = useState<ProviderRun[]>([]);
-  const [fileTags, setFileTags] = useState<FileTag[]>([]);
-  const [favoriteSources, setFavoriteSources] = useState<string[]>([]);
-  const [favoriteSourceLinks, setFavoriteSourceLinks] = useState<FavoriteSourceLink[]>([]);
-  const [impliedTags, setImpliedTags] = useState<string[]>([]);
-  // The file's tags and favorite sources come from the cache the neighbours
-  // already filled, in the render where the file changes. Left to an effect,
-  // the panel would paint the previous file's tags, then an empty state, then
-  // the new ones, so each control would change at its own moment.
-  const [seededFileId, setSeededFileId] = useState<string | undefined>();
-  const currentFileIdRef = useRef<string | undefined>(undefined);
-  currentFileIdRef.current = selectedFile?.id;
-  if (selectedFile?.id !== seededFileId) {
-    setSeededFileId(selectedFile?.id);
-    const cached = selectedFile
-      ? queryClient.getQueryData<Awaited<ReturnType<typeof api.getFileTags>>>(
-          queryKeys.files.tags(selectedFile.id)
-        )
-      : undefined;
-    setFileTags(cached?.tags ?? []);
-    setImpliedTags(cached?.implied ?? []);
-    setFavoriteSources(cached?.favoriteSources ?? []);
-    setFavoriteSourceLinks(cached?.favoriteSourceLinks ?? []);
-  }
+  // Each comes from the open file's own query: what the neighbours already loaded shows in the
+  // render where the file changes, and a late answer about another file cannot show here.
+  const selectedId = selectedFile?.id ?? null;
+  const providersQuery = useQuery({
+    queryKey: queryKeys.files.providers(selectedId ?? ''),
+    queryFn: () => api.getProviders(selectedId as string),
+    enabled: Boolean(selectedId)
+  });
+  const providersError = providersQuery.error;
+  useEffect(() => {
+    if (providersError) {
+      logDeveloper(`The source search status of a file did not load: ${providersError.message}`);
+    }
+  }, [providersError]);
+  const providerRuns = providersQuery.data?.providers;
+  const providerInfo = providerRuns ?? NO_PROVIDER_RUNS;
+  const nextSearch = providersQuery.data?.nextSearch ?? null;
+  const tagsQuery = useFileTags(selectedId);
+  const tagsError = tagsQuery.error;
+  useEffect(() => {
+    if (tagsError) notifyActionError('Could not update the tags', tagsError);
+  }, [tagsError]);
+  const fileTags = tagsQuery.data?.tags ?? NO_TAGS;
+  const impliedTags = tagsQuery.data?.implied ?? NO_IMPLIED_TAGS;
+  const favoriteSources = tagsQuery.data?.favoriteSources;
+  const favoriteSourceLinks = tagsQuery.data?.favoriteSourceLinks ?? NO_FAVORITE_SOURCES;
+  const shownTagAction = tagAction?.fileId === selectedId ? tagAction : null;
+  // A refetch behind tags that are already on screen is not "updating".
+  const tagsLoading = tagsQuery.isLoading || shownTagAction?.loading === true;
+  const tagRefreshStatus = shownTagAction?.refresh ?? null;
+  // "Tags updated." goes away with the file it was shown on.
+  useEffect(
+    () => () =>
+      setTagAction((current) =>
+        current?.fileId === selectedId && !current.loading ? null : current
+      ),
+    [selectedId]
+  );
+  const providerState = scan?.fileId === selectedId ? scan : IDLE;
   const [tagsEditing, setTagsEditing] = useState(false);
 
   // --- tag editor ----------------------------------------------------------
@@ -400,10 +452,6 @@ export function useFileDetailController(
     return new Set(sourceSettings.display.map(canonicalizeSourceKey));
   }, [displayFilterActive, sourceSettings.display]);
 
-  const targetSet = useMemo(
-    () => new Set(sourceSettings.targets.map(canonicalizeSourceKey)),
-    [sourceSettings.targets]
-  );
   // Keyed by raw site.id: top-match lookups feed lowercased keys from
   // sourceKeyFromResult, so this relies on booru site ids being lowercase
   // UUIDs. If that ever breaks the label degrades to the UUID (pre-fix state).
@@ -441,165 +489,17 @@ export function useFileDetailController(
   );
 
   // ---------------------------------------------------------------------------
-  // Provider meta (derived from providerInfo + targetSet)
+  // Provider meta (derived from the saved runs + nextSearch)
   // ---------------------------------------------------------------------------
 
-  const providerMeta = useMemo<ProviderMeta | null>(() => {
-    if (!selectedFile) return null;
-
-    const latestByProvider = new Map<ProviderKind, ProviderRun>();
-    let latestRunMs = 0;
-    let firstRunMs = Number.POSITIVE_INFINITY;
-    let activeRun = false;
-    let targetHit = false;
-
-    providerInfo.forEach((run) => {
-      if (run.status === 'RUNNING' || run.status === 'PENDING') {
-        activeRun = true;
-      }
-      const runMs = new Date(run.completedAt || run.createdAt).getTime();
-      if (!Number.isNaN(runMs) && runMs > latestRunMs) latestRunMs = runMs;
-      if (!Number.isNaN(runMs) && runMs < firstRunMs) firstRunMs = runMs;
-      const existing = latestByProvider.get(run.provider as ProviderKind);
-      const existingMs = existing
-        ? new Date(existing.completedAt || existing.createdAt).getTime()
-        : 0;
-      if (!existing || runMs > existingMs) {
-        latestByProvider.set(run.provider as ProviderKind, run);
-      }
-    });
-
-    if (targetSet.size > 0) {
-      for (const run of providerInfo) {
-        if (run.status === 'PENDING' || run.status === 'RUNNING') continue;
-        const threshold =
-          providerScoreThresholds[run.provider as ProviderKind] ?? 0;
-        const results: Array<{
-          sourceUrl?: string | null;
-          sourceName?: string | null;
-          score?: number | null;
-        }> =
-          Array.isArray(run.results) && run.results.length > 0
-            ? run.results
-            : [
-                {
-                  sourceUrl: run.sourceUrl ?? null,
-                  sourceName: null,
-                  score: run.score ?? null
-                }
-              ];
-        for (const result of results) {
-          const score = resolveProviderScore(
-            run.provider as ProviderKind,
-            result
-          );
-          if (score === null || score < threshold) continue;
-          const key = sourceKeyFromResult(
-            result.sourceUrl,
-            result.sourceName ?? null
-          );
-          if (key && targetSet.has(key)) {
-            targetHit = true;
-            break;
-          }
-        }
-        if (targetHit) break;
-      }
-    }
-
-    const missingProviders = targetHit
-      ? []
-      : providerKinds.filter((p) => !latestByProvider.has(p));
-    let nextAutoScanAt: number | null = null;
-    const dayMs = 24 * 60 * 60 * 1000;
-
-    for (const [, run] of latestByProvider.entries()) {
-      const runMs = new Date(run.completedAt ?? run.createdAt).getTime();
-      if (Number.isNaN(runMs)) continue;
-      const nextAt = runMs + dayMs;
-      if (nextAutoScanAt === null || nextAt < nextAutoScanAt)
-        nextAutoScanAt = nextAt;
-    }
-
-    return {
-      hasRuns: providerInfo.length > 0,
-      missingProviders,
-      latestRunAt: latestRunMs ? new Date(latestRunMs).toISOString() : null,
-      nextAutoScanAt,
-      activeRun,
-      targetHit,
-      expired: Number.isFinite(firstRunMs)
-        ? Date.now() - firstRunMs > 7 * dayMs
-        : false
-    };
-  }, [providerInfo, selectedFile, targetSet]);
-
-  const nextAutoScanText = useMemo<string>(() => {
-    if (!providerMeta) return '—';
-    if (providerMeta.activeRun) return 'running now';
-    if (providerMeta.targetHit) return 'stopped (target found)';
-    if (providerMeta.missingProviders.length > 0)
-      return 'pending (missing providers rotate every 10 min)';
-    if (!providerMeta.hasRuns)
-      return 'pending (missing providers rotate every 10 min)';
-    if (providerMeta.expired) return 'stopped (7-day window elapsed)';
-    if (providerMeta.nextAutoScanAt === null) return 'due now';
-    return formatRemaining(providerMeta.nextAutoScanAt - Date.now());
-  }, [providerMeta]);
-
-  // ---------------------------------------------------------------------------
-  // Data loaders
-  // ---------------------------------------------------------------------------
-
-  const loadProviders = useCallback(
-    async (fileId: string) => {
-      try {
-        const resp = await queryClient.fetchQuery({
-          queryKey: queryKeys.files.providers(fileId),
-          queryFn: () => api.getProviders(fileId)
-        });
-        setProviderInfo(resp.providers);
-      } catch (error) {
-        logDeveloper(
-          `The source search status of a file did not load: ${error instanceof Error ? error.message : String(error)}`
-        );
-        setProviderInfo([]);
-      }
-    },
-    [queryClient]
+  const providerMeta = useMemo<ProviderMeta | null>(
+    () => (providerRuns ? buildProviderMeta(providerRuns, nextSearch) : null),
+    [nextSearch, providerRuns]
   );
 
-  const loadTags = useCallback(
-    async (fileId: string) => {
-      const cached = queryClient.getQueryData<
-        Awaited<ReturnType<typeof api.getFileTags>>
-      >(queryKeys.files.tags(fileId));
-      // A refetch behind tags that are already on screen is not "updating".
-      if (!cached) setTagState({ loading: true, error: null });
-      setTagRefreshStatus(null);
-      try {
-        const resp = await queryClient.fetchQuery({
-          queryKey: queryKeys.files.tags(fileId),
-          queryFn: () => api.getFileTags(fileId)
-        });
-        // The reader moved on: that file's own load owns the panel now.
-        if (currentFileIdRef.current !== fileId) return;
-        setFavoriteSources(resp.favoriteSources ?? []);
-        setFavoriteSourceLinks(resp.favoriteSourceLinks ?? []);
-        setFileTags(resp.tags);
-        setImpliedTags(resp.implied);
-        setTagState({ loading: false, error: null });
-      } catch (err) {
-        setFileTags([]);
-        setFavoriteSources([]);
-        setFavoriteSourceLinks([]);
-        setImpliedTags([]);
-        notifyActionError('Could not update the tags', err);
-        setTagState({ loading: false, error: null });
-      }
-    },
-    [queryClient]
-  );
+  // Not memoised, so `useNow` above counts it down. `now` itself can be a minute old, and would
+  // show a search that is due as a minute away.
+  const nextAutoScanText = formatNextSearch(nextSearch);
 
   // The neighbours are fetched, not just prefetched: the preview panels show
   // their tags and matches while the swipe is in flight, so a file slides in
@@ -641,23 +541,6 @@ export function useFileDetailController(
   );
 
   // ---------------------------------------------------------------------------
-  // Effects: load data when selectedFile changes
-  // ---------------------------------------------------------------------------
-
-  useEffect(() => {
-    const fileId = selectedFile?.id;
-    if (fileId) {
-      void loadProviders(fileId);
-      void loadTags(fileId);
-    } else {
-      setProviderInfo((prev) => (prev.length ? [] : prev));
-      setFileTags((prev) => (prev.length ? [] : prev));
-      setFavoriteSources([]);
-      setFavoriteSourceLinks([]);
-    }
-  }, [selectedFile?.id, loadTags, loadProviders]);
-
-  // ---------------------------------------------------------------------------
   // Effects: nav peek + reset on file change
   // ---------------------------------------------------------------------------
 
@@ -695,11 +578,7 @@ export function useFileDetailController(
   // A delete is applied to the list at once and sent when the undo window
   // closes, the same shape the star uses — there is no undelete endpoint, so
   // not having sent it yet is what makes Undo possible at all.
-  const pendingDeleteRef = useRef<{
-    file: FileItem;
-    index: number;
-    timer: number;
-  } | null>(null);
+  const pendingDeleteRef = useRef<{ fileId: string; timer: number } | null>(null);
 
   const commitDelete = useCallback(() => {
     const pending = pendingDeleteRef.current;
@@ -708,9 +587,10 @@ export function useFileDetailController(
     pendingDeleteRef.current = null;
     setDeleteState({ loading: true, error: null });
     deleteFileMutation
-      .mutateAsync(pending.file.id)
+      .mutateAsync(pending.fileId)
       .then((result) => {
         setDeleteState({ loading: false, error: null });
+        onDeleteSent(pending.fileId);
         if (result.errors?.length) {
           // The file IS deleted; these are post-delete cleanup issues. The
           // backend prefixes each (e.g. "Unfavorite …", "Thumb delete …"), so
@@ -724,10 +604,10 @@ export function useFileDetailController(
       .catch((err: Error) => {
         setDeleteState({ loading: false, error: null });
         // The file is still on disk, so the list must show it again.
-        if (pending.index !== -1) onFileRestored(pending.file, pending.index);
+        onFileRestored(pending.fileId);
         toast.error('Delete failed', { description: err.message });
       });
-  }, [deleteFileMutation, onFileRestored]);
+  }, [deleteFileMutation, onDeleteSent, onFileRestored]);
 
   const commitDeleteRef = useRef(commitDelete);
   useEffect(() => {
@@ -742,14 +622,14 @@ export function useFileDetailController(
     if (!pending) return;
     window.clearTimeout(pending.timer);
     pendingDeleteRef.current = null;
-    if (pending.index !== -1) onFileRestored(pending.file, pending.index);
+    onFileRestored(pending.fileId);
   }, [onFileRestored]);
 
   const onDeleteFile = useCallback(
     async (fileId: string) => {
       const index = gallery.files.findIndex((file) => file.id === fileId);
       // Opened from its address, a file can sit in a page the gallery has not
-      // loaded: index stays -1 and the list has nothing to take out or put back.
+      // loaded: index stays -1 and no neighbour can open in its place.
       const file =
         index === -1
           ? selectedFile?.id === fileId
@@ -777,7 +657,7 @@ export function useFileDetailController(
         selectedFile?.id === fileId && index !== -1
           ? (gallery.files[index + 1] ?? gallery.files[index - 1] ?? null)
           : null;
-      if (index !== -1) onFileDeleted(fileId);
+      onFileDeleted(fileId);
       if (selectedFile?.id === fileId) {
         if (nextFile) setSelectedFile(nextFile);
         else closeFile();
@@ -786,7 +666,7 @@ export function useFileDetailController(
         () => commitDeleteRef.current(),
         DELETE_UNDO_WINDOW_MS
       );
-      pendingDeleteRef.current = { file, index, timer };
+      pendingDeleteRef.current = { fileId, timer };
       toast.success(trashDays === null ? 'File deleted' : 'Moved to the trash', {
         duration: DELETE_UNDO_WINDOW_MS,
         action: { label: 'Undo', onClick: undoDelete }
@@ -1033,87 +913,77 @@ export function useFileDetailController(
   }, [nativeShare, selectedFile, selectedFileName]);
 
   const onRunAllProviders = useCallback(async () => {
-    if (!selectedFile) return;
-    setProviderState({ loading: true, error: null });
-    const fileId = selectedFile.id;
-    try {
-      const results = await Promise.allSettled([
-        api.runProvider(fileId, 'saucenao'),
-        api.runProvider(fileId, 'fluffle')
-      ]);
-      // The cached answers predate the scan: without this the reload below
-      // hands them back and the new sources only show after a page reload.
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.files.providers(fileId)
-        }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.files.tags(fileId) })
-      ]);
-      await loadProviders(fileId);
-      await loadTags(fileId);
-      const failure = results.find(
-        (r): r is PromiseRejectedResult => r.status === 'rejected'
-      );
-      const error = failure
-        ? failure.reason instanceof Error
-          ? failure.reason.message
-          : String(failure.reason)
-        : null;
-      setProviderState({ loading: false, error });
-    } catch (err) {
-      notifyActionError('Could not load the sources', err);
-      setProviderState({ loading: false, error: null });
-    }
-  }, [selectedFile, loadProviders, loadTags, queryClient]);
+    if (!selectedId) return;
+    setScan({ fileId: selectedId, loading: true, error: null });
+    const results = await Promise.allSettled([
+      api.runProvider(selectedId, 'saucenao'),
+      api.runProvider(selectedId, 'fluffle')
+    ]);
+    // The scan saved its matches, and copied the tags of the ones it trusts.
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.files.providers(selectedId)
+      }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.files.tags(selectedId) })
+    ]);
+    const failure = results.find(
+      (r): r is PromiseRejectedResult => r.status === 'rejected'
+    );
+    const error = failure
+      ? failure.reason instanceof Error
+        ? failure.reason.message
+        : String(failure.reason)
+      : null;
+    setScan((current) =>
+      current?.fileId === selectedId ? { ...current, loading: false, error } : current
+    );
+  }, [selectedId, queryClient]);
+
+  const runTagAction = useCallback(
+    async (fileId: string, action: (onStatus: (refresh: FileTagRefreshStatus) => void) => Promise<unknown>) => {
+      const change = (next: { loading: boolean } | { refresh: FileTagRefreshStatus }) =>
+        setTagAction((current) => (current?.fileId === fileId ? { ...current, ...next } : current));
+      setTagAction({ fileId, loading: true, refresh: null });
+      try {
+        await action((refresh) => change({ refresh }));
+      } catch (err) {
+        notifyActionError('Could not update the tags', err);
+      }
+      change({ loading: false });
+    },
+    []
+  );
 
   const refreshTags = useCallback(async () => {
-    if (!selectedFile) return;
-    setTagState({ loading: true, error: null });
-    setTagRefreshStatus(null);
-    try {
-      const refreshed = await refreshFileTags({
-        fileId: selectedFile.id,
-        onStatus: setTagRefreshStatus
-      });
-      setFileTags(refreshed.tags);
-      setImpliedTags(refreshed.implied);
-      setTagState({ loading: false, error: null });
-    } catch (err) {
-      notifyActionError('Could not update the tags', err);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.files.tags(selectedFile.id) });
-      await loadTags(selectedFile.id);
-    }
-  }, [selectedFile, refreshFileTags, loadTags, queryClient]);
+    if (!selectedId) return;
+    await runTagAction(selectedId, (onStatus) =>
+      refreshFileTags({ fileId: selectedId, onStatus })
+    );
+  }, [selectedId, refreshFileTags, runTagAction]);
 
   const addManualTag = useCallback(async () => {
-    if (!selectedFile) return;
+    if (!selectedId) return;
     const value = manualTagInput.trim();
     if (!value) return;
-    setTagState({ loading: true, error: null });
-    try {
+    await runTagAction(selectedId, async () => {
       await addManualTagMutation.mutateAsync({
-        fileId: selectedFile.id,
+        fileId: selectedId,
         tag: value,
         category: manualTagCategory
       });
       setManualTagInput('');
-      await loadTags(selectedFile.id);
-      setTagState({ loading: false, error: null });
-    } catch (err) {
-      notifyActionError('Could not update the tags', err);
-      setTagState({ loading: false, error: null });
-    }
+    });
   }, [
-    selectedFile,
+    selectedId,
     manualTagInput,
     manualTagCategory,
     addManualTagMutation,
-    loadTags
+    runTagAction
   ]);
 
   const removeTag = useCallback(
     async (entry: TagEntry) => {
-      if (!selectedFile) return;
+      if (!selectedId) return;
       // The pill shows one name but can stand for several stored tags, and
       // taking five away on one click without saying so reads as a bug. The
       // dialog names every one it is about to remove.
@@ -1127,21 +997,14 @@ export function useFileDetailController(
         }
       );
       if (!confirmed) return;
-      setTagState({ loading: true, error: null });
-      try {
-        const resp = await suppressFileTagsMutation.mutateAsync({
-          fileId: selectedFile.id,
+      await runTagAction(selectedId, () =>
+        suppressFileTagsMutation.mutateAsync({
+          fileId: selectedId,
           tags: [entry.tag]
-        });
-        setFileTags(resp.tags);
-        setImpliedTags(resp.implied);
-        setTagState({ loading: false, error: null });
-      } catch (err) {
-        notifyActionError('Could not update the tags', err);
-        setTagState({ loading: false, error: null });
-      }
+        })
+      );
     },
-    [selectedFile, suppressFileTagsMutation, confirm]
+    [selectedId, suppressFileTagsMutation, confirm, runTagAction]
   );
 
   /**
@@ -1194,7 +1057,9 @@ export function useFileDetailController(
     setSelectedFile((prev) =>
       prev && prev.id === fileId ? { ...prev, locationType } : prev
     );
-  }, []);
+    // Automatic search only looks for files whose original is here.
+    void queryClient.invalidateQueries({ queryKey: queryKeys.files.providers(fileId) });
+  }, [queryClient]);
 
   // ---------------------------------------------------------------------------
   // renderFileMedia helper
@@ -1285,7 +1150,7 @@ export function useFileDetailController(
       shareState,
       starState,
       deleteState,
-      tagState,
+      tagsLoading,
       tagRefreshStatus,
       providerState,
 
@@ -1340,7 +1205,7 @@ export function useFileDetailController(
     shareState,
     starState,
     deleteState,
-    tagState,
+    tagsLoading,
     tagRefreshStatus,
     providerState,
     tagGroups,

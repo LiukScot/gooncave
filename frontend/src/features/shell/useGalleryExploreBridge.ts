@@ -37,16 +37,14 @@ export function useGalleryExploreBridge({
 
   const openRelative = useCallback(
     async (anchorId: string, delta: number) => {
-      let controller = galleryControllerRef.current;
+      const controller = galleryControllerRef.current;
       if (!controller) return;
-      let anchorIndex = controller.selectedFileIndex(anchorId);
-      let target = controller.galleryFiles[anchorIndex + delta];
+      const anchorIndex = controller.selectedFileIndex(anchorId);
+      let target: FileItem | undefined = controller.galleryFiles[anchorIndex + delta];
       if (!target && delta > 0 && controller.galleryHasMore) {
-        await controller.goRelative(anchorId, delta);
-        controller = galleryControllerRef.current;
-        if (!controller) return;
-        anchorIndex = controller.selectedFileIndex(anchorId);
-        target = controller.galleryFiles[anchorIndex + delta];
+        target = await controller.goRelative(anchorId, delta);
+        // The file may have been closed or changed while the page loaded.
+        if (anchorIdRef.current !== anchorId) return;
       }
       if (!target) return;
       await navigate({
@@ -56,7 +54,7 @@ export function useGalleryExploreBridge({
       });
       openFileRef.current(target);
     },
-    [galleryControllerRef, navigate, openFileRef]
+    [anchorIdRef, galleryControllerRef, navigate, openFileRef]
   );
 
   useEffect(() => {

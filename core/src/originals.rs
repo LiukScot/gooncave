@@ -729,13 +729,15 @@ async fn recall_set_aside(db: &Database, listing: &Listing) -> Result<()> {
                 .prepare("SELECT record_key FROM sync_records WHERE kind = 'file' AND applied = 2")?
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            let mut recalled = 0;
-            for key in aside.into_iter().filter(|key| stored.contains(key)) {
-                recalled += tx.execute(
-                    "UPDATE sync_records SET applied = 0 WHERE kind = 'file' AND record_key = ?1",
-                    [key],
-                )?;
-            }
+            let returned: Vec<String> = aside
+                .into_iter()
+                .filter(|key| stored.contains(key))
+                .collect();
+            let recalled = tx.execute(
+                "UPDATE sync_records SET applied = 0
+                 WHERE kind = 'file' AND record_key IN (SELECT value FROM json_each(?1))",
+                [json!(returned).to_string()],
+            )?;
             tx.commit()?;
             Ok(recalled)
         })

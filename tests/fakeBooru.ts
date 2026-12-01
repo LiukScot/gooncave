@@ -101,6 +101,9 @@ export async function startFakeBooru(page: Page, name: string, posts: FakePost[]
     siteId,
     pagesAsked,
     close: async () => {
+      // Leaves Explore first: a picture still loading when its site closes is an error in the
+      // console. Not about:blank, where a spec's init script cannot read localStorage.
+      await page.goto('/health');
       // The core keeps every test's sites: one left behind would show in the next test's Explore.
       await page.request.delete(`/booru-sites/${siteId}`);
       const closed = new Promise((resolve) => server.close(resolve));

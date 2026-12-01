@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { useForm, type UseFormRegister } from 'react-hook-form';
 
 import {
   type BooruSiteAddFormInput,
@@ -40,6 +40,182 @@ type AddBooruSiteFormProps = {
   } | null;
 };
 
+function DetectionFailure({
+  failure
+}: {
+  failure: Extract<BooruDetectionResult, { error: unknown }>;
+}) {
+  return (
+    <div className="col-12">
+      <div className="alert alert-warning py-2 text-sm mb-2">
+        {failure.error === 'unreachable'
+          ? `Site unreachable. ${failure.message}`
+          : 'Could not identify the engine for this site. It may run an unsupported booru engine, require login, or sit behind a CAPTCHA/anti-bot wall. Only recognized engines can be added.'}
+      </div>
+      {failure.attempts?.length ? (
+        <details className="mb-2">
+          <summary className="text-muted-foreground text-sm">
+            Probe attempts ({failure.attempts.length})
+          </summary>
+          <table className="table table-sm table-dark table-borderless mt-2 mb-0 text-sm">
+            <thead>
+              <tr className="text-muted-foreground">
+                <th scope="col">Engine</th>
+                <th scope="col">Status</th>
+                <th scope="col">HTTP</th>
+                <th scope="col">Detail</th>
+              </tr>
+            </thead>
+            <tbody>
+              {failure.attempts.map((attempt) => (
+                <tr key={attempt.engine}>
+                  <td>{ENGINE_LABELS[attempt.engine]}</td>
+                  <td>
+                    <span
+                      className={
+                        attempt.status === 'matched'
+                          ? 'text-success'
+                          : attempt.status === 'no-match'
+                            ? 'text-muted-foreground'
+                            : 'text-warning'
+                      }
+                    >
+                      {attempt.status}
+                    </span>
+                  </td>
+                  <td>{attempt.httpStatus ?? '—'}</td>
+                  <td className="text-muted-foreground">
+                    {attempt.error ?? ''}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+function CredentialFields({
+  engine,
+  schema,
+  supportsSessionCookie,
+  register
+}: {
+  engine: BooruEngineType;
+  schema: BooruCredentialSchema;
+  supportsSessionCookie: boolean;
+  register: UseFormRegister<BooruSiteAddFormInput>;
+}) {
+  const detectedFields = credentialFieldsForSchema(schema);
+  const sessionCookieHelp =
+    engine === 'furaffinity'
+      ? FURAFFINITY_COOKIE_HELP
+      : SESSION_COOKIE_HELP;
+  const addUsernameId = 'booru-detected-username';
+  const addApiKeyId = 'booru-detected-api-key';
+  const addSessionCookieId = 'booru-detected-session-cookie';
+  const addCookieAId = 'booru-furaffinity-cookie-a';
+  const addCookieBId = 'booru-furaffinity-cookie-b';
+  return (
+    <>
+      {engine === 'furaffinity' ? (
+        <div className="col-12">
+          <div className="alert alert-warning py-2 text-sm mb-0" role="alert">
+            {FURAFFINITY_WARNING}
+          </div>
+        </div>
+      ) : null}
+      {detectedFields.username ? (
+        <div className="col-md-6">
+          <label
+            className="form-label text-sm mb-1"
+            htmlFor={addUsernameId}
+          >
+            {detectedFields.usernameLabel}
+          </label>
+          <input
+            id={addUsernameId}
+            type="text"
+            className="form-control form-control-sm bg-background text-foreground border-secondary"
+            {...register('username')}
+          />
+        </div>
+      ) : null}
+      {detectedFields.apiKey ? (
+        <div className="col-md-6">
+          <label className="form-label text-sm mb-1" htmlFor={addApiKeyId}>
+            {detectedFields.apiKeyLabel}
+          </label>
+          <input
+            id={addApiKeyId}
+            type="password"
+            className="form-control form-control-sm bg-background text-foreground border-secondary"
+            {...register('apiKey')}
+          />
+        </div>
+      ) : null}
+      {engine === 'furaffinity' ? (
+        <>
+          <div className="col-md-6">
+            <div className="flex items-center gap-2 mb-1">
+              <label
+                className="form-label text-sm mb-0"
+                htmlFor={addCookieAId}
+              >
+                Cookie a
+              </label>
+              <HelpPopover text={sessionCookieHelp} />
+            </div>
+            <input
+              id={addCookieAId}
+              type="password"
+              autoComplete="off"
+              className="form-control form-control-sm bg-background text-foreground border-secondary"
+              {...register('cookieA')}
+            />
+          </div>
+          <div className="col-md-6">
+            <label
+              className="form-label text-sm mb-1"
+              htmlFor={addCookieBId}
+            >
+              Cookie b
+            </label>
+            <input
+              id={addCookieBId}
+              type="password"
+              autoComplete="off"
+              className="form-control form-control-sm bg-background text-foreground border-secondary"
+              {...register('cookieB')}
+            />
+          </div>
+        </>
+      ) : supportsSessionCookie ? (
+        <div className="col-md-6">
+          <div className="flex items-center gap-2 mb-1">
+            <label
+              className="form-label text-sm mb-0"
+              htmlFor={addSessionCookieId}
+            >
+              Session cookie
+            </label>
+            <HelpPopover text={sessionCookieHelp} />
+          </div>
+          <input
+            id={addSessionCookieId}
+            type="password"
+            autoComplete="off"
+            className="form-control form-control-sm bg-background text-foreground border-secondary"
+            {...register('sessionCookie')}
+          />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export function AddBooruSiteForm({
   signInAvailable = false,
   onCreate,
@@ -51,8 +227,6 @@ export function AddBooruSiteForm({
   const [detectError, setDetectError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [addingBusy, setAddingBusy] = useState(false);
-  const detectRequestSeq = useRef(0);
-  const lastDetectedBaseUrl = useRef<string | null>(null);
   const onDetectRef = useRef(onDetect);
   const form = useForm<
     BooruSiteAddFormInput,
@@ -98,25 +272,12 @@ export function AddBooruSiteForm({
       : prefillMatchesBaseUrl
         ? (prefill?.credentialSchema ?? 'none')
         : 'none';
-  const detectedFields = useMemo(
-    () => credentialFieldsForSchema(selectedSchema),
-    [selectedSchema]
-  );
   const supportsSessionCookie =
     detection && 'engine' in detection
       ? detection.supportsSessionCookie
       : prefillMatchesBaseUrl
         ? (prefill?.supportsSessionCookie ?? false)
         : false;
-  const sessionCookieHelp =
-    selectedEngine === 'furaffinity'
-      ? FURAFFINITY_COOKIE_HELP
-      : SESSION_COOKIE_HELP;
-  const addUsernameId = 'booru-detected-username';
-  const addApiKeyId = 'booru-detected-api-key';
-  const addSessionCookieId = 'booru-detected-session-cookie';
-  const addCookieAId = 'booru-furaffinity-cookie-a';
-  const addCookieBId = 'booru-furaffinity-cookie-b';
 
   useEffect(() => {
     onDetectRef.current = onDetect;
@@ -129,26 +290,16 @@ export function AddBooruSiteForm({
     setSubmitError(null);
     setDetectError(null);
     setDetection(null);
-    lastDetectedBaseUrl.current = null;
   }, [prefill, setValue]);
 
   useEffect(() => {
-    const normalized = normalizedBaseUrl;
-    if (!normalized) {
-      setDetection(null);
-      setDetecting(false);
-      setDetectError(null);
-      lastDetectedBaseUrl.current = null;
-      return;
-    }
-    if (normalized === lastDetectedBaseUrl.current) {
-      return;
-    }
-    const requestSeq = ++detectRequestSeq.current;
     setDetection(null);
+    setDetecting(false);
+    setDetectError(null);
+    if (!normalizedBaseUrl) return;
+    let replaced = false;
     const timeoutId = window.setTimeout(async () => {
       setDetecting(true);
-      setDetectError(null);
       try {
         const nextDetection = await new Promise<BooruDetectionResult>(
           (resolve, reject) => {
@@ -157,7 +308,7 @@ export function AddBooruSiteForm({
               8_000
             );
             onDetectRef
-              .current(normalized)
+              .current(normalizedBaseUrl)
               .then((result) => {
                 window.clearTimeout(failTimerId);
                 resolve(result);
@@ -168,24 +319,19 @@ export function AddBooruSiteForm({
               });
           }
         );
-        if (requestSeq !== detectRequestSeq.current) return;
-        setDetection(nextDetection);
-        lastDetectedBaseUrl.current = normalized;
+        if (!replaced) setDetection(nextDetection);
       } catch (error) {
-        if (requestSeq !== detectRequestSeq.current) return;
-        setDetection(null);
-        setDetectError((error as Error).message);
+        if (!replaced) setDetectError((error as Error).message);
       } finally {
-        if (requestSeq === detectRequestSeq.current) {
-          setDetecting(false);
-        }
+        if (!replaced) setDetecting(false);
       }
     }, 600);
 
     return () => {
+      replaced = true;
       window.clearTimeout(timeoutId);
     };
-  }, [normalizedBaseUrl, setValue]);
+  }, [normalizedBaseUrl]);
 
   return (
     <form
@@ -213,7 +359,6 @@ export function AddBooruSiteForm({
           reset();
           setDetection(null);
           setDetectError(null);
-          lastDetectedBaseUrl.current = null;
         } catch (error) {
           setSubmitError((error as Error).message);
         } finally {
@@ -284,54 +429,7 @@ export function AddBooruSiteForm({
       ) : null}
 
       {detection && 'error' in detection ? (
-        <div className="col-12">
-          <div className="alert alert-warning py-2 text-sm mb-2">
-            {detection.error === 'unreachable'
-              ? `Site unreachable. ${detection.message}`
-              : 'Could not identify the engine for this site. It may run an unsupported booru engine, require login, or sit behind a CAPTCHA/anti-bot wall. Only recognized engines can be added.'}
-          </div>
-          {detection.attempts?.length ? (
-            <details className="mb-2">
-              <summary className="text-muted-foreground text-sm">
-                Probe attempts ({detection.attempts.length})
-              </summary>
-              <table className="table table-sm table-dark table-borderless mt-2 mb-0 text-sm">
-                <thead>
-                  <tr className="text-muted-foreground">
-                    <th scope="col">Engine</th>
-                    <th scope="col">Status</th>
-                    <th scope="col">HTTP</th>
-                    <th scope="col">Detail</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {detection.attempts.map((attempt) => (
-                    <tr key={attempt.engine}>
-                      <td>{ENGINE_LABELS[attempt.engine]}</td>
-                      <td>
-                        <span
-                          className={
-                            attempt.status === 'matched'
-                              ? 'text-success'
-                              : attempt.status === 'no-match'
-                                ? 'text-muted-foreground'
-                                : 'text-warning'
-                          }
-                        >
-                          {attempt.status}
-                        </span>
-                      </td>
-                      <td>{attempt.httpStatus ?? '—'}</td>
-                      <td className="text-muted-foreground">
-                        {attempt.error ?? ''}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </details>
-          ) : null}
-        </div>
+        <DetectionFailure failure={detection} />
       ) : null}
 
       {selectedEngine === 'furaffinity' && signInAvailable ? (
@@ -339,100 +437,12 @@ export function AddBooruSiteForm({
           After adding FurAffinity, sign in from its card below.
         </p>
       ) : selectedEngine ? (
-        <>
-          {selectedEngine === 'furaffinity' ? (
-            <div className="col-12">
-              <div className="alert alert-warning py-2 text-sm mb-0" role="alert">
-                {FURAFFINITY_WARNING}
-              </div>
-            </div>
-          ) : null}
-          {detectedFields.username ? (
-            <div className="col-md-6">
-              <label
-                className="form-label text-sm mb-1"
-                htmlFor={addUsernameId}
-              >
-                {detectedFields.usernameLabel}
-              </label>
-              <input
-                id={addUsernameId}
-                type="text"
-                className="form-control form-control-sm bg-background text-foreground border-secondary"
-                {...register('username')}
-              />
-            </div>
-          ) : null}
-          {detectedFields.apiKey ? (
-            <div className="col-md-6">
-              <label className="form-label text-sm mb-1" htmlFor={addApiKeyId}>
-                {detectedFields.apiKeyLabel}
-              </label>
-              <input
-                id={addApiKeyId}
-                type="password"
-                className="form-control form-control-sm bg-background text-foreground border-secondary"
-                {...register('apiKey')}
-              />
-            </div>
-          ) : null}
-          {selectedEngine === 'furaffinity' ? (
-            <>
-              <div className="col-md-6">
-                <div className="flex items-center gap-2 mb-1">
-                  <label
-                    className="form-label text-sm mb-0"
-                    htmlFor={addCookieAId}
-                  >
-                    Cookie a
-                  </label>
-                  <HelpPopover text={sessionCookieHelp} />
-                </div>
-                <input
-                  id={addCookieAId}
-                  type="password"
-                  autoComplete="off"
-                  className="form-control form-control-sm bg-background text-foreground border-secondary"
-                  {...register('cookieA')}
-                />
-              </div>
-              <div className="col-md-6">
-                <label
-                  className="form-label text-sm mb-1"
-                  htmlFor={addCookieBId}
-                >
-                  Cookie b
-                </label>
-                <input
-                  id={addCookieBId}
-                  type="password"
-                  autoComplete="off"
-                  className="form-control form-control-sm bg-background text-foreground border-secondary"
-                  {...register('cookieB')}
-                />
-              </div>
-            </>
-          ) : supportsSessionCookie ? (
-            <div className="col-md-6">
-              <div className="flex items-center gap-2 mb-1">
-                <label
-                  className="form-label text-sm mb-0"
-                  htmlFor={addSessionCookieId}
-                >
-                  Session cookie
-                </label>
-                <HelpPopover text={sessionCookieHelp} />
-              </div>
-              <input
-                id={addSessionCookieId}
-                type="password"
-                autoComplete="off"
-                className="form-control form-control-sm bg-background text-foreground border-secondary"
-                {...register('sessionCookie')}
-              />
-            </div>
-          ) : null}
-        </>
+        <CredentialFields
+          engine={selectedEngine}
+          schema={selectedSchema}
+          supportsSessionCookie={supportsSessionCookie}
+          register={register}
+        />
       ) : null}
 
       {detectError ? (
@@ -458,7 +468,6 @@ export function AddBooruSiteForm({
             setDetection(null);
             setDetectError(null);
             setSubmitError(null);
-            lastDetectedBaseUrl.current = null;
           }}
         >
           Reset

@@ -86,7 +86,7 @@ fn settings(c: &rusqlite::Connection) -> Result<Value> {
     )
 }
 
-fn overview(c: &rusqlite::Connection) -> Result<Value> {
+fn overview(c: &rusqlite::Connection, ready: &str) -> Result<Value> {
     let config = settings(c)?;
     let mut s=c.prepare("SELECT lower(coalesce(site.preset_key,site.id)),site.name,coalesce(found.hits,0)
         FROM user_booru_sites site LEFT JOIN (
@@ -106,21 +106,12 @@ fn overview(c: &rusqlite::Connection) -> Result<Value> {
     if wd14_count > 0 || crate::wd14_store::enabled(c)? {
         sources.push(json!({"key":"wd14","label":"WD14","count":wd14_count}));
     }
-    let (total,matched,videos,failed,failed_videos):(i64,i64,i64,i64,i64)=c.query_row("SELECT count(*),
-        coalesce(sum(EXISTS(SELECT 1 FROM file_tags ft WHERE ft.file_id=f.id AND lower(ft.source) IN (SELECT lower(value) FROM json_each(?2)) AND ft.source_url IS NOT NULL)),0),
-        coalesce(sum(f.media_type='VIDEO'),0),
-        coalesce(sum(NOT EXISTS(SELECT 1 FROM file_tags ft WHERE ft.file_id=f.id AND lower(ft.source) IN (SELECT lower(value) FROM json_each(?2)) AND ft.source_url IS NOT NULL)
-            AND EXISTS(SELECT 1 FROM provider_runs r WHERE r.file_id=f.id AND r.created_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days'))),0),
-        coalesce(sum(f.media_type='VIDEO' AND NOT EXISTS(SELECT 1 FROM file_tags ft WHERE ft.file_id=f.id AND lower(ft.source) IN (SELECT lower(value) FROM json_each(?2)) AND ft.source_url IS NOT NULL)
-            AND EXISTS(SELECT 1 FROM provider_runs r WHERE r.file_id=f.id AND r.created_at<strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days'))),0)
-        FROM files f JOIN library_folders folders ON folders.id=f.folder_id WHERE folders.user_id=?1 AND f.location_type='LOCAL'",params![OWNER_ID,config["targets"].to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
-    Ok(
-        json!({"sources":sources,"settings":config,"progress":{"total":total,"matched":matched,"pending":total-matched-failed,"failed":failed,"videos":videos,"failedImages":failed-failed_videos,"failedVideos":failed_videos}}),
-    )
+    Ok(json!({"sources":sources,"settings":config,"progress":source_jobs::progress(c, ready)?}))
 }
 
 async fn sources(State(db): State<Database>) -> Result<Json<Value>> {
-    db.read(|c| Ok(Json(overview(c)?))).await
+    let ready = source_jobs::ready(&db).await;
+    db.read(move |c| Ok(Json(overview(c, &ready)?))).await
 }
 
 async fn save_settings(State(db): State<Database>, Json(body): Json<Value>) -> Result<Json<Value>> {
@@ -164,18 +155,25 @@ async fn save_settings(State(db): State<Database>, Json(body): Json<Value>) -> R
         Ok(())
     })
     .await?;
-    let view = db.read(overview).await?;
+    let ready = source_jobs::ready(&db).await;
+    let view = db.read(move |c| overview(c, &ready)).await?;
     Ok(Json(
         json!({"settings":view["settings"],"progress":view["progress"]}),
     ))
 }
 
 async fn providers(State(db): State<Database>, Path(id): Path<String>) -> Result<Response> {
+    let ready = source_jobs::ready(&db).await;
     db.call(move |c| {
         if !file_exists(c, &id)? {
             return Ok(not_found("File"));
         }
-        Ok(Json(json!({"providers":source_store::runs(c,&id)?})).into_response())
+        // The saved matches still show when the settings behind the next search cannot be read.
+        let next = source_jobs::next_search(c, &id, &ready).unwrap_or_else(|error| {
+            eprintln!("Cannot read the next automatic search of a file: {error}");
+            Value::Null
+        });
+        Ok(Json(json!({"providers":source_store::runs(c,&id)?,"nextSearch":next})).into_response())
     })
     .await
 }

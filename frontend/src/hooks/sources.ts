@@ -1,7 +1,16 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 
 import { api, type SourceSettings } from '@/api';
 import { queryKeys } from '@/lib/query-keys';
+
+/**
+ * Call it after a change to the targets, the sites or the SauceNAO key: they decide when the core
+ * searches each file next, and the counts in Settings.
+ */
+export const refreshSourceSearches = (queryClient: QueryClient) => {
+  void queryClient.invalidateQueries({ queryKey: queryKeys.sources.all });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.files.all });
+};
 
 export function useSources(options: { enabled?: boolean } = {}) {
   return useQuery({
@@ -16,7 +25,7 @@ export function useUpdateSourceSettings() {
   return useMutation({
     mutationFn: (settings: SourceSettings) => api.updateSourceSettings(settings),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.sources.list() });
+      refreshSourceSearches(queryClient);
     }
   });
 }

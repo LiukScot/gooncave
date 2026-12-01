@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ExploreCard } from './ExploreView';
+import { ExploreCard } from './ExploreCard';
 
 import type { ExplorePost } from '@/api';
 
@@ -428,4 +428,84 @@ it('keeps the held height of a card without a known ratio until its picture load
     container.querySelector('img')?.dispatchEvent(new Event('load'));
   });
   expect(card()?.style.height).toBe('');
+});
+
+describe('redrawing', () => {
+  type CardProps = ComponentProps<typeof ExploreCard>;
+  // Callbacks are new each time, like the ones every ExploreView render passes; actions are not.
+  const onOpen = vi.fn();
+  const onVote = vi.fn();
+  const onFavorite = vi.fn();
+  const show = async (container: HTMLElement, changes: Partial<CardProps> = {}) => {
+    root ??= createRoot(container);
+    await act(async () => {
+      root?.render(
+        <ExploreCard
+          selectKey="e621:123"
+          posts={[post]}
+          hasRelations={() => false}
+          supportsVote={() => true}
+          canFavorite={() => true}
+          favorited={() => false}
+          voted={() => null}
+          voteBusy={() => false}
+          favoriteBusy={() => false}
+          sourceIcon={() => ({ key: 'e621', label: 'e621', iconUrl: null })}
+          subscriptionReasons={() => null}
+          onOpen={onOpen}
+          onVote={onVote}
+          onFavorite={onFavorite}
+          {...changes}
+        />
+      );
+    });
+  };
+
+  it('skips a card that would look the same', async () => {
+    const container = document.createElement('div');
+    const own = { ...post };
+    await show(container, { posts: [own] });
+    // Only a redraw would read the new score from the same post.
+    own.score = 99;
+    await show(container, { posts: [own] });
+    expect(container.querySelector('[data-test-id="explore-upvote"]')?.textContent).toBe('42');
+  });
+
+  it.each<[string, Partial<CardProps>]>([
+    ['selectKey', { selectKey: 'e621:456' }],
+    ['selected', { selected: true }],
+    ['posts', { posts: [{ ...post, score: 43 }] }],
+    ['a new copy', { posts: [post, { ...post, siteId: 'other' }] }],
+    ['hasRelations', { hasRelations: () => true }],
+    ['supportsVote', { supportsVote: () => false }],
+    ['canFavorite', { canFavorite: () => false }],
+    ['favorited', { favorited: () => true }],
+    ['voted', { voted: () => 1 }],
+    ['voteBusy', { voteBusy: () => true }],
+    ['favoriteBusy', { favoriteBusy: () => true }],
+    ['the source name', { sourceIcon: () => ({ key: 'e621', label: 'Other', iconUrl: null }) }],
+    ['the source icon', { sourceIcon: () => ({ key: 'local', label: 'e621', iconUrl: null }) }],
+    ['the source icon picture', { sourceIcon: () => ({ key: 'e621', label: 'e621', iconUrl: 'https://static.example/icon.png' }) }],
+    ['subscriptionReasons', { subscriptionReasons: () => ['red_fox'] }]
+  ])('shows a change of %s', async (_, changes) => {
+    const container = document.createElement('div');
+    await show(container);
+    const before = container.innerHTML;
+    await show(container, changes);
+    expect(container.innerHTML).not.toBe(before);
+  });
+
+  it.each(['onOpen', 'onVote', 'onFavorite'] as const)('runs a replaced %s', async (name) => {
+    const container = document.createElement('div');
+    const replaced = vi.fn();
+    const selector = {
+      onOpen: '[data-test-id="explore-card"]',
+      onVote: '[data-test-id="explore-upvote"]',
+      onFavorite: '[aria-label="Favorite"]'
+    }[name];
+    await show(container);
+    await show(container, { [name]: replaced });
+    await act(async () => container.querySelector<HTMLButtonElement>(selector)?.click());
+    expect(replaced).toHaveBeenCalledOnce();
+  });
 });

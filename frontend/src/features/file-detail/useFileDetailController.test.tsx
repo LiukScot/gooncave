@@ -12,7 +12,9 @@ import {
   type FileDetailControllerOutput
 } from './useFileDetailController';
 
+import type { FileItem } from '@/api';
 import { ConfirmProvider } from '@/components/confirm-dialog';
+import { queryKeys } from '@/lib/query-keys';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -31,10 +33,48 @@ const buttonLabelled = (label: string) =>
     (button) => button.textContent === label
   );
 
+const image = (id: string) =>
+  ({ id, path: '/library/a.png', mediaType: 'IMAGE' }) as unknown as FileItem;
+
+/** Renders the controller on an empty gallery. */
+const renderController = () => {
+  let ctl: FileDetailControllerOutput | null = null;
+  const gallery = { files: [], currentIndex: -1, goRelative: () => {} };
+  const sourceSettings = { display: [], targets: ['E621'] };
+  function Harness() {
+    ctl = useFileDetailController({
+      gallery,
+      sourceSettings,
+      mediaFullscreen: false,
+      onFullscreenChange: () => {},
+      onClose: () => {},
+      onFileDeleted: () => {},
+      onDeleteSent: () => {},
+      onFileRestored: () => {}
+    });
+    return null;
+  }
+  const container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  act(() =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <ConfirmProvider>
+          <Harness />
+        </ConfirmProvider>
+      </QueryClientProvider>
+    )
+  );
+  return { queryClient, current: () => ctl! };
+};
+
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
   document.body.innerHTML = '';
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -111,6 +151,7 @@ it('subscribes to and blacklists a tag picked from a gallery tag pill', async ()
       onFullscreenChange: () => {},
       onClose: () => {},
       onFileDeleted: () => {},
+      onDeleteSent: () => {},
       onFileRestored: () => {}
     });
     return (
@@ -191,6 +232,7 @@ it('subscribes to a tag picked from an artist pill as an artist', async () => {
       onFullscreenChange: () => {},
       onClose: () => {},
       onFileDeleted: () => {},
+      onDeleteSent: () => {},
       onFileRestored: () => {}
     });
     return null;
@@ -213,4 +255,221 @@ it('subscribes to a tag picked from an artist pill as an artist', async () => {
   act(() => buttonLabelled('Subscribe')!.click());
   await waitFor(() => bodies.length > 0);
   expect(bodies).toEqual([{ tag: 'nawka', artist: true }]);
+});
+
+it('says when the core will search for the sources next, or why it will not', async () => {
+  let nextSearch: unknown = null;
+  // A match the window shows, which the core may not count as found.
+  const at = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const providers = [
+    {
+      id: 'run',
+      fileId: 'file',
+      provider: 'FLUFFLE',
+      status: 'COMPLETED',
+      cachedHit: false,
+      score: 99,
+      sourceUrl: 'https://e621.net/posts/7',
+      thumbUrl: null,
+      createdAt: at,
+      completedAt: at,
+      error: null
+    }
+  ];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) =>
+      String(input).includes('/providers')
+        ? Response.json({ providers, nextSearch })
+        : Response.json({ tags: [], implied: [], favoriteSources: [], favoriteSourceLinks: [], artists: [], sites: [] })
+    )
+  );
+  const { queryClient, current } = renderController();
+
+  const scheduled = (ms: number) => ({ state: 'scheduled', at: new Date(Date.now() + ms).toISOString() });
+  const cases: [unknown, string][] = [
+    [{ state: 'running' }, 'running now'],
+    [scheduled(0), 'due now'],
+    [scheduled(23 * 60 * 60 * 1000), 'in 23h'],
+    [{ state: 'found' }, 'stopped (target found)'],
+    [{ state: 'expired' }, 'stopped (no target found in 7 days)'],
+    [{ state: 'off' }, 'off. Choose a Target in Settings → File sources'],
+    [{ state: 'away' }, 'off until the original is on this device']
+  ];
+  for (const [index, [next, text]] of cases.entries()) {
+    nextSearch = next;
+    act(() => current().openFile(image(`file-${index}`)));
+    await waitFor(() => current().panelProps.nextAutoScanText === text);
+  }
+
+  // The last file is away. Its original arrives, then the targets change in Settings.
+  nextSearch = { state: 'expired' };
+  act(() => current().panelProps.onFileKept(`file-${cases.length - 1}`, 'LOCAL'));
+  await waitFor(() => current().panelProps.nextAutoScanText === 'stopped (no target found in 7 days)');
+  nextSearch = { state: 'off' };
+  await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.files.all }));
+  await waitFor(() => current().panelProps.nextAutoScanText === 'off. Choose a Target in Settings → File sources');
+
+  // A tag refresh can find a Target.
+  nextSearch = { state: 'found' };
+  act(() => current().panelProps.onRefreshTags());
+  await waitFor(() => current().panelProps.nextAutoScanText === 'stopped (target found)');
+});
+
+it('counts down to the next search while the file stays open', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  const at = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) =>
+      String(input).includes('/providers')
+        ? Response.json({ providers: [], nextSearch: { state: 'scheduled', at } })
+        : Response.json({ tags: [], implied: [], artists: [], sites: [] })
+    )
+  );
+  const { current } = renderController();
+  act(() => current().openFile(image('file')));
+  await waitFor(() => current().panelProps.nextAutoScanText === 'in 2h');
+  act(() => vi.advanceTimersByTime(60 * 60 * 1000));
+  expect(current().panelProps.nextAutoScanText).toBe('in 1h');
+});
+
+it('does not say a file was never searched before the core answers, or when it fails', async () => {
+  let answer: (response: Response) => void = () => {};
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: RequestInfo | URL) =>
+      String(input).includes('/providers')
+        ? new Promise<Response>((resolve) => { answer = resolve; })
+        : Promise.resolve(Response.json({ tags: [], implied: [], artists: [], sites: [] }))
+    )
+  );
+  const { queryClient, current } = renderController();
+  act(() => current().openFile(image('file')));
+  await waitFor(() => queryClient.isFetching({ queryKey: queryKeys.files.providers('file') }) === 1);
+  expect(current().panelProps.providerMeta).toBeNull();
+  answer(Response.json({ error: 'damaged' }, { status: 500 }));
+  await waitFor(() => queryClient.getQueryState(queryKeys.files.providers('file'))?.status === 'error');
+  expect(current().panelProps.providerMeta).toBeNull();
+});
+
+it('keeps late answers about one file off the file opened after it', async () => {
+  const tags = (tag: string) => ({
+    tags: [{ tag, canonicalTag: tag, category: 'general', source: 'MANUAL', score: null, sourceUrl: null }],
+    implied: [], favoriteSources: [], favoriteSourceLinks: []
+  });
+  const late = new Map<string, (response: Response) => void>();
+  const held = (name: string) => new Promise<Response>((resolve) => late.set(name, resolve));
+  let firstFails = false;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.includes('/files/first/')) {
+        return held(url.slice(url.lastIndexOf('/') + 1));
+      }
+      if (url.endsWith('/files/first/tags') && firstFails) return held('tags');
+      if (url.endsWith('/tags')) return Promise.resolve(Response.json(tags(url.includes('/first/') ? 'first_tag' : 'second_tag')));
+      if (url.includes('/providers')) return Promise.resolve(Response.json({ providers: [], nextSearch: null }));
+      return Promise.resolve(Response.json({ artists: [], sites: [] }));
+    })
+  );
+  const { queryClient, current } = renderController();
+  const shown = () => current().panelProps.tagGroups.flatMap((group) => group.tags.map((entry) => entry.tag));
+  const show = async (id: string) => {
+    act(() => current().openFile(image(id)));
+    await waitFor(() => shown()[0] === `${id}_tag`);
+  };
+  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+
+  // A scan and a tag refresh of the first file end while the second one is open.
+  await show('first');
+  act(() => {
+    current().panelProps.onRunAllProviders();
+    current().panelProps.onRefreshTags();
+  });
+  await waitFor(() => late.size === 3);
+  expect(current().panelProps.providerState.loading).toBe(true);
+  await show('second');
+  expect(current().panelProps.providerState.loading).toBe(false);
+  late.get('saucenao')!(Response.json({ error: 'The scan failed.' }, { status: 500 }));
+  late.get('fluffle')!(Response.json({ providerRun: null }));
+  late.get('refresh')!(Response.json({ job: { id: 'job', fileId: 'first', status: 'done', error: null } }));
+  await settle();
+  expect(shown()).toEqual(['second_tag']);
+  expect(current().panelProps.providerState).toMatchObject({ loading: false, error: null });
+  await show('first');
+  expect(current().panelProps.providerState.error).toContain('The scan failed.');
+  // A refresh that ended meanwhile says so once.
+  expect(current().panelProps.tagRefreshStatus).toBe('done');
+  await show('second');
+  await show('first');
+  expect(current().panelProps.tagRefreshStatus).toBeNull();
+
+  // The first file's tags fail to load while the second one is open.
+  firstFails = true;
+  act(() => current().openFile(image('second')));
+  queryClient.removeQueries({ queryKey: queryKeys.files.tags('first') });
+  late.clear();
+  act(() => current().openFile(image('first')));
+  await waitFor(() => late.has('tags'));
+  await show('second');
+  late.get('tags')!(Response.json({ error: 'damaged' }, { status: 500 }));
+  await settle();
+  expect(shown()).toEqual(['second_tag']);
+});
+
+it.each([
+  [200, ['hidden file', 'sent file']],
+  [500, ['hidden file', 'restored file']]
+])('tells the gallery how a delete answered with %i ended', async (status, expected) => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === 'DELETE'
+        ? Response.json({ status: 'deleted' }, { status })
+        : Response.json({ sites: [], tags: [], providers: [] })
+    )
+  );
+  const file = { id: 'file', path: '/library/a.png', mediaType: 'IMAGE' } as unknown as FileItem;
+  const gallery = { files: [file], currentIndex: 0, goRelative: () => {} };
+  const sourceSettings = { display: [], targets: [] };
+  const told: string[] = [];
+  let ctl: FileDetailControllerOutput | null = null;
+  function Harness() {
+    ctl = useFileDetailController({
+      gallery,
+      sourceSettings,
+      mediaFullscreen: false,
+      onFullscreenChange: () => {},
+      onClose: () => {},
+      onFileDeleted: (id) => told.push(`hidden ${id}`),
+      onDeleteSent: (id) => told.push(`sent ${id}`),
+      onFileRestored: (id) => told.push(`restored ${id}`)
+    });
+    return null;
+  }
+  const container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  act(() =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <ConfirmProvider>
+          <Harness />
+        </ConfirmProvider>
+      </QueryClientProvider>
+    )
+  );
+  act(() => ctl!.panelProps.onDeleteFile('file'));
+  await waitFor(() => Boolean(buttonLabelled('Delete')));
+  act(() => buttonLabelled('Delete')!.click());
+  await waitFor(() => told.length === 1);
+
+  // Leaving sends the delete without waiting for its undo window to close.
+  act(() => root!.unmount());
+  root = null;
+  await waitFor(() => told.length === 2);
+  expect(told).toEqual(expected);
 });

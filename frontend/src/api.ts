@@ -96,15 +96,32 @@ const apiFetch = (input: RequestInfo | URL, init?: RequestInit) => {
   });
 };
 
-export type DeviceProfile = {
-  capabilities?: { library: boolean; boorus: boolean; favorites?: boolean; favoritesAutoSync?: boolean; subscriptions?: boolean; sourceMatching?: boolean; tagging?: boolean; duplicates?: boolean; autoFavorite?: boolean; tagRefresh?: boolean; sync?: boolean; browserSignIn?: boolean; openFolder?: boolean; photoLibrary?: boolean; shareSheet?: boolean };
-  id: string;
-  username: string;
-  libraryRoot: string;
-  createdAt: string;
-  updatedAt: string;
-  lastLoginAt: string | null;
-};
+const deviceProfileSchema = z.object({
+  id: z.string().min(1),
+  username: z.string(),
+  libraryRoot: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  lastLoginAt: z.null(),
+  capabilities: z.object({
+    library: z.boolean(),
+    boorus: z.boolean(),
+    favorites: z.boolean().optional(),
+    favoritesAutoSync: z.boolean().optional(),
+    subscriptions: z.boolean().optional(),
+    sourceMatching: z.boolean().optional(),
+    tagging: z.boolean().optional(),
+    duplicates: z.boolean().optional(),
+    autoFavorite: z.boolean().optional(),
+    tagRefresh: z.boolean().optional(),
+    sync: z.boolean().optional(),
+    browserSignIn: z.boolean().optional(),
+    openFolder: z.boolean().optional(),
+    photoLibrary: z.boolean().optional(),
+    shareSheet: z.boolean().optional()
+  })
+});
+export type DeviceProfile = z.infer<typeof deviceProfileSchema>;
 
 export type Folder = {
   id: string;
@@ -367,8 +384,6 @@ export type SourceProgress = {
   matched: number;
   failed: number;
   pending: number;
-  videos: number;
-  failedImages: number;
 };
 
 export type CredentialProvider = 'E621' | 'DANBOORU' | 'SAUCENAO';
@@ -745,7 +760,16 @@ export type ProviderRun = {
   error: string | null;
 };
 
-type ProvidersResponse = { providers: ProviderRun[] };
+type ProvidersResponse = { providers: ProviderRun[]; nextSearch: unknown };
+/**
+ * What automatic search does next with a file: nothing with no Target (`off`), with the original
+ * on another device (`away`), once a Target is found or after a week of searches (`expired`).
+ */
+const nextSearchSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('scheduled'), at: z.iso.datetime() }),
+  z.object({ state: z.enum(['running', 'off', 'found', 'away', 'expired']) })
+]);
+export type NextSearch = z.infer<typeof nextSearchSchema>;
 type ProviderRunResponse = { providerRun?: ProviderRun; error?: string };
 type DuplicateScanStartResponse = {
   status: 'started' | 'busy';
@@ -975,11 +999,11 @@ export const api = {
     if (!response.ok) await handle<unknown>(response);
     return response.blob();
   },
-  /** Files in the library against files found on disk, and records still waiting for a file. */
   getLibraryVersion: async () => {
     const response = await apiFetch(`${API_BASE}/library/version`);
     return z.object({ version: z.number() }).parse(await handle<unknown>(response)).version;
   },
+  /** Files in the library against files found on disk, and records still waiting for a file. */
   getLibraryProgress: async () => {
     const response = await apiFetch(`${API_BASE}/library/progress`);
     return libraryProgressSchema.parse(await handle<unknown>(response));
@@ -1048,11 +1072,7 @@ export const api = {
   getDeviceProfile: async () => {
     const res = await apiFetch(`${API_BASE}/device`);
     const data = await handle<unknown>(res);
-    return z.object({ user: z.object({
-      id: z.string().min(1), username: z.string(), libraryRoot: z.string(),
-      createdAt: z.string(), updatedAt: z.string(), lastLoginAt: z.null(),
-      capabilities: z.object({ library: z.boolean(), boorus: z.boolean(), favorites: z.boolean().optional(), favoritesAutoSync: z.boolean().optional(), subscriptions: z.boolean().optional(), sourceMatching: z.boolean().optional(), tagging: z.boolean().optional(), duplicates: z.boolean().optional(), autoFavorite: z.boolean().optional(), tagRefresh: z.boolean().optional(), sync: z.boolean().optional(), browserSignIn: z.boolean().optional(), openFolder: z.boolean().optional(), photoLibrary: z.boolean().optional(), shareSheet: z.boolean().optional() })
-    }) }).parse(data).user;
+    return z.object({ user: deviceProfileSchema }).parse(data).user;
   },
   getFileContentUrl: (fileId: string, options?: { download?: boolean }) => {
     const suffix = options?.download ? '?download=1' : '';
@@ -1067,8 +1087,7 @@ export const api = {
       url,
       options?.signal ? { signal: options.signal } : undefined
     );
-    // `handle` throws on an error status: the readable message, and the
-    // sign-in prompt on a 401.
+    // `handle` throws the readable message on an error status.
     if (!res.ok) await handle(res);
     return res.blob();
   },
@@ -1160,7 +1179,8 @@ export const api = {
   },
   getProviders: async (fileId: string) => {
     const res = await apiFetch(`${API_BASE}/files/${fileId}/providers`);
-    return handle<ProvidersResponse>(res);
+    const { providers, nextSearch } = await handle<ProvidersResponse>(res);
+    return { providers, nextSearch: nextSearchSchema.nullable().parse(nextSearch) };
   },
   deleteFile: async (fileId: string) => {
     const res = await apiFetch(`${API_BASE}/files/${fileId}`, {
@@ -1491,11 +1511,6 @@ export const api = {
     });
     return handle<{ ok: boolean; fileId: string | null; voteError: string | null }>(res);
   },
-  /**
-   * The tags of one post, with the category the booru filed each under.
-   * Search results do not always carry them: gelbooru-style listings report
-   * no category at all, so everything arrives as 'general' (issue #311).
-   */
   /** Title and description of one explore post, on boorus that have them. */
   explorePostText: async (siteId: string, remoteId: string) => {
     const params = new URLSearchParams({ siteId, remoteId });
@@ -1520,6 +1535,11 @@ export const api = {
     const res = await apiFetch(`${API_BASE}/files/${fileId}/comments`);
     return handle<{ supported: boolean; sources: FileCommentSource[] }>(res);
   },
+  /**
+   * The tags of one post, with the category the booru filed each under.
+   * Search results do not always carry them: gelbooru-style listings report
+   * no category at all, so everything arrives as 'general' (issue #311).
+   */
   exploreDetailTags: async (
     siteId: string,
     remoteId: string,

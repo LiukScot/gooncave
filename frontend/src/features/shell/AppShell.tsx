@@ -129,15 +129,9 @@ function DeviceAppShell({ authUser }: { authUser: DeviceProfile }) {
         return;
       }
       if (delta > 0 && galleryCtl.galleryHasMore) {
-        await galleryCtl.goRelative(currentId, delta);
-        const freshId = anchorFileIdRef.current;
-        if (!freshId) return;
-        const freshIndex = galleryCtl.selectedFileIndex(freshId);
-        if (freshIndex === -1) return;
-        const loadedNeighbor = galleryCtl.galleryFiles[freshIndex + delta];
-        if (loadedNeighbor) {
-          openFileRef.current(loadedNeighbor);
-        }
+        const loaded = await galleryCtl.goRelative(currentId, delta);
+        // The file may have been closed or changed while the page loaded.
+        if (loaded && anchorFileIdRef.current === currentId) openFileRef.current(loaded);
       }
     },
     [anchorFileIdRef, galleryCtl]
@@ -252,6 +246,7 @@ function DeviceAppShell({ authUser }: { authUser: DeviceProfile }) {
     onFullscreenChange: setFullscreen,
     onClose: closeGalleryDetailUrl,
     onFileDeleted: galleryCtl.removeFileFromGallery,
+    onDeleteSent: galleryCtl.markDeleteSent,
     onFileRestored: galleryCtl.restoreFileToGallery
   });
 

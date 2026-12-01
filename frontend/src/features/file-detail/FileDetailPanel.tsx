@@ -90,10 +90,6 @@ export type ProviderMeta = {
   hasRuns: boolean;
   missingProviders: readonly string[];
   latestRunAt: string | null;
-  nextAutoScanAt: number | null;
-  activeRun: boolean;
-  targetHit: boolean;
-  expired: boolean;
 };
 
 export type Props = {
@@ -132,7 +128,7 @@ export type Props = {
   shareState: FetchState;
   starState: FetchState;
   deleteState: FetchState;
-  tagState: FetchState;
+  tagsLoading: boolean;
   tagRefreshStatus: FileTagRefreshStatus | null;
   providerState: FetchState;
 
@@ -197,7 +193,7 @@ export function FileDetailPanel(props: Props): React.ReactElement {
     shareState,
     starState,
     deleteState,
-    tagState,
+    tagsLoading,
     tagRefreshStatus,
     providerState,
     tagGroups,
@@ -488,10 +484,10 @@ export function FileDetailPanel(props: Props): React.ReactElement {
                   <button
                     type="button"
                     className={`file-detail-ghost-button file-detail-refresh-button${
-                      active && tagState.loading ? ' is-loading' : ''
+                      active && tagsLoading ? ' is-loading' : ''
                     }`}
                     onClick={() => void onRefreshTags()}
-                    disabled={active && tagState.loading}
+                    disabled={active && tagsLoading}
                     aria-label="Refresh tags"
                     title="Refresh tags"
                   >
@@ -545,14 +541,14 @@ export function FileDetailPanel(props: Props): React.ReactElement {
                   Add
                 </button>
               </div>
-              {active && tagState.loading ? (
+              {active && tagsLoading ? (
                 <div className="text-muted-foreground text-sm mb-2">
                   {tagRefreshStatus === 'queued'
                     ? 'Tag refresh queued…'
                     : 'Updating tags…'}
                 </div>
               ) : null}
-              {active && !tagState.loading && tagRefreshStatus === 'done' ? (
+              {active && !tagsLoading && tagRefreshStatus === 'done' ? (
                 <div className="text-muted-foreground text-sm mb-2">
                   Tags updated.
                 </div>

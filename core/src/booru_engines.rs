@@ -711,7 +711,7 @@ async fn gel_window(t: &Transport, site: &Site, s: &Search) -> Result<Vec<String
     let mut url = endpoint(site, "/index.php")?;
     gel_auth(site, &mut url);
     url.query_pairs_mut().append_pair("limit", "1");
-    let newest = t.json(url.clone(), headers(site, false)?).await?;
+    let newest = gel_search(t, site, url.clone()).await?;
     let newest = entries(site, &newest)?.first().copied().ok_or_else(|| {
         booru_http::remote("The site's upload rate could not be measured for this period.")
     })?;
@@ -729,7 +729,7 @@ async fn gel_window(t: &Transport, site: &Site, s: &Search) -> Result<Vec<String
         })?;
     url.query_pairs_mut()
         .append_pair("tags", &format!("id:<{}", newest_id - ID_RATE_SAMPLE_SPAN));
-    let older = t.json(url, headers(site, false)?).await?;
+    let older = gel_search(t, site, url).await?;
     let older = entries(site, &older)?.first().copied().ok_or_else(|| {
         booru_http::remote("The site's upload rate could not be measured for this period.")
     })?;
@@ -777,30 +777,14 @@ async fn gel_window(t: &Transport, site: &Site, s: &Search) -> Result<Vec<String
 pub(crate) fn pages_by_id(site: &Site) -> bool {
     matches!(site.engine.as_str(), "e621" | "danbooru" | "gelbooru")
 }
-pub(crate) async fn search(t: &Transport, site: &Site, s: &Search) -> Result<Vec<Value>> {
-    if matches!(site.engine.as_str(), "shimmie" | "furaffinity") && s.sort != "new" {
-        return Err(booru_http::remote(
-            "This site supports only New in Explore.",
-        ));
-    }
-    if site.engine == "furaffinity" {
-        if !s.tags.is_empty() {
-            return Err(booru_http::remote(
-                "FurAffinity does not support tag search in Explore.",
-            ));
-        }
-        let path = if s.page == 1 {
-            "/browse/".into()
-        } else {
-            format!("/browse/{}/", s.page)
-        };
-        let html = t
-            .text(endpoint(site, &path)?, headers(site, false)?)
-            .await?;
-        return super::explore::fa_listing(site, &html);
-    }
-    let mut tags = s.tags.clone();
-    let period = period(s);
+/// The tags that ask the site for `s.sort` over its period.
+async fn sort_tags(
+    t: &Transport,
+    site: &Site,
+    s: &Search,
+    period: Option<(Date, Date)>,
+) -> Result<Vec<String>> {
+    let mut tags = Vec::new();
     if s.sort == "hot" {
         match site.engine.as_str() {
             "e621" | "danbooru" => tags.push("order:rank".into()),
@@ -856,6 +840,57 @@ pub(crate) async fn search(t: &Transport, site: &Site, s: &Search) -> Result<Vec
             _ => {}
         }
     }
+    Ok(tags)
+}
+fn moebooru_categories(post: &mut Value, response: &Value) -> Result<()> {
+    if let Some(metadata) = response.get("tags") {
+        let metadata = metadata
+            .as_object()
+            .filter(|m| m.len() <= 10_000)
+            .ok_or_else(|| booru_http::remote("The site returned malformed tag categories."))?;
+        for entry in post["tags"].as_array_mut().unwrap() {
+            if let Some(category) = metadata.get(entry["tag"].as_str().unwrap()) {
+                let category = category.as_str().ok_or_else(|| {
+                    booru_http::remote("The site returned malformed tag categories.")
+                })?;
+                entry["category"] =
+                    json!(if ["general", "artist", "copyright", "character", "meta"]
+                        .contains(&category)
+                    {
+                        category
+                    } else {
+                        "general"
+                    });
+            }
+        }
+    }
+    Ok(())
+}
+pub(crate) async fn search(t: &Transport, site: &Site, s: &Search) -> Result<Vec<Value>> {
+    if matches!(site.engine.as_str(), "shimmie" | "furaffinity") && s.sort != "new" {
+        return Err(booru_http::remote(
+            "This site supports only New in Explore.",
+        ));
+    }
+    if site.engine == "furaffinity" {
+        if !s.tags.is_empty() {
+            return Err(booru_http::remote(
+                "FurAffinity does not support tag search in Explore.",
+            ));
+        }
+        let path = if s.page == 1 {
+            "/browse/".into()
+        } else {
+            format!("/browse/{}/", s.page)
+        };
+        let html = t
+            .text(endpoint(site, &path)?, headers(site, false)?)
+            .await?;
+        return super::explore::fa_listing(site, &html);
+    }
+    let mut tags = s.tags.clone();
+    let period = period(s);
+    tags.extend(sort_tags(t, site, s, period).await?);
     let path = match site.engine.as_str() {
         "e621" | "danbooru" => "/posts.json",
         "moebooru" => "/post.json",
@@ -952,29 +987,7 @@ pub(crate) async fn search(t: &Transport, site: &Site, s: &Search) -> Result<Vec
         .map(|p| {
             let mut post = normalize(site, p)?;
             if site.engine == "moebooru" {
-                if let Some(metadata) = v.get("tags") {
-                    let metadata = metadata
-                        .as_object()
-                        .filter(|m| m.len() <= 10_000)
-                        .ok_or_else(|| {
-                            booru_http::remote("The site returned malformed tag categories.")
-                        })?;
-                    for entry in post["tags"].as_array_mut().unwrap() {
-                        if let Some(category) = metadata.get(entry["tag"].as_str().unwrap()) {
-                            let category = category.as_str().ok_or_else(|| {
-                                booru_http::remote("The site returned malformed tag categories.")
-                            })?;
-                            entry["category"] =
-                                json!(if ["general", "artist", "copyright", "character", "meta"]
-                                    .contains(&category)
-                                {
-                                    category
-                                } else {
-                                    "general"
-                                });
-                        }
-                    }
-                }
+                moebooru_categories(&mut post, &v)?;
             }
             Ok(post)
         })
@@ -1271,10 +1284,15 @@ mod tests {
         }
     }
     async fn fixture(body: String, content_type: &'static str) -> Fixture {
+        fixture_answers(vec![body], content_type).await
+    }
+    /// Answers each request with the next body; the last one answers the rest.
+    async fn fixture_answers(bodies: Vec<String>, content_type: &'static str) -> Fixture {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
         let app = Router::new().fallback(any(move |request: Request| {
-            let body = body.clone();
+            let next = log.lock().unwrap().len().min(bodies.len() - 1);
+            let body = bodies[next].clone();
             let log = log.clone();
             async move {
                 log.lock()
@@ -1581,6 +1599,83 @@ mod tests {
                 assert_eq!(q["page"], "3");
             }
         }
+    }
+    #[tokio::test]
+    async fn hot_asks_each_engine_for_its_own_sort_and_recent_posts() {
+        let t = Transport {
+            allow_loopback: true,
+        };
+        let today = OffsetDateTime::now_utc().date();
+        let yesterday = today - time::Duration::days(1);
+        for (engine, body, expected) in [
+            ("e621", json!({"posts":[]}), "order:rank".to_owned()),
+            ("danbooru", json!([]), "order:rank".to_owned()),
+            (
+                "moebooru",
+                json!([]),
+                format!("order:score date:{yesterday}..{today}"),
+            ),
+            ("sankaku", json!([]), "order:popular".to_owned()),
+            (
+                "szurubooru",
+                json!({"results":[]}),
+                format!("sort:score creation-time:{yesterday}..{today}"),
+            ),
+        ] {
+            let f = fixture(body.to_string(), "application/json").await;
+            let s = Search {
+                tags: vec!["canine".into()],
+                sort: "hot".into(),
+                ..Default::default()
+            };
+            search(&t, &site(engine, &f.base), &s).await.unwrap();
+            let requested = f.requests.lock().unwrap()[0].0.clone();
+            let url = Url::parse(&format!("{}{requested}", f.base)).unwrap();
+            let sent = url
+                .query_pairs()
+                .find(|(name, _)| name == "tags" || name == "query")
+                .unwrap()
+                .1
+                .into_owned();
+            assert_eq!(sent, format!("canine {expected}"), "{engine}");
+        }
+    }
+    #[tokio::test]
+    async fn gelbooru_hot_finds_its_window_after_an_empty_answer() {
+        let now = OffsetDateTime::now_utc();
+        let at = now.unix_timestamp();
+        let f = fixture_answers(
+            vec![
+                String::new(),
+                json!({"post":[{"id":1_000_000,"change":at}]}).to_string(),
+                json!({"post":[{"id":900_000,"change":at - 100_000}]}).to_string(),
+                json!({"post":[]}).to_string(),
+            ],
+            "application/json",
+        )
+        .await;
+        search(
+            &Transport {
+                allow_loopback: true,
+            },
+            &site("gelbooru", &f.base),
+            &Search {
+                sort: "hot".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let requests = f.requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        let url = Url::parse(&format!("{}{}", f.base, requests[3].0)).unwrap();
+        // The samples say one post a second, so an ID is as far back as its time.
+        let start = (now.date() - time::Duration::days(1))
+            .midnight()
+            .assume_utc()
+            .unix_timestamp();
+        assert!(url.query_pairs().any(|(name, value)| name == "tags"
+            && value == format!("sort:score id:>{}", 1_000_000 - (at - start))));
     }
     #[tokio::test]
     async fn callers_of_one_e621_read_share_its_failure_and_a_later_read_asks_again() {

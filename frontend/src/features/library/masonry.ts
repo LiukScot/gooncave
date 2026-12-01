@@ -1,3 +1,8 @@
+/** Grid width each column needs, in CSS pixels, before the grid adds another one. */
+export const THUMB_SIZE = 220;
+/** Fewest columns a grid has, however narrow the screen. */
+export const MIN_COLUMNS = 2;
+
 /**
  * Narrowest a tile is allowed to be laid out, as width/height.
  *
