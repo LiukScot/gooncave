@@ -94,6 +94,8 @@ let answers: Record<string, Answer>;
 let calls: Call[];
 let controller: ReturnType<typeof useExploreController>;
 let root: ReturnType<typeof createRoot> | null = null;
+/** Renders the harness again, as a router does when the URL changes. */
+let rerender: () => Promise<void>;
 
 const callsTo = (path: string) => calls.filter((call) => call.path === path);
 
@@ -118,13 +120,15 @@ const open = async (feed?: ExploreFeed) => {
   }
   root = createRoot(document.createElement('div'));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  await act(async () =>
-    root?.render(
-      <QueryClientProvider client={client}>
-        <ConfirmProvider><Harness /></ConfirmProvider>
-      </QueryClientProvider>
-    )
-  );
+  rerender = async () =>
+    act(async () =>
+      root?.render(
+        <QueryClientProvider client={client}>
+          <ConfirmProvider><Harness /></ConfirmProvider>
+        </QueryClientProvider>
+      )
+    );
+  await rerender();
   await waitFor(() => !controller.sitesLoading && !controller.loading);
 };
 
@@ -147,6 +151,9 @@ beforeEach(() => {
     disabledSiteIds: []
   });
   calls = [];
+  router.location = { pathname: '/app/explore', search: {} };
+  router.navigate.mockClear();
+  router.router.history.back.mockClear();
   answers = {
     '/device': () => ({
       user: {
@@ -495,5 +502,69 @@ describe('favorites', () => {
     expect(callsTo('/explore/vote').map(({ body }) => body.score)).toEqual([-1]);
     expect(controller.voteOf(controller.posts[0])).toBe(-1);
     expect(controller.posts[0].score).toBe(9);
+  });
+});
+
+describe('the open post', () => {
+  it('puts the post in the URL and goes back in history to close it', async () => {
+    await open();
+
+    act(() => controller.openPost(controller.posts[0]));
+    await waitFor(() => router.navigate.mock.calls.length > 0);
+    expect(router.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ replace: false }));
+    router.location = { pathname: '/app/explore', search: { post: 'site:1' } };
+    await rerender();
+
+    act(() => controller.closeDetail(false));
+    // Popping the entry pushed on open, so opening and closing adds no history.
+    expect(router.router.history.back).toHaveBeenCalledTimes(1);
+    expect(controller.selectedPost?.remoteId).toBe('1');
+    router.location = { pathname: '/app/explore', search: {} };
+    await rerender();
+    expect(controller.selectedPost).toBeNull();
+  });
+
+  it('opens a Gallery file in the Gallery', async () => {
+    answers['/explore/posts'] = () => ({
+      posts: [post('1', { siteId: 'library', libraryFileId: 'file-1' })],
+      siteErrors: [],
+      sites: ['site']
+    });
+    await open();
+
+    act(() => controller.openPost(controller.posts[0]));
+
+    expect(router.navigate).toHaveBeenCalledWith({
+      to: '/app/gallery',
+      search: { fileId: 'file-1', fs: undefined }
+    });
+    expect(controller.selectedPost).toBeNull();
+  });
+});
+
+describe('favorite every matched copy', () => {
+  it('favorites the posts that match a Gallery file', async () => {
+    answers['/duplicates/settings'] = () =>
+      ({ enabled: true, style: 'favorite_all', preferredProviders: [] });
+    answers['/explore/posts'] = () => ({
+      posts: [
+        post('1', { matchPreviewUrl: 'https://example.test/1.jpg' }),
+        post('2', { matchPreviewUrl: 'https://example.test/2.jpg' })
+      ],
+      siteErrors: [],
+      sites: ['site']
+    });
+    answers['/explore/gallery-matches'] = () => ({ keys: ['site:2'] });
+    await open();
+
+    await waitFor(() => callsTo('/explore/favorite').length === 1);
+
+    expect(callsTo('/explore/gallery-matches')[0].body.posts).toEqual([
+      expect.objectContaining({ key: 'site:1' }),
+      expect.objectContaining({ key: 'site:2' })
+    ]);
+    expect(callsTo('/explore/favorite')[0].body).toMatchObject({ remoteId: '2' });
+    expect(controller.isFavorited(controller.posts[1])).toBe(true);
+    expect(controller.isFavorited(controller.posts[0])).toBe(false);
   });
 });
