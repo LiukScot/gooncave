@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act } from 'react';
+import { act, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -372,6 +372,77 @@ it('shows a failed full-resolution lookup and retries it', async () => {
 
   expect(detailAttempts).toBe(2);
   expect(container.textContent).not.toContain('Temporary failure');
+});
+
+it('never draws the tags or the error of the post open before', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (!url.includes('/explore/post-tags')) return Response.json({ bindings: {}, tags: [], artists: [] });
+      if (url.includes('tagged')) return Response.json({ tags: [{ tag: 'earlier_tag', category: 'artist' }], fileUrl: null });
+      return Response.json({ error: 'Earlier failure' }, { status: 503 });
+    })
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement('div');
+  root = createRoot(container);
+  // What each commit draws, before the effects that follow it.
+  const drawn: string[] = [];
+  function Page({ open }: { open: ExplorePost }) {
+    useLayoutEffect(() => {
+      drawn.push(container.textContent ?? '');
+    });
+    return (
+      <ExploreDetailPanel
+        post={open}
+        prevPost={null}
+        nextPost={null}
+        supportsVote={false}
+        canVote={false}
+        canFavorite={false}
+        favorited={false}
+        voted={null}
+        voteBusy={false}
+        favoriteBusy={false}
+        backLabel="Back"
+        hasPrev={false}
+        hasNext={false}
+        onGoRelative={vi.fn()}
+        onClose={vi.fn()}
+        onVote={vi.fn()}
+        onFavorite={vi.fn()}
+        onSelectTag={vi.fn()}
+        onOpenRelated={vi.fn()}
+      />
+    );
+  }
+  const show = (remoteId: string, changes: Partial<ExplorePost> = {}) =>
+    act(async () =>
+      root?.render(
+        <QueryClientProvider client={queryClient}>
+          <Page open={{ ...post, remoteId, ...changes }} />
+        </QueryClientProvider>
+      )
+    );
+  const other: Partial<ExplorePost> = {
+    engine: 'e621',
+    fileUrl: 'https://static1.e621.net/full.png',
+    tags: [{ tag: 'own_tag', category: 'artist' }]
+  };
+
+  await show('tagged', { engine: 'gelbooru', fileUrl: 'https://rule34.xxx/images/1.png' });
+  await waitFor(() => container.textContent?.includes('earlier_tag') ?? false);
+  drawn.length = 0;
+  await show('next', other);
+  expect(drawn[0]).toContain('own_tag');
+  expect(drawn[0]).not.toContain('earlier_tag');
+
+  await show('failing');
+  await waitFor(() => container.textContent?.includes('Earlier failure') ?? false);
+  drawn.length = 0;
+  await show('failing-too');
+  expect(drawn[0]).not.toContain('Earlier failure');
 });
 
 it('opens fullscreen when the picture is double-clicked', async () => {

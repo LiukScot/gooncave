@@ -92,6 +92,30 @@ async fn manual_tags_aliases_negation_blacklist_and_suggestions() {
         assert_eq!(body["total"], ids.len());
         assert_eq!(body["files"][0]["id"], ids[0]);
     }
+    // Tags, the seed and the page each bind values of their own in one query.
+    let mut shuffled = Vec::new();
+    for (query, page) in [
+        ("", ""),
+        ("&tags=~dog%20~cat%20-missing", ""),
+        ("&tags=~dog%20~cat%20-missing", "&limit=2"),
+        ("&tags=~dog%20~cat%20-missing", "&limit=2&offset=1"),
+    ] {
+        let (status, body) = request(
+            &server,
+            "GET",
+            &format!("/files?sort=random&seed=abc{query}{page}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["total"], 3);
+        let files = body["files"].as_array().unwrap().iter();
+        shuffled.push(files.map(|file| file["id"].clone()).collect::<Vec<_>>());
+    }
+    assert_eq!(shuffled[0].len(), 3);
+    assert_eq!(shuffled[1], shuffled[0]);
+    assert_eq!(shuffled[2], shuffled[0][..2]);
+    assert_eq!(shuffled[3], shuffled[0][1..]);
     let reference: Value = serde_json::from_str(include_str!(
         "../../tests/fixtures/core-search-reference.json"
     ))

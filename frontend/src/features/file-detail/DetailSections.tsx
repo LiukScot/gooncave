@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
-import { Ban, ChevronLeft, UserRound } from 'lucide-react';
+import { Ban, ChevronLeft, Maximize, Minimize, UserRound } from 'lucide-react';
 import React from 'react';
 import { createPortal } from 'react-dom';
 
@@ -19,6 +19,7 @@ import { ratingLabel } from '@/features/explore/rating';
 import { RemoteImage } from '@/features/explore/RemoteImage';
 import { subscriptionActionState } from '@/features/explore/subscriptionFeed';
 import { normalizeTag } from '@/features/settings/blacklist';
+import { withShortcutHint } from '@/features/shortcuts/shortcuts';
 import { useBlacklistSettings, useSubscriptionTags } from '@/hooks/settings';
 
 /**
@@ -75,6 +76,27 @@ export function OverlayButton({
       {/* Shown only as a row of the actions panel; in the corner the icon stands alone. */}
       <span className="file-detail-overlay-label" aria-hidden="true">{label}</span>
     </button>
+  );
+}
+
+export function FullscreenButton({
+  fullscreen,
+  shortcut,
+  onToggle
+}: {
+  fullscreen: boolean;
+  shortcut: string;
+  onToggle: () => void;
+}): React.ReactElement {
+  const label = fullscreen ? 'Exit fullscreen' : 'View fullscreen';
+  return (
+    <OverlayButton
+      className="file-detail-fullscreen-btn"
+      icon={fullscreen ? Minimize : Maximize}
+      label={label}
+      title={withShortcutHint(label, shortcut)}
+      onClick={onToggle}
+    />
   );
 }
 

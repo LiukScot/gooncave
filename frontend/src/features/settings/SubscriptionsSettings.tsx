@@ -127,6 +127,60 @@ function SubscriptionGroup({
   );
 }
 
+/** The followed searches as text, one per row. A change saved elsewhere drops the draft. */
+function SubscriptionTextEditor({
+  savedTags,
+  saving,
+  onSave
+}: {
+  savedTags: string;
+  saving: boolean;
+  onSave: (searches: string[]) => Promise<boolean>;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+
+  useEffect(() => setDraft(null), [savedTags]);
+
+  const value = draft ?? savedTags;
+  const dirty = rows(value).join('\n') !== savedTags;
+
+  return (
+    <details className="subscription-text-editor">
+      <summary className="text-sm font-medium">Edit as text</summary>
+      <label
+        className="block font-medium mt-3 mb-2"
+        htmlFor="subscription-tags"
+      >
+        One search per row
+      </label>
+      <textarea
+        className="form-control mb-2"
+        id="subscription-tags"
+        name="subscription-tags"
+        rows={7}
+        spellCheck={false}
+        value={value}
+        onChange={(event) => setDraft(event.target.value)}
+      />
+      <div className="flex items-center gap-3">
+        <button
+          className="btn btn-primary btn-sm"
+          type="button"
+          disabled={!dirty || saving}
+          onClick={() => void onSave(rows(value))}
+        >
+          {saving ? 'Saving…' : 'Save searches'}
+        </button>
+        {dirty ? (
+          <span className="text-muted-foreground text-xs">
+            Unsaved changes
+          </span>
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
 function Subscriptions() {
   const subscriptions = useSubscriptions();
   const updateTags = useUpdateSubscriptionTags();
@@ -195,14 +249,7 @@ function Subscriptions() {
         ]
       : [])
   ];
-  const savedTags = tags.join('\n');
   const [newSearch, setNewSearch] = useState('');
-  const [draft, setDraft] = useState<string | null>(null);
-
-  useEffect(() => setDraft(null), [savedTags]);
-
-  const value = draft ?? savedTags;
-  const dirty = rows(value).join('\n') !== savedTags;
   const normalizedNew = normalizeSubscriptionSearch(newSearch);
   const alreadyFollowed =
     tags.includes(normalizedNew) || artists.includes(normalizedNew);
@@ -444,39 +491,11 @@ function Subscriptions() {
         </p>
       )}
 
-      <details className="subscription-text-editor">
-        <summary className="text-sm font-medium">Edit as text</summary>
-        <label
-          className="block font-medium mt-3 mb-2"
-          htmlFor="subscription-tags"
-        >
-          One search per row
-        </label>
-        <textarea
-          className="form-control mb-2"
-          id="subscription-tags"
-          name="subscription-tags"
-          rows={7}
-          spellCheck={false}
-          value={value}
-          onChange={(event) => setDraft(event.target.value)}
-        />
-        <div className="flex items-center gap-3">
-          <button
-            className="btn btn-primary btn-sm"
-            type="button"
-            disabled={!dirty || updateTags.isPending}
-            onClick={() => void save(rows(value))}
-          >
-            {updateTags.isPending ? 'Saving…' : 'Save searches'}
-          </button>
-          {dirty ? (
-            <span className="text-muted-foreground text-xs">
-              Unsaved changes
-            </span>
-          ) : null}
-        </div>
-      </details>
+      <SubscriptionTextEditor
+        savedTags={tags.join('\n')}
+        saving={updateTags.isPending}
+        onSave={save}
+      />
     </section>
   );
 }

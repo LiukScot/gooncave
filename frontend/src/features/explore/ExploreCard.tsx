@@ -36,6 +36,156 @@ type ExploreCardProps = {
   onFavorite: (post: ExplorePost) => void;
 };
 
+/** FurAffinity's full file, read once the card finds its thumbnail too small for the tile. */
+function useFullPreview(post: ExplorePost, postKey: string) {
+  const [needsFullPreviewKey, setNeedsFullPreviewKey] = useState<string | null>(null);
+  const [resolvedPreview, setResolvedPreview] = useState<{
+    postKey: string;
+    fileUrl: string;
+  } | null>(null);
+  useEffect(() => {
+    if (post.engine !== 'furaffinity' || post.fileUrl || needsFullPreviewKey !== postKey) return;
+    const controller = new AbortController();
+    let current = true;
+    loadFurAffinityGridPreview({ siteId: post.siteId, remoteId: post.remoteId }, controller.signal)
+      .then((fileUrl) => {
+        if (current && fileUrl) setResolvedPreview({ postKey, fileUrl });
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(`[explore] FurAffinity preview resolution failed for ${post.remoteId}: ${message}`);
+      });
+    return () => {
+      current = false;
+      controller.abort();
+    };
+  }, [needsFullPreviewKey, post.engine, post.fileUrl, post.siteId, post.remoteId, postKey]);
+  return {
+    resolvedUrl: resolvedPreview?.postKey === postKey ? resolvedPreview.fileUrl : null,
+    requestFullPreview: () => setNeedsFullPreviewKey(postKey)
+  };
+}
+
+/** The picture a card shows, and the clip that plays over it. */
+function gridMedia(
+  post: ExplorePost,
+  { online, resolvedUrl, animatedGifVisible, tall }: {
+    online: boolean;
+    resolvedUrl: string | null;
+    animatedGifVisible: boolean;
+    tall: boolean;
+  }
+) {
+  const remoteMotion = online ? post.motionThumbnailUrl ??
+    (resolvedUrl?.startsWith('/explore/media/') && isGifUrl(resolvedUrl) ? `${resolvedUrl}&motion=1` : null) : null;
+  const animatedGif = !remoteMotion && isGifPost(post);
+  const gridPost = animatedGif && !animatedGifVisible
+    ? { ...post, fileUrl: null }
+    : post;
+  const gridUrl = !online && post.libraryThumbUrl
+    ? post.libraryThumbUrl
+    : post.siteId === LIBRARY_SITE_ID && post.previewUrl
+      ? post.previewUrl
+      : remoteMotion
+        ? [post.sampleUrl, post.previewUrl].find((url) => url && url !== post.fileUrl && !isGifUrl(url) && !isVideoUrl(url)) ?? null
+        : resolvedUrl
+          ? resolvedUrl
+        : gridImageUrlFor(gridPost, tall);
+  return { remoteMotion, animatedGif, gridUrl };
+}
+
+/** What a screen reader says for the card's open button. */
+function cardLabel(
+  post: ExplorePost,
+  { isVideo, reasons, related, unavailable }: {
+    isVideo: boolean;
+    reasons: string[] | null;
+    related: boolean;
+    unavailable: boolean;
+  }
+) {
+  const subscriptionLabel = reasons?.length
+    ? `, subscribed for ${reasons.join(', ')}`
+    : '';
+  const scoreLabel =
+    reasons === null && post.score !== null
+      ? `, score ${post.score}`
+      : '';
+  return `${post.siteId === LIBRARY_SITE_ID ? 'Open file' : `Open post ${post.remoteId}`} from ${post.siteName}${
+    isVideo ? ' (video)' : ''
+  }${subscriptionLabel}${scoreLabel}${
+    related ? ', has related posts' : ''
+  }${unavailable ? ', cannot open while offline' : ''}`;
+}
+
+function ExploreCardActions({
+  post,
+  canVote,
+  favoriteAllowed,
+  isFavorited,
+  currentVote,
+  voteBusy,
+  favoriteBusy,
+  onVote,
+  onFavorite
+}: {
+  post: ExplorePost;
+  canVote: boolean;
+  favoriteAllowed: boolean;
+  isFavorited: boolean;
+  currentVote: 1 | -1 | null;
+  voteBusy: boolean;
+  favoriteBusy: boolean;
+  onVote: ExploreCardProps['onVote'];
+  onFavorite: ExploreCardProps['onFavorite'];
+}) {
+  return (
+    <span className="explore-card-actions">
+      {canVote ? (
+        <button
+          type="button"
+          className={`gallery-chip gallery-vote-button${currentVote === 1 ? ' is-voted' : ''}`}
+          data-test-id="explore-upvote"
+          aria-label={`${currentVote === 1 ? 'Undo upvote' : 'Upvote'}; score ${post.score ?? 'unavailable'}`}
+          aria-pressed={currentVote === 1}
+          disabled={voteBusy}
+          onClick={() => onVote(post, 1)}
+        >
+          <ChevronUp className="size-3 gallery-vote-arrow" aria-hidden="true" />
+          <span>{post.score ?? '—'}</span>
+        </button>
+      ) : post.score !== null ? (
+        <span className="gallery-chip" data-test-id="explore-score">
+          <span className="sr-only">Score </span>
+          {post.score}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        className={`explore-action-btn${isFavorited ? ' is-active' : ''}`}
+        aria-label={isFavorited ? 'Unfavorite' : 'Favorite'}
+        aria-pressed={isFavorited}
+        aria-busy={favoriteBusy}
+        disabled={!favoriteAllowed}
+        title={
+          favoriteAllowed
+            ? isFavorited
+              ? 'Remove from favorites and delete the saved copy'
+              : 'Favorite and save to your library now'
+            : `Favorites are unavailable for ${post.siteName}. Check supported features and credentials in Settings → Accounts.`
+        }
+        onClick={() => onFavorite(post)}
+      >
+        <Heart
+          className="size-4"
+          aria-hidden="true"
+          fill={isFavorited ? 'currentColor' : 'none'}
+        />
+      </button>
+    </span>
+  );
+}
+
 /**
  * Whether a card would draw the same: its posts and what each shows. The feed keeps every loaded
  * card mounted, so redrawing them all on an unrelated change (closing a post) froze the back
@@ -88,11 +238,6 @@ export const ExploreCard = memo(function ExploreCard({
   const awayHeight = heldHeight?.away ? heldHeight.height : null;
   const cardFaceRef = useRef<HTMLDivElement>(null);
   const inlineVideoRef = useRef<HTMLVideoElement>(null);
-  const [needsFullPreviewKey, setNeedsFullPreviewKey] = useState<string | null>(null);
-  const [resolvedPreview, setResolvedPreview] = useState<{
-    postKey: string;
-    fileUrl: string;
-  } | null>(null);
   const post = posts[activeIndex % posts.length];
   const online = useOnline();
   const isLibraryFile = post.siteId === LIBRARY_SITE_ID;
@@ -108,30 +253,8 @@ export const ExploreCard = memo(function ExploreCard({
     })).values()
   );
   const sourceNames = sourceIcons.map((icon) => icon.label).join(', ');
-  useEffect(() => {
-    if (post.engine !== 'furaffinity' || post.fileUrl || needsFullPreviewKey !== postKey) return;
-    const controller = new AbortController();
-    let current = true;
-    loadFurAffinityGridPreview({ siteId: post.siteId, remoteId: post.remoteId }, controller.signal)
-      .then((fileUrl) => {
-        if (current && fileUrl) setResolvedPreview({ postKey, fileUrl });
-      })
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        console.warn(`[explore] FurAffinity preview resolution failed for ${post.remoteId}: ${message}`);
-      });
-    return () => {
-      current = false;
-      controller.abort();
-    };
-  }, [needsFullPreviewKey, post.engine, post.fileUrl, post.siteId, post.remoteId, postKey]);
+  const { resolvedUrl, requestFullPreview } = useFullPreview(post, postKey);
   const related = hasRelations(post);
-  const canVote = supportsVote(post);
-  const favoriteAllowed = canFavorite(post);
-  const isFavorited = favorited(post);
-  const currentVote = voted(post);
-  const currentVoteBusy = voteBusy(post);
-  const currentFavoriteBusy = favoriteBusy(post);
   const reasons = subscriptionReasons(post);
   const firstPost = posts[0];
   const rawRatio =
@@ -143,22 +266,12 @@ export const ExploreCard = memo(function ExploreCard({
   // above the reader, that change would push the posts they are looking at,
   // and WebKit does not keep the scroll position steady for them.
   const returningHeight = heldHeight && !heldHeight.away && !thumbRatio ? heldHeight.height : undefined;
-  const resolvedUrl = resolvedPreview?.postKey === postKey ? resolvedPreview.fileUrl : null;
-  const remoteMotion = online ? post.motionThumbnailUrl ??
-    (resolvedUrl?.startsWith('/explore/media/') && isGifUrl(resolvedUrl) ? `${resolvedUrl}&motion=1` : null) : null;
-  const animatedGif = !remoteMotion && isGifPost(post);
-  const gridPost = animatedGif && !animatedGifVisible
-    ? { ...post, fileUrl: null }
-    : post;
-  const gridUrl = !online && post.libraryThumbUrl
-    ? post.libraryThumbUrl
-    : isLibraryFile && post.previewUrl
-      ? post.previewUrl
-      : remoteMotion
-        ? [post.sampleUrl, post.previewUrl].find((url) => url && url !== post.fileUrl && !isGifUrl(url) && !isVideoUrl(url)) ?? null
-        : resolvedUrl
-          ? resolvedUrl
-        : gridImageUrlFor(gridPost, rawRatio !== null && rawRatio < TALLEST_TILE_RATIO);
+  const { remoteMotion, animatedGif, gridUrl } = gridMedia(post, {
+    online,
+    resolvedUrl,
+    animatedGifVisible,
+    tall: rawRatio !== null && rawRatio < TALLEST_TILE_RATIO
+  });
   // Booru thumbnails are stills even for video, so without this badge a
   // clip is indistinguishable from a picture until it is opened.
   const isVideo = isVideoUrl(post.fileUrl);
@@ -204,49 +317,17 @@ export const ExploreCard = memo(function ExploreCard({
   }, []);
   // The score and heart; a playing video takes them into its own row.
   const actions = isLibraryFile || !online ? null : (
-    <span className="explore-card-actions">
-      {canVote ? (
-        <button
-          type="button"
-          className={`gallery-chip gallery-vote-button${currentVote === 1 ? ' is-voted' : ''}`}
-          data-test-id="explore-upvote"
-          aria-label={`${currentVote === 1 ? 'Undo upvote' : 'Upvote'}; score ${post.score ?? 'unavailable'}`}
-          aria-pressed={currentVote === 1}
-          disabled={currentVoteBusy}
-          onClick={() => onVote(post, 1)}
-        >
-          <ChevronUp className="size-3 gallery-vote-arrow" aria-hidden="true" />
-          <span>{post.score ?? '—'}</span>
-        </button>
-      ) : post.score !== null ? (
-        <span className="gallery-chip" data-test-id="explore-score">
-          <span className="sr-only">Score </span>
-          {post.score}
-        </span>
-      ) : null}
-      <button
-        type="button"
-        className={`explore-action-btn${isFavorited ? ' is-active' : ''}`}
-        aria-label={isFavorited ? 'Unfavorite' : 'Favorite'}
-        aria-pressed={isFavorited}
-        aria-busy={currentFavoriteBusy}
-        disabled={!favoriteAllowed}
-        title={
-          favoriteAllowed
-            ? isFavorited
-              ? 'Remove from favorites and delete the saved copy'
-              : 'Favorite and save to your library now'
-            : `Favorites are unavailable for ${post.siteName}. Check supported features and credentials in Settings → Accounts.`
-        }
-        onClick={() => onFavorite(post)}
-      >
-        <Heart
-          className="size-4"
-          aria-hidden="true"
-          fill={isFavorited ? 'currentColor' : 'none'}
-        />
-      </button>
-    </span>
+    <ExploreCardActions
+      post={post}
+      canVote={supportsVote(post)}
+      favoriteAllowed={canFavorite(post)}
+      isFavorited={favorited(post)}
+      currentVote={voted(post)}
+      voteBusy={voteBusy(post)}
+      favoriteBusy={favoriteBusy(post)}
+      onVote={onVote}
+      onFavorite={onFavorite}
+    />
   );
   const emptyTile = (text: string) => (
     <div
@@ -258,13 +339,6 @@ export const ExploreCard = memo(function ExploreCard({
     </div>
   );
   const noPreview = emptyTile('no preview');
-  const subscriptionLabel = reasons?.length
-    ? `, subscribed for ${reasons.join(', ')}`
-    : '';
-  const scoreLabel =
-    reasons === null && post.score !== null
-      ? `, score ${post.score}`
-      : '';
 
   return (
     <div
@@ -290,11 +364,7 @@ export const ExploreCard = memo(function ExploreCard({
         data-test-id="explore-card"
         data-detail-anchor={explorePostKey(post)}
         data-read-key={explorePostKey(post)}
-        aria-label={`${isLibraryFile ? 'Open file' : `Open post ${post.remoteId}`} from ${post.siteName}${
-          isVideo ? ' (video)' : ''
-        }${subscriptionLabel}${scoreLabel}${
-          related ? ', has related posts' : ''
-        }${unavailable ? ', cannot open while offline' : ''}`}
+        aria-label={cardLabel(post, { isVideo, reasons, related, unavailable })}
         aria-disabled={unavailable || undefined}
         onClick={() => (unavailable ? explainOfflineFile() : onOpen(post))}
       >
@@ -323,7 +393,7 @@ export const ExploreCard = memo(function ExploreCard({
             onLoad={(event) => {
               event.currentTarget.classList.add('is-loaded');
               setHeldHeight(null);
-              if (post.engine !== 'furaffinity' || resolvedPreview?.postKey === postKey) return;
+              if (post.engine !== 'furaffinity' || resolvedUrl) return;
               const image = event.currentTarget;
               const scale = window.devicePixelRatio || 1;
               const bounds = image.getBoundingClientRect();
@@ -331,7 +401,7 @@ export const ExploreCard = memo(function ExploreCard({
                 image.naturalWidth < bounds.width * scale ||
                 image.naturalHeight < bounds.height * scale
               ) {
-                setNeedsFullPreviewKey(postKey);
+                requestFullPreview();
               }
             }}
           />

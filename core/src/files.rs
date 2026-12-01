@@ -213,6 +213,7 @@ async fn list(
             ))
         }
     };
+    // The page's ids come first: a sort computes the columns below for the rows OFFSET skips too.
     let page_sql = format!(
         "SELECT f.*, v.score AS vote_score,
            (SELECT json_group_array(provider) FROM favorite_items fav WHERE fav.user_id=(SELECT user_id FROM library_folders WHERE id=f.folder_id) AND fav.file_path=f.path) AS favorite_providers,
@@ -220,13 +221,16 @@ async fn list(
                AND fav.file_path=f.path AND lower(substr(replace(fav.file_url, '?', '#') || '#', 1, instr(replace(fav.file_url, '?', '#') || '#', '#') - 1)) LIKE '%.gif') AS provider_gif,
            strftime('%Y-%m-%dT%H:%M:%fZ', v.last_vote_at, '+1 day') AS next_vote_at,
            EXISTS (SELECT 1 FROM file_post_relations r WHERE r.file_id = f.id AND (r.parent_id IS NOT NULL OR r.has_children)) AS has_relations
-         FROM files f {joins} LEFT JOIN file_votes v ON v.file_id = f.id
-         {filter} ORDER BY {order} LIMIT ? OFFSET ?"
+         FROM (SELECT f.id FROM files f {joins} LEFT JOIN file_votes v ON v.file_id = f.id
+               {filter} ORDER BY {order} LIMIT ? OFFSET ?) page
+         CROSS JOIN files f ON f.id = page.id LEFT JOIN file_votes v ON v.file_id = f.id
+         ORDER BY {order}"
     );
     let mut page_values = values.clone();
-    page_values.extend(order_values);
+    page_values.extend(order_values.iter().cloned());
     page_values.push(limit.unwrap_or(-1).into());
     page_values.push(offset.unwrap_or(0).into());
+    page_values.extend(order_values);
             let total: i64 = connection.query_row(
                 &format!("SELECT count(*) FROM files f {joins} {filter}"),
                 params_from_iter(values),

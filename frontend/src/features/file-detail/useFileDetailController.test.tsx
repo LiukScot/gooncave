@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { TagPills } from './DetailSections';
+import { STAR_UNDO_WINDOW_MS } from './star';
 import {
   deleteFileConfirmation,
   useFileDetailController,
@@ -472,4 +473,99 @@ it.each([
   root = null;
   await waitFor(() => told.length === 2);
   expect(told).toEqual(expected);
+});
+
+/** Answers star requests with `status` and records which files got one. */
+const stubStars = (status: number) => {
+  const starred: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/star')) {
+        starred.push(url.split('/').at(-2)!);
+        return status === 200
+          ? Response.json({ stars: 7, nextStarAt: '2100-01-01T00:00:00.000Z' })
+          : Response.json({ error: 'Too early' }, { status });
+      }
+      return Response.json({ sites: [], tags: [], providers: [] });
+    })
+  );
+  return starred;
+};
+
+const starrable = (id: string): FileItem => ({ ...image(id), stars: 2, nextStarAt: null });
+
+it('never sends a star that was undone', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const starred = stubStars(200);
+  const { current } = renderController();
+  act(() => current().openFile(starrable('first')));
+  act(() => current().panelProps.onGiveStar());
+  expect(current().panelProps.selectedFile.stars).toBe(3);
+  act(() => current().panelProps.onUndoStar());
+  expect(current().panelProps.selectedFile).toMatchObject({ stars: 2, nextStarAt: null });
+  await act(() => vi.advanceTimersByTimeAsync(STAR_UNDO_WINDOW_MS));
+  // Leaving sends a waiting star, and its request starts a little later.
+  act(() => root!.unmount());
+  root = null;
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(starred).toEqual([]);
+});
+
+it('sends a waiting star to its own file when another one opens', async () => {
+  const starred = stubStars(200);
+  const { current } = renderController();
+  act(() => current().openFile(starrable('first')));
+  act(() => current().panelProps.onGiveStar());
+  act(() => current().openFile(starrable('second')));
+  await waitFor(() => starred.length === 1 && !current().panelProps.starState.loading);
+  expect(starred).toEqual(['first']);
+  expect(current().panelProps.selectedFile).toMatchObject({ id: 'second', stars: 2, nextStarAt: null });
+});
+
+it('takes a star back when the server refuses it', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const starred = stubStars(409);
+  const { current } = renderController();
+  act(() => current().openFile(starrable('first')));
+  act(() => current().panelProps.onGiveStar());
+  await act(() => vi.advanceTimersByTimeAsync(STAR_UNDO_WINDOW_MS));
+  vi.useRealTimers();
+  await waitFor(() => current().panelProps.selectedFile.stars === 2);
+  expect(starred).toEqual(['first']);
+  expect(current().panelProps.selectedFile.nextStarAt).toBeNull();
+});
+
+it('hands a file that arrived incomplete to the browser instead of sharing it', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) =>
+      String(input).includes('/content')
+        ? new Response('abc')
+        : Response.json({ sites: [], tags: [], providers: [] })
+    )
+  );
+  const share = vi.fn(async () => undefined);
+  Object.assign(navigator, { share, canShare: () => true });
+  const downloads: string[] = [];
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    downloads.push(this.href);
+  });
+  try {
+    const { current } = renderController();
+    act(() => current().openFile({ ...image('file'), sizeBytes: 10 }));
+    act(() => current().panelProps.onDownloadFile());
+    await waitFor(() => current().panelProps.shareState.error !== null);
+    expect(current().panelProps.shareState).toEqual({
+      loading: false,
+      error: 'Incomplete download (3 of 10 bytes)'
+    });
+    expect(downloads).toEqual([expect.stringContaining('/files/file/content')]);
+    expect(share).not.toHaveBeenCalled();
+  } finally {
+    click.mockRestore();
+    Reflect.deleteProperty(navigator, 'share');
+    Reflect.deleteProperty(navigator, 'canShare');
+  }
 });
