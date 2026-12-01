@@ -10,7 +10,7 @@ import { ExploreView } from './ExploreView';
 import { todayIso } from './popularPeriod';
 import type { useExploreController } from './useExploreController';
 
-import type { ExploreSiteError } from '@/api';
+import type { ExplorePost, ExploreSiteError } from '@/api';
 import { ConfirmProvider } from '@/components/confirm-dialog';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -21,7 +21,8 @@ const mocks = vi.hoisted(() => ({
   controller: null as unknown,
   navigate: vi.fn(async () => undefined)
 }));
-vi.mock('./useExploreController', () => ({
+vi.mock('./useExploreController', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   useExploreController: () => mocks.controller
 }));
 vi.mock('@tanstack/react-router', () => ({
@@ -58,6 +59,7 @@ const controllerWith = (changes: Partial<Controller>): Partial<Controller> => ({
   subscribedPools: [],
   isFavorited: () => false,
   voteOf: () => null,
+  pendingVoteKeys: new Set(),
   retrySearch: vi.fn(async () => undefined),
   enableAllSites: vi.fn(),
   searchNow: vi.fn(),
@@ -211,4 +213,65 @@ it('steps the Score period back, and forward only up to today', async () => {
 
   await show({ sort: 'popular', popularWindow: 'all', stepPeriod });
   expect(button('Previous all')).toBeUndefined();
+});
+
+describe('actions on selected posts', () => {
+  const post = (remoteId: string): ExplorePost => ({
+    remoteId, siteId: 'a', siteName: 'A', engine: 'e621',
+    previewUrl: '/p.png', sampleUrl: null, fileUrl: '/p.png', width: 10, height: 10,
+    score: 0, rating: null, md5: null, createdAt: null, tags: [], favCount: null, uploader: null,
+    fileExt: 'png', fileSize: null, favorited: false, voted: null,
+    sourceUrl: '', parentId: null, hasChildren: false, poolIds: []
+  });
+  const posts = ['1', '2'].map(post);
+  const site = { id: 'a', name: 'A', canFavorite: true, canVote: true } as Controller['searchableSites'][number];
+
+  const select = async (changes: Partial<Controller>) => {
+    vi.spyOn(toast, 'success').mockReturnValue('');
+    await show({
+      searchableSites: [site],
+      siteById: new Map([['a', site]]),
+      posts,
+      stacks: posts.map((each) => [each]),
+      ...changes
+    });
+    for (const each of posts) {
+      const tile = document.querySelector(`[data-select-key="a:${each.remoteId}"]`)!;
+      act(() => {
+        tile.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
+      });
+    }
+    expect(document.querySelector('[role="toolbar"]')?.textContent).toContain('2 selected');
+  };
+  const run = (name: string) =>
+    act(async () =>
+      Array.from(document.querySelectorAll<HTMLButtonElement>('[role="toolbar"] button'))
+        .find((each) => each.textContent === name)!
+        .click()
+    );
+
+  it('favorites and unfavorites only the posts that need it', async () => {
+    const toggleFavorite = vi.fn(async () => true);
+    const isFavorited = (each: ExplorePost) => each.remoteId === '1';
+    await select({ toggleFavorite, isFavorited });
+    await run('Favorite');
+    expect(toggleFavorite.mock.calls).toEqual([[posts[1], false]]);
+
+    toggleFavorite.mockClear();
+    await select({ toggleFavorite, isFavorited });
+    await run('Unfavorite');
+    expect(toggleFavorite).not.toHaveBeenCalled();
+    const dialog = document.querySelector('[role="alertdialog"], [role="dialog"]')!;
+    await act(async () =>
+      Array.from(dialog.querySelectorAll('button')).find((each) => each.textContent === 'Unfavorite')!.click()
+    );
+    expect(toggleFavorite.mock.calls).toEqual([[posts[0], true]]);
+  });
+
+  it.each([['Vote up', 1], ['Vote down', -1]] as const)('%s skips the posts that already have that vote', async (name, score) => {
+    const votePost = vi.fn(async () => true);
+    await select({ votePost, voteOf: (each) => (each.remoteId === '1' ? score : null) });
+    await run(name);
+    expect(votePost.mock.calls).toEqual([[posts[1], score]]);
+  });
 });
