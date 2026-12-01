@@ -318,7 +318,7 @@ export function useExploreController({
 
   // Two keys, not one: favoriting downloads the file and takes seconds, and
   // a single flag made it disable the vote buttons for that whole time.
-  const [pendingVoteKey, setPendingVoteKey] = useState<string | null>(null);
+  const [pendingVoteKeys, setPendingVoteKeys] = useState<ReadonlySet<string>>(new Set());
   const [pendingFavoriteKey, setPendingFavoriteKey] = useState<string | null>(
     null
   );
@@ -488,6 +488,25 @@ export function useExploreController({
     [activeSiteIds, keepPost, historyTags, historyPeriod]
   );
 
+  const loadSubscriptionPosts = useCallback(
+    (cursor: string | null, signal: AbortSignal) =>
+      collectSubscriptionPosts({
+        cursor,
+        target: PAGE_SIZE,
+        signal,
+        fetchPage: (pageCursor) =>
+          api.exploreSubscriptions({
+            siteIds: activeSiteIds,
+            cursor: pageCursor ?? undefined,
+            limit: PAGE_SIZE,
+            unread: effectiveUnreadOnly,
+            signal
+          }),
+        keep: keepPost
+      }),
+    [activeSiteIds, effectiveUnreadOnly, keepPost]
+  );
+
   /** Takes posts out of History; they count as unread again. */
   const removeFromHistory = useCallback(async (removed: ExplorePost[]) => {
     // A read mark still waiting in the queue would put a removed post straight back.
@@ -598,7 +617,10 @@ export function useExploreController({
     // Same reason as the gallery: the server filters on marks it has been
     // told about, so a search started seconds after a scroll has to wait for
     // them. A no-op when nothing is queued.
-    if (effectiveUnreadOnly) await flushReadQueue();
+    if (effectiveUnreadOnly) {
+      await flushReadQueue();
+      if (controller.signal.aborted) return;
+    }
     if (sort === 'history') {
       // History lists what the server has been told, so the last marks go first.
       await flushReadQueue('post');
@@ -631,20 +653,7 @@ export function useExploreController({
     }
     if (sort === 'subscribed') {
       try {
-        const first = await collectSubscriptionPosts({
-          cursor: null,
-          target: PAGE_SIZE,
-          signal: controller.signal,
-          fetchPage: (cursor) =>
-            api.exploreSubscriptions({
-              siteIds: activeSiteIds,
-              cursor: cursor ?? undefined,
-              limit: PAGE_SIZE,
-              unread: effectiveUnreadOnly,
-              signal: controller.signal
-            }),
-          keep: keepPost
-        });
+        const first = await loadSubscriptionPosts(null, controller.signal);
         if (controller.signal.aborted) return;
         subscriptionCursorRef.current = first.nextCursor;
         setSubscriptionNewestAt(first.newestAt);
@@ -679,8 +688,8 @@ export function useExploreController({
     activeSiteIds,
     applyResult,
     fillOptions,
-    keepPost,
     loadHistoryPage,
+    loadSubscriptionPosts,
     preparePosts,
     sort,
     effectiveUnreadOnly
@@ -706,19 +715,6 @@ export function useExploreController({
     sort === 'history' ? `${historyTags}\u0001${historyPeriod}` : ''
   ].join('\u0000');
 
-  // Wait for the site list and the blacklist before the first fetch: without
-  // the sites it would search none, without the blacklist it would show what
-  // the blacklist is there to hide.
-  //
-  // The reader coming back from another page is served from the snapshot
-  // instead: same posts, same place in them, and Load more carrying on from
-  // where it stopped rather than from page one. Only the search this mount
-  // opened on is restorable — changing the search is always a real reload.
-  //
-  // Keyed by search rather than by a "first run" flag: StrictMode runs every
-  // effect twice in development, and a flag the first pass consumed left the
-  // second one reloading over the results it had just restored.
-  const servedKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!favoriteEveryMatchedCopy) {
       galleryMatchAttemptsRef.current.clear();
@@ -767,6 +763,19 @@ export function useExploreController({
     siteById
   ]);
 
+  // Wait for the site list and the blacklist before the first fetch: without
+  // the sites it would search none, without the blacklist it would show what
+  // the blacklist is there to hide.
+  //
+  // The reader coming back from another page is served from the snapshot
+  // instead: same posts, same place in them, and Load more carrying on from
+  // where it stopped rather than from page one. Only the search this mount
+  // opened on is restorable — changing the search is always a real reload.
+  //
+  // Keyed by search rather than by a "first run" flag: StrictMode runs every
+  // effect twice in development, and a flag the first pass consumed left the
+  // second one reloading over the results it had just restored.
+  const servedKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!sitesReady) return;
     if (servedKeyRef.current === searchKey) return;
@@ -789,21 +798,9 @@ export function useExploreController({
     }
     forgetListPlace(EXPLORE_SCROLL_KEY);
     void reload();
+    // `reload` also changes with data that must not search again; `searchKey` says what must.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    sitesReady,
-    tagQuery,
-    sort,
-    popularWindow,
-    popularDate,
-    activeSiteKey,
-    subscriptionKey,
-    effectiveUnreadOnly,
-    exploreStackDuplicates,
-    favoriteEveryMatchedCopy,
-    historyTags,
-    historyPeriod
-  ]);
+  }, [sitesReady, searchKey]);
 
   useWindowScrollScreen(
     selectedPost
@@ -903,20 +900,10 @@ export function useExploreController({
         return page.posts;
       }
       if (sort === 'subscribed') {
-        const result = await collectSubscriptionPosts({
-          cursor: subscriptionCursorRef.current,
-          target: PAGE_SIZE,
-          signal: controller.signal,
-          fetchPage: (cursor) =>
-            api.exploreSubscriptions({
-              siteIds: activeSiteIds,
-              cursor: cursor ?? undefined,
-              limit: PAGE_SIZE,
-              unread: effectiveUnreadOnly,
-              signal: controller.signal
-            }),
-          keep: keepPost
-        });
+        const result = await loadSubscriptionPosts(
+          subscriptionCursorRef.current,
+          controller.signal
+        );
         if (controller.signal.aborted) return [];
         subscriptionCursorRef.current = result.nextCursor;
         const prepared = await preparePosts(result.posts, postsRef.current, controller.signal);
@@ -956,15 +943,13 @@ export function useExploreController({
       if (!controller.signal.aborted) setLoading(false);
     }
   }, [
-    activeSiteIds,
     applyResult,
     fillOptions,
-    keepPost,
     loadHistoryPage,
+    loadSubscriptionPosts,
     loading,
     preparePosts,
-    sort,
-    effectiveUnreadOnly
+    sort
   ]);
 
   const showLinkedPost = useCallback(
@@ -1073,32 +1058,29 @@ export function useExploreController({
     });
   }, []);
 
+  const addToScore = useCallback((key: string, delta: number) => {
+    if (delta === 0) return;
+    const patch = (post: ExplorePost): ExplorePost =>
+      explorePostKey(post) !== key || post.score === null
+        ? post
+        : { ...post, score: post.score + delta };
+    setPosts((current) => current.map(patch));
+    setSelectedPost((current) => current && patch(current));
+  }, []);
+
   const votePost = useCallback(
     async (post: ExplorePost, score: 1 | -1) => {
       const key = explorePostKey(post);
       const previousVote = voteOf(post);
       const nextVote = previousVote === score ? null : score;
       const delta = voteDelta(previousVote, nextVote ?? 0);
-      const applyDelta = (amount: number) => {
-        if (amount === 0) return;
-        const patch = (target: ExplorePost): ExplorePost =>
-          target.score === null
-            ? target
-            : { ...target, score: target.score + amount };
-        setPosts((current) => current.map((entry) =>
-          explorePostKey(entry) === key ? patch(entry) : entry
-        ));
-        setSelectedPost((current) =>
-          current && explorePostKey(current) === key ? patch(current) : current
-        );
-      };
       setVotedKeys((current) => new Map(current).set(key, nextVote));
-      applyDelta(delta);
+      addToScore(key, delta);
       if (favoriteWorkersRef.current.has(key)) {
         deferredFavoriteVoteRef.current.set(key, nextVote);
         return true;
       }
-      setPendingVoteKey(key);
+      setPendingVoteKeys((current) => new Set(current).add(key));
       try {
         await api.exploreVote({
           siteId: post.siteId,
@@ -1109,14 +1091,18 @@ export function useExploreController({
         return true;
       } catch (err) {
         setVotedKeys((current) => new Map(current).set(key, previousVote));
-        applyDelta(-delta);
+        addToScore(key, -delta);
         notifyActionError(`Could not save your vote on ${post.siteName}`, err);
         return false;
       } finally {
-        setPendingVoteKey(null);
+        setPendingVoteKeys((current) => {
+          const next = new Set(current);
+          next.delete(key);
+          return next;
+        });
       }
     },
-    [voteOf]
+    [addToScore, voteOf]
   );
 
   /**
@@ -1172,19 +1158,6 @@ export function useExploreController({
       const optimisticVoteDelta = optimisticAutoVote
         ? voteDelta(previousVote, 1)
         : 0;
-      const applyScoreDelta = (delta: number) => {
-        if (delta === 0) return;
-        const patch = (target: ExplorePost): ExplorePost =>
-          target.score === null
-            ? target
-            : { ...target, score: target.score + delta };
-        setPosts((current) => current.map((entry) =>
-          explorePostKey(entry) === key ? patch(entry) : entry
-        ));
-        setSelectedPost((current) =>
-          current && explorePostKey(current) === key ? patch(current) : current
-        );
-      };
       let autoVoteRolledBack = false;
       const rollbackAutoVote = () => {
         if (!optimisticAutoVote || autoVoteRolledBack) return;
@@ -1195,12 +1168,12 @@ export function useExploreController({
           else next.set(key, previousVote);
           return next;
         });
-        applyScoreDelta(-optimisticVoteDelta);
+        addToScore(key, -optimisticVoteDelta);
       };
       setPendingFavoriteKey(key);
       if (optimisticAutoVote) {
         setVotedKeys((current) => new Map(current).set(key, 1));
-        applyScoreDelta(optimisticVoteDelta);
+        addToScore(key, optimisticVoteDelta);
       }
       const worker = (async () => {
         let actual = favorited;
@@ -1288,7 +1261,7 @@ export function useExploreController({
                 setVotedKeys((current) =>
                   new Map(current).set(key, remoteVote)
                 );
-                applyScoreDelta(voteDelta(desiredVote, remoteVote ?? 0));
+                addToScore(key, voteDelta(desiredVote, remoteVote ?? 0));
                 notifyActionError(`Could not save your vote on ${post.siteName}`, error);
                 deferredFavoriteVoteRef.current.delete(key);
               }
@@ -1316,6 +1289,7 @@ export function useExploreController({
       return favoriteDesiredRef.current.get(key) === desired;
     },
     [
+      addToScore,
       autoVoteOnFavorite,
       favoriteEveryMatchedCopy,
       isFavorited,
@@ -1777,7 +1751,7 @@ export function useExploreController({
     hasNext,
     isFavorited,
     voteOf,
-    pendingVoteKey,
+    pendingVoteKeys,
     pendingFavoriteKey,
     votePost,
     toggleFavorite,

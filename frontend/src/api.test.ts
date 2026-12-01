@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest';
 
-import { api, extractErrorMessage } from './api';
+import { api, extractErrorMessage, type ExplorePost } from './api';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -11,7 +11,12 @@ test('device startup validates the local profile without a login request', async
   const profile = {
     id: 'device-owner', username: 'device-owner', libraryRoot: '/example/media',
     createdAt: '2026-01-01', updatedAt: '2026-01-01', lastLoginAt: null,
-    capabilities: { library: false, boorus: false, sourceMatching: true }
+    // Every capability the core sends: one missing from the schema is dropped, hiding its feature.
+    capabilities: {
+      library: false, boorus: false, favorites: true, favoritesAutoSync: true, subscriptions: true,
+      sourceMatching: true, tagging: true, duplicates: true, autoFavorite: true, tagRefresh: true,
+      sync: true, browserSignIn: true, photoLibrary: true, shareSheet: true, openFolder: true
+    }
   };
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     expect(String(input)).toContain('/device');
@@ -168,4 +173,57 @@ test('tag vocabulary status validates states and reports a queued retry', async 
   await expect(api.refreshTagDatabase()).resolves.toEqual({ status: 'queued' });
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ state: 'unknown', importedAt: null, error: null })));
   await expect(api.getTagDatabaseStatus()).rejects.toThrow();
+});
+
+test('a refused request keeps the code the favorite retry looks for', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () =>
+    Response.json({ error: 'Too many requests', code: 'BOORU_RATE_LIMITED' }, { status: 429 })));
+  await expect(api.exploreVote({ siteId: 'a', remoteId: '1', score: 1 })).rejects.toMatchObject({
+    message: 'Too many requests', status: 429, code: 'BOORU_RATE_LIMITED'
+  });
+});
+
+test('engine detection returns why a site was not recognized instead of failing', async () => {
+  for (const [status, error] of [[422, 'unknown'], [502, 'unreachable']] as const) {
+    const result = { error, message: 'No engine matched.', attempts: [] };
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(result, { status })));
+    await expect(api.detectBooruEngine('https://example.test')).resolves.toEqual(result);
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Storage failed' }, { status: 500 })));
+  await expect(api.detectBooruEngine('https://example.test')).rejects.toThrow('Storage failed');
+});
+
+test('contentError gives the reason, or the status when the body has none', async () => {
+  const responses = [
+    new Response('picture'),
+    Response.json({ error: 'Sync folder not reachable' }, { status: 503 }),
+    new Response('<html>', { status: 502 })
+  ];
+  vi.stubGlobal('fetch', vi.fn(async () => responses.shift()!));
+  await expect(api.contentError('file-1')).resolves.toBeNull();
+  await expect(api.contentError('file-1')).resolves.toBe('Sync folder not reachable');
+  await expect(api.contentError('file-1')).resolves.toBe('The device answered 502.');
+});
+
+test('explorePostPools tells unknown pools apart from no pools', async () => {
+  const requested: URL[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    requested.push(new URL(String(input), 'http://localhost'));
+    return Response.json({ pools: [] });
+  }));
+  await api.explorePostPools({ siteId: 'a', remoteId: '1', poolIds: null });
+  await api.explorePostPools({ siteId: 'a', remoteId: '1', poolIds: [] });
+  expect(requested.map((url) => url.searchParams.get('poolIds'))).toEqual([null, '']);
+});
+
+test('exploreCopies leaves out posts without a preview to compare', async () => {
+  let body: unknown;
+  vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    body = JSON.parse(String(init?.body));
+    return Response.json({ copies: [] });
+  }));
+  const post = (remoteId: string, matchPreviewUrl: string | null) =>
+    ({ siteId: 'a', remoteId, matchPreviewUrl }) as ExplorePost;
+  await api.exploreCopies([post('1', '/media?u=1'), post('2', null)], [post('3', null)]);
+  expect(body).toMatchObject({ posts: [{ key: 'a:1' }], earlier: [] });
 });
