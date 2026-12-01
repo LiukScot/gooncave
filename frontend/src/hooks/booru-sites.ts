@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { refreshSourceSearches } from './sources';
+
 import { api, type BooruEngineType, type BooruSite } from '@/api';
 import { queryKeys } from '@/lib/query-keys';
 
@@ -36,6 +38,7 @@ export function useCreateBooruSite() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.booruSites.list() });
       queryClient.invalidateQueries({ queryKey: queryKeys.duplicates.settings() });
+      refreshSourceSearches(queryClient);
     }
   });
 }
@@ -48,6 +51,7 @@ export function useUpdateBooruSite() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.booruSites.list() });
       queryClient.invalidateQueries({ queryKey: queryKeys.duplicates.settings() });
+      refreshSourceSearches(queryClient);
     }
   });
 }
@@ -66,8 +70,8 @@ export function useDeleteBooruSite() {
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.booruSites.list() });
       queryClient.invalidateQueries({ queryKey: queryKeys.duplicates.settings() });
-      // The site's posts left the library.
-      queryClient.invalidateQueries({ queryKey: queryKeys.files.all });
+      // The site's posts left the library too.
+      refreshSourceSearches(queryClient);
       queryClient.invalidateQueries({ queryKey: queryKeys.favorites.all });
     }
   });

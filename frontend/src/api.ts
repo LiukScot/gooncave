@@ -384,8 +384,6 @@ export type SourceProgress = {
   matched: number;
   failed: number;
   pending: number;
-  videos: number;
-  failedImages: number;
 };
 
 export type CredentialProvider = 'E621' | 'DANBOORU' | 'SAUCENAO';
@@ -762,7 +760,16 @@ export type ProviderRun = {
   error: string | null;
 };
 
-type ProvidersResponse = { providers: ProviderRun[] };
+type ProvidersResponse = { providers: ProviderRun[]; nextSearch: unknown };
+/**
+ * What automatic search does next with a file: nothing with no Target (`off`), with the original
+ * on another device (`away`), once a Target is found or after a week of searches (`expired`).
+ */
+const nextSearchSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('scheduled'), at: z.iso.datetime() }),
+  z.object({ state: z.enum(['running', 'off', 'found', 'away', 'expired']) })
+]);
+export type NextSearch = z.infer<typeof nextSearchSchema>;
 type ProviderRunResponse = { providerRun?: ProviderRun; error?: string };
 type DuplicateScanStartResponse = {
   status: 'started' | 'busy';
@@ -1172,7 +1179,8 @@ export const api = {
   },
   getProviders: async (fileId: string) => {
     const res = await apiFetch(`${API_BASE}/files/${fileId}/providers`);
-    return handle<ProvidersResponse>(res);
+    const { providers, nextSearch } = await handle<ProvidersResponse>(res);
+    return { providers, nextSearch: nextSearchSchema.nullable().parse(nextSearch) };
   },
   deleteFile: async (fileId: string) => {
     const res = await apiFetch(`${API_BASE}/files/${fileId}`, {

@@ -335,18 +335,17 @@ async fn scanned_files_appear_in_the_gallery_with_thumbnails() {
         tags,
         json!({"tags": [], "implied": [], "favoriteSources": [], "favoriteSourceLinks": []})
     );
-    for (panel, key) in [
-        ("relations", "posts"),
-        ("pools", "pools"),
-        ("source-text", "sources"),
-        ("providers", "providers"),
+    for (panel, expected) in [
+        ("relations", json!({"posts": []})),
+        ("pools", json!({"pools": []})),
+        ("source-text", json!({"sources": []})),
+        (
+            "providers",
+            json!({"providers": [], "nextSearch": {"state": "off"}}),
+        ),
     ] {
         let (status, body) = server.get(&format!("/files/{id}/{panel}")).await;
-        assert_eq!(
-            (status, body),
-            (StatusCode::OK, json!({key: []})),
-            "{panel}"
-        );
+        assert_eq!((status, body), (StatusCode::OK, expected), "{panel}");
     }
     assert_eq!(server.get("/files/missing/tags").await.0, 404);
     let (status, body) = server

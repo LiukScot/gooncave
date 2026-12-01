@@ -205,7 +205,7 @@ allowlist is enabled.
 | `GET /files/{id}/source-text` | `{ sources: [{ siteName, sourceUrl, title, description }] }`: the text of the posts this file was saved as a favorite from, read live from enabled sites. Only e621-type sites, Philomena and FurAffinity have this text |
 | `GET /files/{id}/comments` | Comments of every post the file was saved from on an enabled site that publishes them, as `sources` of `{siteName, sourceUrl, comments}` with comments in the shape of `/explore/post-comments`. Posts without comments are left out. An error only when a site failed and no source has comments; `supported` is false when no site applies |
 | `GET /files/{id}/site-info` | The site's facts about the first post the file was saved from (`uploader`, `postedAt`, `rating`, `score`, `favorites`, `engine`), read from `favorite_items.site_info`. Favorites sync writes it on import and every full sync refreshes it from the pages it already reads, so files saved earlier fill in without extra requests; `info` is null when none is stored |
-| `GET /files/{id}/providers`, `POST /files/{id}/providers/{provider}` | Saved Fluffle/SauceNAO matches and serialized, cancellable image searches |
+| `GET /files/{id}/providers`, `POST /files/{id}/providers/{provider}` | Saved Fluffle/SauceNAO matches, the next automatic search, and serialized, cancellable image searches |
 | `POST /files/{id}/tags/refresh`, `/matches/remove` | Refresh tags from trusted sources or remove an incorrect match and refresh remaining sources |
 | `GET /sources`, `PUT /sources/settings`, `POST /sources/cancel` | Source visibility, automatic targets, progress and cancellation |
 | `GET /files/{id}/content` | Streams only a recorded file inside its selected local folder, with HTTP byte ranges, ETag validation and stale If-Range recovery. `download=1` adds an attachment `Content-Disposition` |
@@ -547,7 +547,12 @@ week. Files already tagged with a selected source are skipped. Manual searches r
 provider reports its request limit, automatic searches with that provider stop
 and the search that hit the limit does not count. SauceNAO sends no reset time,
 so the core waits 30 seconds after its 30-second limit and checks again every
-hour after any other limit. A restart clears the wait.
+hour after any other limit. A restart of the server clears the wait. The
+scheduler, the Sources window and the counts in Settings share these rules.
+`GET /files/{id}/providers` also returns `nextSearch`: when the next automatic
+search of the file is due, or why none is planned. A search that is due still
+waits its turn behind older files. `GET /sources` counts the files with a
+target, those with no search left (`failed`) and the rest (`pending`).
 SauceNAO matches require at least 90% similarity; Fluffle accepts exact matches
 because its distance is relative to the other returned candidates. Before its
 tags are copied, a still picture without see-through parts is compared with the
