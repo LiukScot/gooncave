@@ -22,6 +22,7 @@ import { RemoteImage } from './RemoteImage';
 
 import { LIBRARY_SITE_ID, type ExplorePost } from '@/api';
 import {
+  FullscreenButton,
   OverlayButton,
   RelatedPostsSection,
   TagPills,
@@ -110,6 +111,117 @@ const formatBytes = (bytes: number | null): string => {
   const mb = bytes / 1024 / 1024;
   return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
 };
+
+/** What the search response leaves out: tags with categories, and FurAffinity's full file. */
+function usePostDetails(post: ExplorePost, postKey: string) {
+  const [resolvedMedia, setResolvedMedia] = useState<{
+    postKey: string;
+    fileUrl: string;
+  } | null>(null);
+  const [detailAttempt, setDetailAttempt] = useState(0);
+  const [fullMediaLoading, setFullMediaLoading] = useState(false);
+  const [fullMediaError, setFullMediaError] = useState<string | null>(null);
+  const resolvedFileUrl =
+    resolvedMedia?.postKey === postKey ? resolvedMedia.fileUrl : null;
+
+  // A listing that reports no categories files everything under 'general'.
+  // The categories exist, they are just not in the search response, so the
+  // detail view asks for them once per post (issue #311). A History post is
+  // saved without tags, so it asks too.
+  const [detailTags, setDetailTags] = useState<ExplorePost['tags'] | null>(
+    null
+  );
+  const uncategorised = needsDetailTags(post);
+  const needsFullMedia = post.engine === 'furaffinity' && !post.fileUrl;
+
+  useEffect(() => {
+    setDetailTags(null);
+    setFullMediaError(null);
+    if (!uncategorised && !needsFullMedia) return;
+    setFullMediaLoading(needsFullMedia);
+    let disposed = false;
+    loadExplorePostDetails({ siteId: post.siteId, remoteId: post.remoteId })
+      .then((result) => {
+        if (disposed) return;
+        if (result.tags.length) setDetailTags(result.tags);
+        if (result.fileUrl) {
+          setResolvedMedia({ postKey, fileUrl: result.fileUrl });
+        } else if (needsFullMedia) {
+          setFullMediaError(
+            'FurAffinity did not return a full-resolution file.'
+          );
+        }
+      })
+      .catch((err: Error) => {
+        if (disposed) return;
+        if (needsFullMedia) setFullMediaError(err.message);
+        else console.warn(`[explore] post tags failed: ${err.message}`);
+      })
+      .finally(() => {
+        if (!disposed) setFullMediaLoading(false);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [
+    post.siteId,
+    post.remoteId,
+    postKey,
+    uncategorised,
+    needsFullMedia,
+    detailAttempt
+  ]);
+
+  return {
+    detailTags,
+    resolvedFileUrl,
+    needsFullMedia,
+    fullMediaLoading,
+    fullMediaError,
+    retry: () => setDetailAttempt((value) => value + 1)
+  };
+}
+
+/** The info rows a post has only when its site reports them. */
+const optionalInfoRows = (post: ExplorePost): [string, React.ReactNode][] => [
+  ...(post.uploader
+    ? ([['Uploader', post.uploader]] as [string, React.ReactNode][])
+    : []),
+  ...(post.createdAt
+    ? ([['Posted', formatDateTime(post.createdAt)]] as [
+        string,
+        React.ReactNode
+      ][])
+    : []),
+  ...(post.rating
+    ? ([['Rating', ratingLabel(post.rating, post.engine)]] as [
+        string,
+        React.ReactNode
+      ][])
+    : []),
+  ...(post.score !== null
+    ? ([['Score', String(post.score)]] as [string, React.ReactNode][])
+    : []),
+  ...(post.favCount !== null
+    ? ([['Favorites', String(post.favCount)]] as [string, React.ReactNode][])
+    : []),
+  ...(post.width && post.height
+    ? ([['Size', `${post.width}×${post.height}`]] as [
+        string,
+        React.ReactNode
+      ][])
+    : []),
+  ...(post.fileExt || post.fileSize
+    ? ([
+        [
+          'Type',
+          [post.fileExt?.toUpperCase(), formatBytes(post.fileSize)]
+            .filter(Boolean)
+            .join(' · ')
+        ]
+      ] as [string, React.ReactNode][])
+    : [])
+];
 
 /**
  * A remote post in the shape of the gallery's file detail: same frame, same
@@ -208,15 +320,14 @@ export function ExploreDetailPanel({
     onCommit: onGoRelative
   });
   useBodyScrollLock(mediaFullscreen || swipe.locked);
-  const [resolvedMedia, setResolvedMedia] = useState<{
-    postKey: string;
-    fileUrl: string;
-  } | null>(null);
-  const [detailAttempt, setDetailAttempt] = useState(0);
-  const [fullMediaLoading, setFullMediaLoading] = useState(false);
-  const [fullMediaError, setFullMediaError] = useState<string | null>(null);
-  const resolvedFileUrl =
-    resolvedMedia?.postKey === postKey ? resolvedMedia.fileUrl : null;
+  const {
+    detailTags,
+    resolvedFileUrl,
+    needsFullMedia,
+    fullMediaLoading,
+    fullMediaError,
+    retry: retryFullMedia
+  } = usePostDetails(post, postKey);
   const mediaPost = resolvedFileUrl
     ? { ...post, sampleUrl: null, fileUrl: resolvedFileUrl }
     : post;
@@ -281,54 +392,6 @@ export function ExploreDetailPanel({
     canVote,
     canFavorite,
     onFavorite
-  ]);
-
-  // A listing that reports no categories files everything under 'general'.
-  // The categories exist, they are just not in the search response, so the
-  // detail view asks for them once per post (issue #311). A History post is
-  // saved without tags, so it asks too.
-  const [detailTags, setDetailTags] = useState<ExplorePost['tags'] | null>(
-    null
-  );
-  const uncategorised = needsDetailTags(post);
-  const needsFullMedia = post.engine === 'furaffinity' && !post.fileUrl;
-
-  useEffect(() => {
-    setDetailTags(null);
-    setFullMediaError(null);
-    if (!uncategorised && !needsFullMedia) return;
-    setFullMediaLoading(needsFullMedia);
-    let disposed = false;
-    loadExplorePostDetails({ siteId: post.siteId, remoteId: post.remoteId })
-      .then((result) => {
-        if (disposed) return;
-        if (result.tags.length) setDetailTags(result.tags);
-        if (result.fileUrl) {
-          setResolvedMedia({ postKey, fileUrl: result.fileUrl });
-        } else if (needsFullMedia) {
-          setFullMediaError(
-            'FurAffinity did not return a full-resolution file.'
-          );
-        }
-      })
-      .catch((err: Error) => {
-        if (disposed) return;
-        if (needsFullMedia) setFullMediaError(err.message);
-        else console.warn(`[explore] post tags failed: ${err.message}`);
-      })
-      .finally(() => {
-        if (!disposed) setFullMediaLoading(false);
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [
-    post.siteId,
-    post.remoteId,
-    postKey,
-    uncategorised,
-    needsFullMedia,
-    detailAttempt
   ]);
 
   useEffect(() => {
@@ -415,43 +478,7 @@ export function ExploreDetailPanel({
         </button>
       </span>
     ],
-    ...(post.uploader
-      ? ([['Uploader', post.uploader]] as [string, React.ReactNode][])
-      : []),
-    ...(post.createdAt
-      ? ([['Posted', formatDateTime(post.createdAt)]] as [
-          string,
-          React.ReactNode
-        ][])
-      : []),
-    ...(post.rating
-      ? ([['Rating', ratingLabel(post.rating, post.engine)]] as [
-          string,
-          React.ReactNode
-        ][])
-      : []),
-    ...(post.score !== null
-      ? ([['Score', String(post.score)]] as [string, React.ReactNode][])
-      : []),
-    ...(post.favCount !== null
-      ? ([['Favorites', String(post.favCount)]] as [string, React.ReactNode][])
-      : []),
-    ...(post.width && post.height
-      ? ([['Size', `${post.width}×${post.height}`]] as [
-          string,
-          React.ReactNode
-        ][])
-      : []),
-    ...(post.fileExt || post.fileSize
-      ? ([
-          [
-            'Type',
-            [post.fileExt?.toUpperCase(), formatBytes(post.fileSize)]
-              .filter(Boolean)
-              .join(' · ')
-          ]
-        ] as [string, React.ReactNode][])
-      : []),
+    ...optionalInfoRows(post),
     ['Tags', String(tags.length)]
   ];
 
@@ -495,42 +522,11 @@ export function ExploreDetailPanel({
   const voteDownTitle = voteHint(voted === -1 ? 'Voted down' : 'Vote down', shortcuts.voteDown);
 
   const fullscreenToggle = (
-    <button
-      className="file-detail-overlay-btn file-detail-fullscreen-btn"
-      onClick={() => setMediaFullscreen(!mediaFullscreen)}
-      aria-label={mediaFullscreen ? 'Exit fullscreen' : 'View fullscreen'}
-      title={withShortcutHint(
-        mediaFullscreen ? 'Exit fullscreen' : 'View fullscreen',
-        shortcuts.fullscreen
-      )}
-    >
-      <svg
-        className="file-detail-fullscreen-icon"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        {mediaFullscreen ? (
-          <>
-            <path d="M8 3v3a2 2 0 0 1-2 2H3" />
-            <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
-            <path d="M3 16h3a2 2 0 0 1 2 2v3" />
-            <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
-          </>
-        ) : (
-          <>
-            <path d="M8 3H5a2 2 0 0 0-2 2v3" />
-            <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
-            <path d="M3 16v3a2 2 0 0 0 2 2h3" />
-            <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
-          </>
-        )}
-      </svg>
-    </button>
+    <FullscreenButton
+      fullscreen={mediaFullscreen}
+      shortcut={shortcuts.fullscreen}
+      onToggle={() => setMediaFullscreen(!mediaFullscreen)}
+    />
   );
 
   // The open post and its two neighbours are drawn by this one function, so
@@ -722,7 +718,7 @@ export function ExploreDetailPanel({
                     <button
                       className="btn btn-outline-light btn-sm"
                       type="button"
-                      onClick={() => setDetailAttempt((value) => value + 1)}
+                      onClick={retryFullMedia}
                     >
                       Retry
                     </button>

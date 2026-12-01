@@ -1240,15 +1240,14 @@ fn gel_tags(html: &str) -> Result<Value> {
         } else {
             category
         };
-        for a in item.select(&selector("a[href*='search=']")) {
-            if let Some(href) = a.value().attr("href") {
-                if let Ok(url) = Url::parse("https://example.com").unwrap().join(href) {
-                    if let Some((_, name)) = url.query_pairs().find(|(k, _)| k == "search") {
-                        tags.push(json!({"tag":crate::tags::normalize(&name),"category":category}));
-                        break;
-                    }
-                }
-            }
+        let tag = item.select(&selector("a[href*='search=']")).find_map(|a| {
+            let base = Url::parse("https://example.com").unwrap();
+            let url = base.join(a.value().attr("href")?).ok()?;
+            let (_, name) = url.query_pairs().find(|(k, _)| k == "search")?;
+            Some(crate::tags::normalize(&name))
+        });
+        if let Some(tag) = tag {
+            tags.push(json!({"tag":tag,"category":category}));
         }
     }
     if tags.is_empty() {
