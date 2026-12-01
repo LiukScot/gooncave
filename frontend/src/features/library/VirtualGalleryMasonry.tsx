@@ -13,14 +13,12 @@ import { API_BASE } from '@/api';
 import { ThumbnailMotion } from '@/components/ThumbnailMotion';
 import { formatStarCooldown } from '@/features/file-detail/star';
 import { CardVideo } from '@/features/library/CardVideo';
-import { tileRatio } from '@/features/library/masonry';
+import { MIN_COLUMNS, THUMB_SIZE, tileRatio } from '@/features/library/masonry';
 import { SelectionLayer } from '@/features/selection/SelectionLayer';
 import { formatDuration } from '@/lib/format';
 import { useAppMenuStore } from '@/stores/appMenuStore';
 
-const THUMB_SIZE = 220;
 const starCount = (stars: number) => `${stars} ${stars === 1 ? 'star' : 'stars'}`;
-const MIN_COLUMNS = 2;
 const EMPTY_DUPLICATE_GROUPS: DuplicateGroup[] = [];
 const EMPTY_SOURCE_SITES: BooruSite[] = [];
 

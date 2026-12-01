@@ -12,6 +12,7 @@ import {
   type FileDetailControllerOutput
 } from './useFileDetailController';
 
+import type { FileItem } from '@/api';
 import { ConfirmProvider } from '@/components/confirm-dialog';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -111,6 +112,7 @@ it('subscribes to and blacklists a tag picked from a gallery tag pill', async ()
       onFullscreenChange: () => {},
       onClose: () => {},
       onFileDeleted: () => {},
+      onDeleteSent: () => {},
       onFileRestored: () => {}
     });
     return (
@@ -191,6 +193,7 @@ it('subscribes to a tag picked from an artist pill as an artist', async () => {
       onFullscreenChange: () => {},
       onClose: () => {},
       onFileDeleted: () => {},
+      onDeleteSent: () => {},
       onFileRestored: () => {}
     });
     return null;
@@ -213,4 +216,134 @@ it('subscribes to a tag picked from an artist pill as an artist', async () => {
   act(() => buttonLabelled('Subscribe')!.click());
   await waitFor(() => bodies.length > 0);
   expect(bodies).toEqual([{ tag: 'nawka', artist: true }]);
+});
+
+it('says when the next automatic source search runs, or why it stopped', async () => {
+  const hour = 60 * 60 * 1000;
+  const run = (provider: string, hoursAgo: number, changes: Record<string, unknown> = {}) => {
+    const at = new Date(Date.now() - hoursAgo * hour).toISOString();
+    return {
+      id: `${provider}-${hoursAgo}`,
+      fileId: 'file',
+      provider,
+      status: 'COMPLETED',
+      cachedHit: false,
+      score: null,
+      sourceUrl: null,
+      thumbUrl: null,
+      createdAt: at,
+      completedAt: at,
+      error: null,
+      ...changes
+    };
+  };
+  const found = { score: 99, sourceUrl: 'https://e621.net/posts/7' };
+  let providers: unknown[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) =>
+      String(input).includes('/providers')
+        ? Response.json({ providers })
+        : Response.json({ tags: [], implied: [], favoriteSources: [], favoriteSourceLinks: [], artists: [], sites: [] })
+    )
+  );
+  let ctl: FileDetailControllerOutput | null = null;
+  const sourceSettings = { display: [], targets: ['E621'] };
+  function Harness() {
+    ctl = useFileDetailController({
+      gallery: { files: [], currentIndex: -1, goRelative: () => {} },
+      sourceSettings,
+      mediaFullscreen: false,
+      onFullscreenChange: () => {},
+      onClose: () => {},
+      onFileDeleted: () => {},
+      onDeleteSent: () => {},
+      onFileRestored: () => {}
+    });
+    return null;
+  }
+  const container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  act(() =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <ConfirmProvider>
+          <Harness />
+        </ConfirmProvider>
+      </QueryClientProvider>
+    )
+  );
+
+  const cases: [unknown[], string][] = [
+    [[run('SAUCENAO', 1, { status: 'RUNNING' })], 'running now'],
+    [[run('SAUCENAO', 1, found)], 'stopped (target found)'],
+    [[run('SAUCENAO', 1, { ...found, score: 1 })], 'pending (missing providers rotate every 10 min)'],
+    [[run('SAUCENAO', 8 * 24), run('FLUFFLE', 9 * 24)], 'stopped (7-day window elapsed)'],
+    [[run('FLUFFLE', 8 * 24), run('SAUCENAO', 1)], 'in 23h'],
+    [[run('SAUCENAO', 30), run('SAUCENAO', 1), run('FLUFFLE', 2)], 'in 22h'],
+    [[run('SAUCENAO', 25), run('FLUFFLE', 1)], 'due now']
+  ];
+  for (const [index, [runs, text]] of cases.entries()) {
+    providers = runs;
+    const file = { id: `file-${index}`, path: '/library/a.png', mediaType: 'IMAGE' } as unknown as FileItem;
+    act(() => ctl!.openFile(file));
+    await waitFor(() => ctl!.panelProps.nextAutoScanText === text);
+  }
+});
+
+it.each([
+  [200, ['hidden file', 'sent file']],
+  [500, ['hidden file', 'restored file']]
+])('tells the gallery how a delete answered with %i ended', async (status, expected) => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === 'DELETE'
+        ? Response.json({ status: 'deleted' }, { status })
+        : Response.json({ sites: [], tags: [], providers: [] })
+    )
+  );
+  const file = { id: 'file', path: '/library/a.png', mediaType: 'IMAGE' } as unknown as FileItem;
+  const gallery = { files: [file], currentIndex: 0, goRelative: () => {} };
+  const sourceSettings = { display: [], targets: [] };
+  const told: string[] = [];
+  let ctl: FileDetailControllerOutput | null = null;
+  function Harness() {
+    ctl = useFileDetailController({
+      gallery,
+      sourceSettings,
+      mediaFullscreen: false,
+      onFullscreenChange: () => {},
+      onClose: () => {},
+      onFileDeleted: (id) => told.push(`hidden ${id}`),
+      onDeleteSent: (id) => told.push(`sent ${id}`),
+      onFileRestored: (id) => told.push(`restored ${id}`)
+    });
+    return null;
+  }
+  const container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  act(() =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <ConfirmProvider>
+          <Harness />
+        </ConfirmProvider>
+      </QueryClientProvider>
+    )
+  );
+  act(() => ctl!.panelProps.onDeleteFile('file'));
+  await waitFor(() => Boolean(buttonLabelled('Delete')));
+  act(() => buttonLabelled('Delete')!.click());
+  await waitFor(() => told.length === 1);
+
+  // Leaving sends the delete without waiting for its undo window to close.
+  act(() => root!.unmount());
+  root = null;
+  await waitFor(() => told.length === 2);
+  expect(told).toEqual(expected);
 });

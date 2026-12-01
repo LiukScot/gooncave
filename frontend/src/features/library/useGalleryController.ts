@@ -31,6 +31,17 @@ type GalleryCacheKeyOptions = {
   filterKey: string;
 };
 
+/** A list as the server gave it. Files hidden after a delete stay in it, so undo needs no refetch. */
+type GalleryList = { files: FileItem[]; total: number; offset: number; hasMore: boolean };
+
+const EMPTY_LIST: GalleryList = { files: [], total: 0, offset: 0, hasMore: false };
+
+const withoutFiles = (list: GalleryList, gone: ReadonlySet<string>): GalleryList => {
+  const files = list.files.filter((file) => !gone.has(file.id));
+  const removed = list.files.length - files.length;
+  return { ...list, files, total: list.total - removed, offset: list.offset - removed };
+};
+
 /**
  * A random order is as cacheable as any other because the seed is part of
  * the key: a new seed is a different key, never a stale hit. Skipping the
@@ -80,13 +91,11 @@ export type GalleryControllerOutput = {
   selectedFileIndex: (id: string) => number;
 
   /**
-   * Navigate to the file `delta` positions away from `currentId`.
-   * Loads the next page automatically when delta > 0 and no next file is loaded.
+   * Returns the file `delta` positions away from `currentId`, if there is one.
+   * Loads the next page first when delta > 0 and that file is not loaded.
+   * Open the file it returns: `galleryFiles` has the new page only after the next render.
    */
-  goRelative: (currentId: string, delta: number) => Promise<void>;
-
-  /** Reset gallery to empty + reload from page 0 */
-  resetGallery: () => void;
+  goRelative: (currentId: string, delta: number) => Promise<FileItem | undefined>;
 
   /** Reload gallery from page 0, keeping cached data visible while loading */
   reloadGallery: (options?: { preserveOrder?: boolean }) => Promise<void>;
@@ -102,11 +111,12 @@ export type GalleryControllerOutput = {
   updateFile: (fileId: string, patch: Partial<FileItem>) => void;
 
   /**
-   * Remove a file from the gallery list and update the cache.
-   * Called after a delete so the gallery stays in sync without a full refetch.
+   * Hides a file everywhere in the gallery without a full refetch. Call
+   * `restoreFileToGallery` when its delete is undone or fails, or `markDeleteSent` once sent.
    */
   removeFileFromGallery: (fileId: string) => void;
-  restoreFileToGallery: (file: FileItem, index: number) => void;
+  markDeleteSent: (fileId: string) => void;
+  restoreFileToGallery: (fileId: string) => void;
 };
 
 // ---------------------------------------------------------------------------
@@ -129,10 +139,15 @@ export function useGalleryController(
   // State
   // -------------------------------------------------------------------------
 
-  const [galleryFiles, setGalleryFiles] = useState<FileItem[]>([]);
-  const [galleryTotal, setGalleryTotal] = useState(0);
-  const [galleryOffset, setGalleryOffset] = useState(0);
-  const [galleryHasMore, setGalleryHasMore] = useState(false);
+  const [galleryList, setGalleryList] = useState(EMPTY_LIST);
+  // Files deleted with an undo still pending: the server lists them until the
+  // delete is sent, so every list leaves them out only when it is shown.
+  const [hiddenFiles, setHiddenFiles] = useState<ReadonlySet<string>>(() => new Set<string>());
+  const {
+    files: galleryFiles,
+    total: galleryTotal,
+    hasMore: galleryHasMore
+  } = useMemo(() => withoutFiles(galleryList, hiddenFiles), [galleryList, hiddenFiles]);
   const [galleryPageState, setGalleryPageState] = useState<FetchState>({
     loading: false,
     error: null
@@ -230,20 +245,36 @@ export function useGalleryController(
   // Refs
   // -------------------------------------------------------------------------
 
-  // Files deleted with an undo still pending: the server lists them until the
-  // delete is sent, and a refresh in that window must not bring them back.
-  const pendingDeletesRef = useRef(new Set<string>());
+  /** `hiddenFiles` as a request in flight must see it. */
+  const hiddenFilesRef = useRef(hiddenFiles);
+  // Hidden files whose delete was sent. The next request is answered after it, so it lists such
+  // a file only if it was restored from the trash, where a file keeps its id.
+  const sentDeletesRef = useRef(new Set<string>());
   /** Lists already loaded, by buildGalleryCacheKey; new ones go through rememberGalleryList. */
-  const galleryCacheRef = useRef<
-    Map<
-      string,
-      { files: FileItem[]; total: number; offset: number; hasMore: boolean }
-    >
-  >(new Map());
+  const galleryCacheRef = useRef(new Map<string, GalleryList>());
 
-  /** Stable closure refs for loadGalleryPage (avoids stale closures) */
+  const changeHidden = useCallback((change: (ids: Set<string>) => void) => {
+    const next = new Set(hiddenFilesRef.current);
+    change(next);
+    hiddenFilesRef.current = next;
+    setHiddenFiles(next);
+  }, []);
+
+  /** Drops the files whose delete was sent from every list, and stops hiding them. */
+  const dropSentDeletes = useCallback(() => {
+    const sent = sentDeletesRef.current;
+    if (!sent.size) return;
+    sentDeletesRef.current = new Set();
+    for (const [key, kept] of galleryCacheRef.current) {
+      galleryCacheRef.current.set(key, withoutFiles(kept, sent));
+    }
+    setGalleryList((list) => withoutFiles(list, sent));
+    changeHidden((ids) => sent.forEach((id) => ids.delete(id)));
+  }, [changeHidden]);
+
+  /** Stable closure refs for the callbacks below (avoids stale closures) */
   const galleryFilesRef = useRef<FileItem[]>([]);
-  const galleryOffsetRef = useRef(0);
+  const galleryListRef = useRef(EMPTY_LIST);
 
   /** Boolean lock — prevents parallel page loads */
   const galleryLoadingRef = useRef(false);
@@ -272,6 +303,12 @@ export function useGalleryController(
   const online = useOnline();
   const galleryLocation = galleryFilters.downloaded || !online ? 'LOCAL' : undefined;
   const galleryFilterKey = `${galleryMediaFilter}:${galleryLocation ?? 'ALL'}`;
+  const cacheKey = buildGalleryCacheKey({
+    sort: gallerySort,
+    tagQuery: searchTagQuery,
+    randomSeed: galleryRandomSeed,
+    filterKey: galleryFilterKey
+  });
   const [galleryFilesLocation, setGalleryFilesLocation] = useState(galleryLocation);
   const lastLocationRef = useRef(galleryLocation);
 
@@ -288,8 +325,17 @@ export function useGalleryController(
   }, [galleryFiles]);
 
   useEffect(() => {
-    galleryOffsetRef.current = galleryOffset;
-  }, [galleryOffset]);
+    galleryListRef.current = galleryList;
+  }, [galleryList]);
+
+  /**
+   * The list a next page goes after. Away from the gallery a filter change drops the kept
+   * lists without loading another, so it is then the one on screen.
+   */
+  const loadedList = useCallback(
+    () => galleryCacheRef.current.get(cacheKey) ?? galleryListRef.current,
+    [cacheKey]
+  );
 
   // -------------------------------------------------------------------------
   // Core fetch — loadGalleryPage (verbatim from App.tsx)
@@ -304,35 +350,24 @@ export function useGalleryController(
       const requestId = galleryRequestRef.current.id + 1;
       const controller = new AbortController();
       galleryRequestRef.current = { id: requestId, controller };
+      dropSentDeletes();
       // Photos and videos both off: the answer is known, and no request can ask for it.
       if (galleryMediaFilter === 'NONE') {
         galleryLoadingRef.current = false;
-        setGalleryTotal(0);
-        setGalleryFiles([]);
+        setGalleryList(EMPTY_LIST);
         setGalleryFilesLocation(galleryLocation);
-        setGalleryOffset(0);
-        galleryOffsetRef.current = 0;
-        setGalleryHasMore(false);
         setGalleryPageState({ loading: false, error: null });
         return;
       }
       galleryLoadingRef.current = true;
       const isRandom = gallerySort === 'random';
-      const filterKey = galleryFilterKey;
-      const cacheKey = buildGalleryCacheKey({
-        sort: gallerySort,
-        tagQuery: searchTagQuery,
-        randomSeed: galleryRandomSeed,
-        filterKey
-      });
       const cached = galleryCacheRef.current.get(cacheKey);
-      if (options.reset && cached) {
-        setGalleryFiles(cached.files);
-        setGalleryTotal(cached.total);
-        setGalleryOffset(cached.offset);
-        setGalleryHasMore(cached.hasMore);
-      }
-      const offset = options.reset ? 0 : galleryOffsetRef.current;
+      if (options.reset && cached) setGalleryList(cached);
+      // The server may delete the hidden files before it answers, which moves the next page
+      // back by as many places. Until then the page starts with files already loaded.
+      const offset = options.reset
+        ? 0
+        : Math.max(0, loadedList().offset - hiddenFilesRef.current.size);
       // A reset over a cached list is a refresh of what the reader is already
       // looking at, so it asks back to the depth that list reached rather
       // than for a single page (issue #304).
@@ -356,9 +391,9 @@ export function useGalleryController(
         );
         if (requestId !== galleryRequestRef.current.id) return;
         const nextFiles = data.files;
-        const serverTotal = data.total ?? nextFiles.length;
+        const total = data.total ?? nextFiles.length;
         if (options.preserveOrder && cached) {
-          const depth = Math.min(serverTotal, cached.offset + Math.max(0, serverTotal - cached.total));
+          const depth = Math.min(total, cached.offset + Math.max(0, total - cached.total));
           while (nextFiles.length < depth) {
             const page = await api.getFiles(gallerySort, searchTagQuery, {
               limit: Math.min(GALLERY_MAX_LIMIT, depth - nextFiles.length),
@@ -373,29 +408,22 @@ export function useGalleryController(
             nextFiles.push(...page.files);
           }
         }
-        const fetched = nextFiles.length;
-        const shownFiles = nextFiles.filter((file) => !pendingDeletesRef.current.has(file.id));
-        const total = serverTotal - (fetched - shownFiles.length);
-        const baseFiles = options.reset
-          ? []
-          : (cached?.files ?? galleryFilesRef.current);
-        const updatedFiles = options.reset
-          ? options.preserveOrder && cached ? mergeGalleryRefresh(cached.files, shownFiles) : shownFiles
-          : [...baseFiles, ...shownFiles];
-        setGalleryTotal(total);
-        setGalleryFiles(updatedFiles);
-        setGalleryFilesLocation(galleryLocation);
-        const nextOffset = offset + shownFiles.length;
-        setGalleryOffset(nextOffset);
-        // The masonry may ask for the next page in the commit that shows this one.
-        galleryOffsetRef.current = nextOffset;
-        setGalleryHasMore(nextOffset < total);
-        rememberGalleryList(galleryCacheRef.current, cacheKey, {
-          files: updatedFiles,
+        // Read again: a star given while the page loaded changed the kept list.
+        const base = options.reset ? EMPTY_LIST : loadedList();
+        const loadedIds = new Set(base.files.map((file) => file.id));
+        const newFiles = nextFiles.filter((file) => !loadedIds.has(file.id));
+        const nextOffset = base.offset + newFiles.length;
+        const list: GalleryList = {
+          files: options.reset && options.preserveOrder && cached
+            ? mergeGalleryRefresh(cached.files, nextFiles)
+            : [...base.files, ...newFiles],
           total,
           offset: nextOffset,
-          hasMore: nextOffset < total
-        });
+          hasMore: newFiles.length > 0 && nextOffset - hiddenFilesRef.current.size < total
+        };
+        setGalleryList(list);
+        setGalleryFilesLocation(galleryLocation);
+        rememberGalleryList(galleryCacheRef.current, cacheKey, list);
         setGalleryPageState({ loading: false, error: null });
       } catch (err) {
         if (requestId !== galleryRequestRef.current.id) return;
@@ -415,11 +443,13 @@ export function useGalleryController(
     },
 
     [
-      galleryFilterKey,
+      cacheKey,
+      dropSentDeletes,
       galleryLocation,
       galleryMediaFilter,
       galleryRandomSeed,
       gallerySort,
+      loadedList,
       searchTagQuery
     ]
   );
@@ -464,25 +494,9 @@ export function useGalleryController(
     // The blacklist decides what the query excludes, so fetching before it
     // lands would paint a page of files it exists to hide.
     if (!blacklist.loaded) return;
-    const filterKey = galleryFilterKey;
-    const cacheKey = buildGalleryCacheKey({
-      sort: gallerySort,
-      tagQuery: searchTagQuery,
-      randomSeed: galleryRandomSeed,
-      filterKey
-    });
     const cached = galleryCacheRef.current.get(cacheKey);
-    if (cached) {
-      setGalleryFiles(cached.files);
-      setGalleryOffset(cached.offset);
-      setGalleryHasMore(cached.hasMore);
-      setGalleryTotal(cached.total);
-    } else if (lastLocationRef.current === galleryLocation) {
-      setGalleryFiles([]);
-      setGalleryOffset(0);
-      setGalleryHasMore(false);
-      setGalleryTotal(0);
-    }
+    if (cached) setGalleryList(cached);
+    else if (lastLocationRef.current === galleryLocation) setGalleryList(EMPTY_LIST);
     // Between all files and the ones on this device the old list stays until the
     // new one arrives: emptying it would drop the reader to the top of the page,
     // and the masonry needs it to find their file in the new list.
@@ -492,11 +506,8 @@ export function useGalleryController(
     authUser,
     onGalleryRoute,
     blacklist.loaded,
-    galleryFilterKey,
+    cacheKey,
     galleryLocation,
-    galleryRandomSeed,
-    gallerySort,
-    searchTagQuery,
     loadGalleryPage
   ]);
 
@@ -548,49 +559,31 @@ export function useGalleryController(
     [setGalleryRandomSeed, setGallerySort]
   );
 
-  /** Navigate delta positions relative to currentId; loads next page when needed */
   const goRelative = useCallback(
     async (currentId: string, delta: number) => {
       const idx = galleryFilesRef.current.findIndex((f) => f.id === currentId);
-      if (idx === -1) return;
+      if (idx === -1) return undefined;
       const next = galleryFilesRef.current[idx + delta];
-      if (next) {
-        // Caller (App.tsx / file-detail controller) handles setSelectedFile
-        return;
-      }
-      if (delta > 0 && galleryHasMore) {
-        await loadGalleryPage();
-      }
+      if (next || delta < 0 || !galleryHasMore) return next;
+      await loadGalleryPage();
+      const { files } = withoutFiles(loadedList(), hiddenFilesRef.current);
+      const loadedIdx = files.findIndex((f) => f.id === currentId);
+      return loadedIdx === -1 ? undefined : files[loadedIdx + delta];
     },
-    [galleryHasMore, loadGalleryPage]
+    [galleryHasMore, loadGalleryPage, loadedList]
   );
 
-  /** Patch a file in the gallery list + hand-rolled cache, no refetch */
+  /** Patch a file in the gallery list and in every kept list, no refetch */
   const updateFile = useCallback(
     (fileId: string, update: Partial<FileItem>) => {
-      const cacheKey = buildGalleryCacheKey({
-        sort: gallerySort,
-        tagQuery: searchTagQuery,
-        randomSeed: galleryRandomSeed,
-        filterKey: galleryFilterKey
-      });
       const patch = (file: FileItem) =>
         file.id === fileId ? { ...file, ...update } : file;
-      setGalleryFiles((prev) => prev.map(patch));
-      const cached = galleryCacheRef.current.get(cacheKey);
-      if (cached) {
-        galleryCacheRef.current.set(cacheKey, {
-          ...cached,
-          files: cached.files.map(patch)
-        });
+      setGalleryList((list) => ({ ...list, files: list.files.map(patch) }));
+      for (const [key, kept] of galleryCacheRef.current) {
+        galleryCacheRef.current.set(key, { ...kept, files: kept.files.map(patch) });
       }
     },
-    [
-      galleryFilterKey,
-      galleryRandomSeed,
-      gallerySort,
-      searchTagQuery
-    ]
+    []
   );
 
   const starFile = useCallback(async (fileId: string) => {
@@ -606,88 +599,22 @@ export function useGalleryController(
     }
   }, [starFile]);
 
-  /** Remove a file from the gallery list and update the cache after delete */
   const removeFileFromGallery = useCallback(
     (fileId: string) => {
-      pendingDeletesRef.current.add(fileId);
-      setGalleryFiles((prev) => prev.filter((file) => file.id !== fileId));
-      setGalleryTotal((prev) => (prev > 0 ? prev - 1 : 0));
-      setGalleryOffset((prev) => Math.max(0, prev - 1));
-      const filterKey = galleryFilterKey;
-      const cacheKey = buildGalleryCacheKey({
-        sort: gallerySort,
-        tagQuery: searchTagQuery,
-        randomSeed: galleryRandomSeed,
-        filterKey
-      });
-      const cached = galleryCacheRef.current.get(cacheKey);
-      if (cached) {
-        const nextFiles = cached.files.filter((file) => file.id !== fileId);
-        const nextTotal = cached.total > 0 ? cached.total - 1 : 0;
-        const nextOffset = Math.max(0, cached.offset - 1);
-        const nextHasMore = cached.hasMore ? nextOffset < nextTotal : false;
-        galleryCacheRef.current.set(cacheKey, {
-          files: nextFiles,
-          total: nextTotal,
-          offset: nextOffset,
-          hasMore: nextHasMore
-        });
-      }
+      // Restored from the trash since an earlier delete was sent, and now deleted again.
+      sentDeletesRef.current.delete(fileId);
+      changeHidden((ids) => ids.add(fileId));
     },
-    [
-      galleryFilterKey,
-      galleryRandomSeed,
-      gallerySort,
-      searchTagQuery
-    ]
+    [changeHidden]
   );
 
-  /**
-   * Puts a file back exactly where `removeFileFromGallery` took it from, for
-   * the undo window a delete gets before it is actually sent (issue #305).
-   */
   const restoreFileToGallery = useCallback(
-    (file: FileItem, index: number) => {
-      pendingDeletesRef.current.delete(file.id);
-      const insert = (files: FileItem[]): FileItem[] => {
-        if (files.some((existing) => existing.id === file.id)) return files;
-        const next = files.slice();
-        next.splice(Math.min(Math.max(index, 0), next.length), 0, file);
-        return next;
-      };
-      setGalleryFiles(insert);
-      setGalleryTotal((prev) => prev + 1);
-      setGalleryOffset((prev) => prev + 1);
-      const cacheKey = buildGalleryCacheKey({
-        sort: gallerySort,
-        tagQuery: searchTagQuery,
-        randomSeed: galleryRandomSeed,
-        filterKey: galleryFilterKey
-      });
-      const cached = galleryCacheRef.current.get(cacheKey);
-      if (cached) {
-        galleryCacheRef.current.set(cacheKey, {
-          ...cached,
-          files: insert(cached.files),
-          total: cached.total + 1,
-          offset: cached.offset + 1
-        });
-      }
-    },
-    [
-      galleryFilterKey,
-      galleryRandomSeed,
-      gallerySort,
-      searchTagQuery
-    ]
+    (fileId: string) => changeHidden((ids) => ids.delete(fileId)),
+    [changeHidden]
   );
 
-  const resetGallery = useCallback(() => {
-    galleryCacheRef.current.clear();
-    setGalleryFiles([]);
-    setGalleryTotal(0);
-    setGalleryOffset(0);
-    setGalleryHasMore(false);
+  const markDeleteSent = useCallback((fileId: string) => {
+    sentDeletesRef.current.add(fileId);
   }, []);
 
   const reloadGallery = useCallback(async (options: { preserveOrder?: boolean } = {}) => {
@@ -746,7 +673,10 @@ export function useGalleryController(
     onSortChange: applyGallerySort,
     onGiveStar,
     onStarFile: starFile,
-    onFileDeleted: removeFileFromGallery,
+    onFileDeleted: (fileId) => {
+      removeFileFromGallery(fileId);
+      markDeleteSent(fileId);
+    },
     onLoadMore: () => void loadGalleryPage()
   };
 
@@ -757,12 +687,12 @@ export function useGalleryController(
     galleryHasMore,
     selectedFileIndex,
     goRelative,
-    resetGallery,
     reloadGallery,
     refreshGallery,
     showNewest,
     updateFile,
     removeFileFromGallery,
+    markDeleteSent,
     restoreFileToGallery
   };
 }

@@ -192,6 +192,98 @@ const formatRemaining = (ms: number): string => {
   return `in ${parts.join(' ')}`;
 };
 
+const hasTargetMatch = (
+  providerInfo: readonly ProviderRun[],
+  targetSet: ReadonlySet<string>
+): boolean =>
+  providerInfo.some((run) => {
+    if (run.status === 'PENDING' || run.status === 'RUNNING') return false;
+    const threshold = providerScoreThresholds[run.provider as ProviderKind] ?? 0;
+    const results: Array<{
+      sourceUrl?: string | null;
+      sourceName?: string | null;
+      score?: number | null;
+    }> = run.results?.length
+      ? run.results
+      : [{ sourceUrl: run.sourceUrl, sourceName: null, score: run.score }];
+    return results.some((result) => {
+      const score = resolveProviderScore(run.provider as ProviderKind, result);
+      if (score === null || score < threshold) return false;
+      const key = sourceKeyFromResult(result.sourceUrl, result.sourceName ?? null);
+      return Boolean(key && targetSet.has(key));
+    });
+  });
+
+const buildProviderMeta = (
+  providerInfo: readonly ProviderRun[],
+  targetSet: ReadonlySet<string>
+): ProviderMeta => {
+  const latestByProvider = new Map<ProviderKind, ProviderRun>();
+  const firstByProvider = new Map<ProviderKind, number>();
+  let latestRunMs = 0;
+  let activeRun = false;
+
+  providerInfo.forEach((run) => {
+    if (run.status === 'RUNNING' || run.status === 'PENDING') {
+      activeRun = true;
+    }
+    const runMs = new Date(run.completedAt || run.createdAt).getTime();
+    if (!Number.isNaN(runMs) && runMs > latestRunMs) latestRunMs = runMs;
+    if (!Number.isNaN(runMs) && runMs < (firstByProvider.get(run.provider) ?? Infinity)) {
+      firstByProvider.set(run.provider, runMs);
+    }
+    const existing = latestByProvider.get(run.provider as ProviderKind);
+    const existingMs = existing
+      ? new Date(existing.completedAt || existing.createdAt).getTime()
+      : 0;
+    if (!existing || runMs > existingMs) {
+      latestByProvider.set(run.provider as ProviderKind, run);
+    }
+  });
+
+  const targetHit = hasTargetMatch(providerInfo, targetSet);
+  const missingProviders = targetHit
+    ? []
+    : providerKinds.filter((p) => !latestByProvider.has(p));
+  let nextAutoScanAt: number | null = null;
+  const dayMs = 24 * 60 * 60 * 1000;
+
+  const expired = (provider: ProviderKind) =>
+    Date.now() - (firstByProvider.get(provider) ?? Infinity) > 7 * dayMs;
+
+  // The core runs each provider again every day, until its own first run is a week old.
+  for (const [provider, run] of latestByProvider) {
+    const runMs = new Date(run.completedAt ?? run.createdAt).getTime();
+    if (Number.isNaN(runMs) || expired(provider)) continue;
+    const nextAt = runMs + dayMs;
+    if (nextAutoScanAt === null || nextAt < nextAutoScanAt)
+      nextAutoScanAt = nextAt;
+  }
+
+  return {
+    hasRuns: providerInfo.length > 0,
+    missingProviders,
+    latestRunAt: latestRunMs ? new Date(latestRunMs).toISOString() : null,
+    nextAutoScanAt,
+    activeRun,
+    targetHit,
+    expired: latestByProvider.size > 0 && [...latestByProvider.keys()].every(expired)
+  };
+};
+
+const formatNextAutoScan = (providerMeta: ProviderMeta | null): string => {
+  if (!providerMeta) return '—';
+  if (providerMeta.activeRun) return 'running now';
+  if (providerMeta.targetHit) return 'stopped (target found)';
+  if (providerMeta.missingProviders.length > 0)
+    return 'pending (missing providers rotate every 10 min)';
+  if (!providerMeta.hasRuns)
+    return 'pending (missing providers rotate every 10 min)';
+  if (providerMeta.expired) return 'stopped (7-day window elapsed)';
+  if (providerMeta.nextAutoScanAt === null) return 'due now';
+  return formatRemaining(providerMeta.nextAutoScanAt - Date.now());
+};
+
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
@@ -209,11 +301,12 @@ export type FileDetailControllerInput = {
   mediaFullscreen: boolean;
   onFullscreenChange: (next: boolean) => void;
   onClose: () => void;
-  /** Fires only once the file is gone from disk, never on a cancelled or
-   * failed delete. The gallery list prunes the file from here. */
+  /** Fires when a delete is confirmed, before its undo window: the gallery hides the file. */
   onFileDeleted: (fileId: string) => void;
-  /** Puts a file the gallery pruned back at its old index, on undo. */
-  onFileRestored: (file: FileItem, index: number) => void;
+  /** Fires once the server has deleted the file. */
+  onDeleteSent: (fileId: string) => void;
+  /** Shows a file the gallery hid again, on undo or a failed delete. */
+  onFileRestored: (fileId: string) => void;
 };
 
 export type FileDetailControllerOutput = {
@@ -242,6 +335,7 @@ export function useFileDetailController(
     onFullscreenChange,
     onClose,
     onFileDeleted,
+    onDeleteSent,
     onFileRestored
   } = input;
   const queryClient = useQueryClient();
@@ -444,108 +538,15 @@ export function useFileDetailController(
   // Provider meta (derived from providerInfo + targetSet)
   // ---------------------------------------------------------------------------
 
-  const providerMeta = useMemo<ProviderMeta | null>(() => {
-    if (!selectedFile) return null;
+  const providerMeta = useMemo<ProviderMeta | null>(
+    () => (selectedFile ? buildProviderMeta(providerInfo, targetSet) : null),
+    [providerInfo, selectedFile, targetSet]
+  );
 
-    const latestByProvider = new Map<ProviderKind, ProviderRun>();
-    let latestRunMs = 0;
-    let firstRunMs = Number.POSITIVE_INFINITY;
-    let activeRun = false;
-    let targetHit = false;
-
-    providerInfo.forEach((run) => {
-      if (run.status === 'RUNNING' || run.status === 'PENDING') {
-        activeRun = true;
-      }
-      const runMs = new Date(run.completedAt || run.createdAt).getTime();
-      if (!Number.isNaN(runMs) && runMs > latestRunMs) latestRunMs = runMs;
-      if (!Number.isNaN(runMs) && runMs < firstRunMs) firstRunMs = runMs;
-      const existing = latestByProvider.get(run.provider as ProviderKind);
-      const existingMs = existing
-        ? new Date(existing.completedAt || existing.createdAt).getTime()
-        : 0;
-      if (!existing || runMs > existingMs) {
-        latestByProvider.set(run.provider as ProviderKind, run);
-      }
-    });
-
-    if (targetSet.size > 0) {
-      for (const run of providerInfo) {
-        if (run.status === 'PENDING' || run.status === 'RUNNING') continue;
-        const threshold =
-          providerScoreThresholds[run.provider as ProviderKind] ?? 0;
-        const results: Array<{
-          sourceUrl?: string | null;
-          sourceName?: string | null;
-          score?: number | null;
-        }> =
-          Array.isArray(run.results) && run.results.length > 0
-            ? run.results
-            : [
-                {
-                  sourceUrl: run.sourceUrl ?? null,
-                  sourceName: null,
-                  score: run.score ?? null
-                }
-              ];
-        for (const result of results) {
-          const score = resolveProviderScore(
-            run.provider as ProviderKind,
-            result
-          );
-          if (score === null || score < threshold) continue;
-          const key = sourceKeyFromResult(
-            result.sourceUrl,
-            result.sourceName ?? null
-          );
-          if (key && targetSet.has(key)) {
-            targetHit = true;
-            break;
-          }
-        }
-        if (targetHit) break;
-      }
-    }
-
-    const missingProviders = targetHit
-      ? []
-      : providerKinds.filter((p) => !latestByProvider.has(p));
-    let nextAutoScanAt: number | null = null;
-    const dayMs = 24 * 60 * 60 * 1000;
-
-    for (const [, run] of latestByProvider.entries()) {
-      const runMs = new Date(run.completedAt ?? run.createdAt).getTime();
-      if (Number.isNaN(runMs)) continue;
-      const nextAt = runMs + dayMs;
-      if (nextAutoScanAt === null || nextAt < nextAutoScanAt)
-        nextAutoScanAt = nextAt;
-    }
-
-    return {
-      hasRuns: providerInfo.length > 0,
-      missingProviders,
-      latestRunAt: latestRunMs ? new Date(latestRunMs).toISOString() : null,
-      nextAutoScanAt,
-      activeRun,
-      targetHit,
-      expired: Number.isFinite(firstRunMs)
-        ? Date.now() - firstRunMs > 7 * dayMs
-        : false
-    };
-  }, [providerInfo, selectedFile, targetSet]);
-
-  const nextAutoScanText = useMemo<string>(() => {
-    if (!providerMeta) return '—';
-    if (providerMeta.activeRun) return 'running now';
-    if (providerMeta.targetHit) return 'stopped (target found)';
-    if (providerMeta.missingProviders.length > 0)
-      return 'pending (missing providers rotate every 10 min)';
-    if (!providerMeta.hasRuns)
-      return 'pending (missing providers rotate every 10 min)';
-    if (providerMeta.expired) return 'stopped (7-day window elapsed)';
-    if (providerMeta.nextAutoScanAt === null) return 'due now';
-    return formatRemaining(providerMeta.nextAutoScanAt - Date.now());
-  }, [providerMeta]);
+  const nextAutoScanText = useMemo(
+    () => formatNextAutoScan(providerMeta),
+    [providerMeta]
+  );
 
   // ---------------------------------------------------------------------------
   // Data loaders
@@ -695,11 +696,7 @@ export function useFileDetailController(
   // A delete is applied to the list at once and sent when the undo window
   // closes, the same shape the star uses — there is no undelete endpoint, so
   // not having sent it yet is what makes Undo possible at all.
-  const pendingDeleteRef = useRef<{
-    file: FileItem;
-    index: number;
-    timer: number;
-  } | null>(null);
+  const pendingDeleteRef = useRef<{ fileId: string; timer: number } | null>(null);
 
   const commitDelete = useCallback(() => {
     const pending = pendingDeleteRef.current;
@@ -708,9 +705,10 @@ export function useFileDetailController(
     pendingDeleteRef.current = null;
     setDeleteState({ loading: true, error: null });
     deleteFileMutation
-      .mutateAsync(pending.file.id)
+      .mutateAsync(pending.fileId)
       .then((result) => {
         setDeleteState({ loading: false, error: null });
+        onDeleteSent(pending.fileId);
         if (result.errors?.length) {
           // The file IS deleted; these are post-delete cleanup issues. The
           // backend prefixes each (e.g. "Unfavorite …", "Thumb delete …"), so
@@ -724,10 +722,10 @@ export function useFileDetailController(
       .catch((err: Error) => {
         setDeleteState({ loading: false, error: null });
         // The file is still on disk, so the list must show it again.
-        if (pending.index !== -1) onFileRestored(pending.file, pending.index);
+        onFileRestored(pending.fileId);
         toast.error('Delete failed', { description: err.message });
       });
-  }, [deleteFileMutation, onFileRestored]);
+  }, [deleteFileMutation, onDeleteSent, onFileRestored]);
 
   const commitDeleteRef = useRef(commitDelete);
   useEffect(() => {
@@ -742,14 +740,14 @@ export function useFileDetailController(
     if (!pending) return;
     window.clearTimeout(pending.timer);
     pendingDeleteRef.current = null;
-    if (pending.index !== -1) onFileRestored(pending.file, pending.index);
+    onFileRestored(pending.fileId);
   }, [onFileRestored]);
 
   const onDeleteFile = useCallback(
     async (fileId: string) => {
       const index = gallery.files.findIndex((file) => file.id === fileId);
       // Opened from its address, a file can sit in a page the gallery has not
-      // loaded: index stays -1 and the list has nothing to take out or put back.
+      // loaded: index stays -1 and no neighbour can open in its place.
       const file =
         index === -1
           ? selectedFile?.id === fileId
@@ -777,7 +775,7 @@ export function useFileDetailController(
         selectedFile?.id === fileId && index !== -1
           ? (gallery.files[index + 1] ?? gallery.files[index - 1] ?? null)
           : null;
-      if (index !== -1) onFileDeleted(fileId);
+      onFileDeleted(fileId);
       if (selectedFile?.id === fileId) {
         if (nextFile) setSelectedFile(nextFile);
         else closeFile();
@@ -786,7 +784,7 @@ export function useFileDetailController(
         () => commitDeleteRef.current(),
         DELETE_UNDO_WINDOW_MS
       );
-      pendingDeleteRef.current = { file, index, timer };
+      pendingDeleteRef.current = { fileId, timer };
       toast.success(trashDays === null ? 'File deleted' : 'Moved to the trash', {
         duration: DELETE_UNDO_WINDOW_MS,
         action: { label: 'Undo', onClick: undoDelete }
