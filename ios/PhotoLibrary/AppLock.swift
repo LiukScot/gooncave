@@ -70,6 +70,17 @@ private func keychainQuery() -> [String: Any] {
     ]
 }
 
+/// Whether the Keychain refuses to read the code because the phone is locked, as when iOS
+/// launches the app in the background: a code then looks missing. Any other error must not refuse
+/// Face ID, which may be the only lock.
+private func keychainLocked() -> Bool {
+    var query = keychainQuery()
+    query[kSecReturnData as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    var item: CFTypeRef?
+    return SecItemCopyMatching(query as CFDictionary, &item) == errSecInteractionNotAllowed
+}
+
 private func readStored() -> Stored? {
     var query = keychainQuery()
     query[kSecReturnData as String] = true
@@ -214,6 +225,10 @@ public func appLock(_ request: UnsafePointer<CChar>, _ done: Done, _ context: Un
     let code = fields["code"] as? String ?? ""
     DispatchQueue.main.async {
         _ = Cover.shared
+        // No lock may read as off, or be changed, because its code cannot be read.
+        guard !keychainLocked() else {
+            return reply(done, context, ["error": "The iPhone cannot read the code now. Unlock the iPhone, then try again."])
+        }
         switch fields["action"] as? String {
         case "state":
             let code = readStored() != nil

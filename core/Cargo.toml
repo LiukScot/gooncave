@@ -25,6 +25,7 @@ csv = "1"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 tempfile = "3"
 base64 = "0.23"
+percent-encoding = "2"
 quick-xml = "0.42"
 scraper = "0.29"
 regex = "1"

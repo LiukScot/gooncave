@@ -91,17 +91,22 @@ export const LOCK_AFTER_MS = 5 * 60_000;
 export const installAppLock = () => {
   if (!lockAvailable()) return;
   const store = useAppLockStore.getState();
-  lockApi
-    .state()
-    .then((state) => {
-      store.setBiometry(state.biometry);
-      store.setLocks({ code: state.code, face: state.face });
-      if (state.code || state.face) store.setLocked(true);
-    })
-    .catch((error: unknown) => {
-      // Locked stays as the hint left it: an unreadable lock must not open the app.
-      logDeveloper(`The app lock did not answer at launch: ${error instanceof Error ? error.message : String(error)}`);
-    });
+  const readLocks = () => {
+    lockApi
+      .state()
+      .then((state) => {
+        // With the hint the app started locked; the person may have unlocked it since.
+        const startedLocked = useAppLockStore.getState().enabled;
+        store.setBiometry(state.biometry);
+        store.setLocks({ code: state.code, face: state.face });
+        if (!startedLocked && (state.code || state.face)) store.setLocked(true);
+      })
+      .catch((error: unknown) => {
+        // Locked stays as the hint left it: an unreadable lock must not open the app.
+        logDeveloper(`The app lock did not answer: ${error instanceof Error ? error.message : String(error)}`);
+      });
+  };
+  readLocks();
   let hiddenAt: number | null = null;
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
@@ -109,6 +114,8 @@ export const installAppLock = () => {
       hiddenAt = Date.now();
       return;
     }
+    // iOS can launch the app while the phone is locked, when the Keychain does not answer.
+    if (!useAppLockStore.getState().known) readLocks();
     const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
     hiddenAt = null;
     if (away >= LOCK_AFTER_MS && useAppLockStore.getState().enabled) useAppLockStore.getState().setLocked(true);

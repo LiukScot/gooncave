@@ -2,6 +2,7 @@
 //! and deletion, enough for a sync folder.
 
 use crate::{Error, Result};
+use percent_encoding::percent_decode_str;
 use reqwest::{header, Method, StatusCode, Url};
 use std::time::Duration;
 
@@ -535,20 +536,21 @@ impl Folder {
             return Ok(Vec::new());
         };
         let folder = self.url(path)?;
+        // A server may escape characters the typed address has bare, such as `@`.
+        let decoded = |path: &str| percent_decode_str(path).decode_utf8_lossy().into_owned();
+        let root = decoded(folder.path());
         let mut names = Vec::new();
         for href in hrefs(&xml)? {
             let Ok(entry) = folder.join(&href) else {
                 continue;
             };
-            let Some(name) = entry
-                .path()
-                .strip_prefix(folder.path())
-                .map(|rest| rest.trim_end_matches('/'))
-                .filter(|rest| !rest.is_empty() && !rest.contains('/'))
-            else {
+            // The name stays as the server wrote it: callers put it back into an address.
+            let Some((parent, name)) = entry.path().trim_end_matches('/').rsplit_once('/') else {
                 continue;
             };
-            names.push(name.to_owned());
+            if !name.is_empty() && decoded(parent) + "/" == root {
+                names.push(name.to_owned());
+            }
         }
         Ok(names)
     }
@@ -600,12 +602,29 @@ fn on_this_network(host: &str) -> bool {
 fn hrefs(xml: &str) -> Result<Vec<String>> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
-    let (mut inside, mut found) = (false, Vec::new());
+    let (mut href, mut found) = (None::<String>, Vec::new());
     loop {
         match reader.read_event() {
-            Ok(Event::Start(tag)) if tag.local_name().as_ref() == "href" => inside = true,
-            Ok(Event::End(tag)) if tag.local_name().as_ref() == "href" => inside = false,
-            Ok(Event::Text(text)) if inside => found.push(text.xml10_content().trim().to_owned()),
+            Ok(Event::Start(tag)) if tag.local_name().as_ref() == "href" => {
+                href = Some(String::new());
+            }
+            Ok(Event::End(tag)) if tag.local_name().as_ref() == "href" => {
+                found.extend(href.take().map(|href| href.trim().to_owned()));
+            }
+            Ok(Event::Text(text)) => {
+                if let Some(href) = &mut href {
+                    href.push_str(&text.xml10_content());
+                }
+            }
+            // `&amp;` and the like split the text around them.
+            Ok(Event::GeneralRef(entity)) => {
+                if let Some(href) = &mut href {
+                    let raw = format!("&{};", &*entity);
+                    href.push_str(
+                        &quick_xml::escape::unescape(&raw).unwrap_or(raw.as_str().into()),
+                    );
+                }
+            }
             Ok(Event::Eof) => return Ok(found),
             Err(error) => {
                 eprintln!("Invalid WebDAV listing: {error}");
@@ -651,6 +670,25 @@ mod tests {
                 "/dav/GoonCave/backups/2026-10-01.json.gz"
             ]
         );
+    }
+
+    #[test]
+    fn an_address_with_an_escaped_character_stays_whole() {
+        let xml = r#"<d:href xmlns:d="DAV:">/dav/R&amp;D&#x40;home/GoonCave/</d:href>"#;
+        assert_eq!(hrefs(xml).unwrap(), ["/dav/R&D@home/GoonCave/"]);
+    }
+
+    #[tokio::test]
+    async fn a_listing_matches_an_address_the_server_escapes() {
+        let app = axum::Router::new().fallback(|| async {
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/me%40home/GoonCave/</d:href></d:response>
+               <d:response><d:href>/dav/me%40home/GoonCave/a%23.png</d:href></d:response></d:multistatus>"#
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/dav/me@home", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let folder = Folder::new(&address, "", "").unwrap();
+        assert_eq!(folder.list("GoonCave/").await.unwrap(), ["a%23.png"]);
     }
 
     async fn failure(address: &str) -> String {

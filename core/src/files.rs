@@ -651,7 +651,9 @@ pub(crate) const WAITING_BY_CAUSE: &str = "
         FROM sync_records WHERE applied = 0
     ), placed AS (
         SELECT kind, sha,
-            sha IN (SELECT sha256 FROM trash) AS deleted,
+            sha IN (SELECT sha256 FROM trash) OR EXISTS (SELECT 1 FROM sync_records removed
+                WHERE removed.kind = 'file' AND removed.record_key = json_array(waiting.sha)
+                  AND removed.applied = 3) AS deleted,
             EXISTS (SELECT 1 FROM files WHERE sha256 = waiting.sha) AS here
         FROM waiting
     )
@@ -1334,6 +1336,7 @@ mod tests {
         let gone = "b".repeat(64);
         let away = "c".repeat(64);
         let binned = "d".repeat(64);
+        let removed = "e".repeat(64);
         let counts = database
             .call(move |c| {
                 c.execute_batch(&format!("
@@ -1347,6 +1350,8 @@ mod tests {
                       ('tag', '[\"{gone}\",\"wolf\",\"E621\"]', '{{}}', {NOW}, 0),
                       ('tag', '[\"{binned}\",\"wolf\",\"url:https://e6ai.net\"]', '{{}}', {NOW}, 0),
                       ('vote', '[\"{gone}\"]', '{{}}', {NOW}, 0),
+                      ('file', '[\"{removed}\"]', '{{}}', {NOW}, 3),
+                      ('vote', '[\"{removed}\"]', '{{}}', {NOW}, 0),
                       ('tag', '[\"{away}\",\"wolf\",\"E621\"]', '{{}}', {NOW}, 0),
                       ('favorite', '[\"url:https://e6ai.net\",\"1\"]', '{{\"sha256\":\"{away}\"}}', {NOW}, 0),
                       ('tag', '[\"{here}\",\"wolf\",\"url:https://e6ai.net\"]', '{{}}', {NOW}, 0),

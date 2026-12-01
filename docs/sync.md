@@ -10,6 +10,8 @@ recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
 - Google Drive comes later.
 - The owner chooses the folder in the app. Each device connects to the same
   folder.
+- Another address or another user name counts as another folder. The device
+  first takes what that folder holds, then adds its own records.
 
 ## When the app syncs
 
@@ -33,7 +35,8 @@ recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
 ## Backups by hand
 
 - Settings → Backup & sync downloads a backup file with every shared record,
-  and imports one.
+  and imports one. The records of files removed with their site stay out, so
+  an import does not bring those files back.
 - It also imports one account from the database of an old GoonCave server.
   Stop the server, copy `storage/data.db` (or the file named by `DATA_FILE`)
   and copy its media files into the library folder.

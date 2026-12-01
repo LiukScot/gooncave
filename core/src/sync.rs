@@ -1068,20 +1068,25 @@ fn chosen_at(data: &Value) -> Option<&str> {
 /// The change time of a record written or imported at `at`. A favorite choice keeps the time it
 /// was made: one that comes late, from a device long offline or a backup, must not undo a later
 /// one.
-fn change_time(kind: &str, data: Option<&str>, at: &str) -> Result<String> {
+fn change_time(kind: &str, data: Option<&str>, at: &str) -> String {
     if let ("favorite_choice", Some(raw)) = (kind, data) {
-        if let Some(made) = chosen_at(&json_text(raw, "sync record")?) {
-            return Ok(made.to_owned());
+        // A choice that cannot be read is reported when it is applied, and waits.
+        if let Some(made) = json_text(raw, "sync record")
+            .ok()
+            .as_ref()
+            .and_then(chosen_at)
+        {
+            return made.to_owned();
         }
     }
-    Ok(at.to_owned())
+    at.to_owned()
 }
 
 /// Stamps `changes` with `at`. Returns whether any record changed.
 fn write(c: &mut Connection, at: &str, changes: Changes) -> Result<bool> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for (id, data) in &changes.saves {
-        let at = change_time(&id.0, data.as_deref(), at)?;
+        let at = change_time(&id.0, data.as_deref(), at);
         save(&tx, id, data.as_deref(), &at, true)?;
     }
     for (id, applied) in &changes.flags {
@@ -2070,19 +2075,25 @@ fn apply_step(
                     break;
                 }
                 for (key, data) in batch {
-                    let data = data.map(|raw| json_text(&raw, "sync record")).transpose()?;
                     {
                         // A dropped savepoint rolls back, so a record that fails leaves nothing half written.
                         let point = tx.savepoint()?;
                         let mut thumbnails = Vec::new();
-                        match apply(
-                            &point,
-                            &device,
-                            kind,
-                            &parts(&key)?,
-                            data.as_ref(),
-                            &mut thumbnails,
-                        ) {
+                        let applied = data
+                            .map(|raw| json_text(&raw, "sync record"))
+                            .transpose()
+                            .and_then(|data| {
+                                let parts = parts(&key)?;
+                                apply(
+                                    &point,
+                                    &device,
+                                    kind,
+                                    &parts,
+                                    data.as_ref(),
+                                    &mut thumbnails,
+                                )
+                            });
+                        match applied {
                             Ok(true) => {
                                 point.execute(
                                     "UPDATE sync_records SET applied = 1 WHERE kind = ?1 AND record_key = ?2",
@@ -2155,7 +2166,7 @@ pub(crate) fn import_backup(c: &mut Connection, job: &Job, bytes: &[u8]) -> Resu
         tx.execute_batch(STAGE).map_err(|e| Stop::Sink(e.into()))?;
         parse_each(bytes, &mut |record| match record.data {
             Some(_) => {
-                let at = change_time(&record.kind, record.data.as_deref(), &at)?;
+                let at = change_time(&record.kind, record.data.as_deref(), &at);
                 stage(&tx, &Remote { at, ..record })
             }
             None => Ok(()),
@@ -2180,7 +2191,7 @@ pub(crate) fn take(c: &mut Connection, job: &Job, records: Records) -> Result<Va
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(STAGE)?;
     for ((kind, key), data) in records {
-        let at = change_time(&kind, Some(&data), &at)?;
+        let at = change_time(&kind, Some(&data), &at);
         stage(
             &tx,
             &Remote {
@@ -2222,13 +2233,31 @@ pub(crate) fn backup_file(c: &Connection) -> Result<Vec<u8>> {
             (id, data, when)
         })
         .collect();
-    // Records waiting for a file this device lacks still belong to the library.
-    records.extend(
-        known
-            .iter()
-            .filter(|(id, record)| record.applied != 1 && !local.contains_key(*id))
-            .filter_map(|(id, record)| Some((id, record.data.as_ref()?, record.at.as_str()))),
-    );
+    let mut removed = HashSet::new();
+    for ((kind, key), record) in &known {
+        if kind == "file" && record.applied == 3 {
+            removed.extend(parts(key)?.into_iter().next());
+        }
+    }
+    removed.retain(|sha| !device.files.contains_key(sha));
+    // Records waiting for a file this device lacks still belong to the library; those of a file
+    // removed with its site do not, and an import would bring the file back.
+    for (id, record) in &known {
+        let Some(data) = record.data.as_ref() else {
+            continue;
+        };
+        if record.applied == 1 || local.contains_key(id) {
+            continue;
+        }
+        if FILE_KINDS.contains(&id.0.as_str())
+            && parts(&id.1)?
+                .first()
+                .is_some_and(|sha| removed.contains(sha))
+        {
+            continue;
+        }
+        records.push((id, data, record.at.as_str()));
+    }
     records.sort_by(|a, b| a.0.cmp(b.0));
     let mut pack = Pack::new()?;
     for ((kind, key), data, at) in records {
@@ -2642,7 +2671,10 @@ async fn put_settings(State(db): State<Database>, body: axum::body::Bytes) -> Re
         username,
         password,
     };
-    let moved = previous.as_ref().is_none_or(|p| p.url != saved.url);
+    // The same address can hold another folder for another user.
+    let moved = previous
+        .as_ref()
+        .is_none_or(|p| p.url != saved.url || p.username != saved.username);
     let value = json!({"url": saved.url, "username": saved.username, "password": saved.password});
     let running = db.sync.running.lock().await;
     db.call(move |c| {
@@ -4050,6 +4082,95 @@ pub(crate) mod tests {
         assert_eq!(choice(&b).await.as_deref(), Some("on-b removed"));
         a.sync(Trigger::Full).await;
         assert_eq!(choice(&a).await.as_deref(), Some("on-a removed"));
+    }
+
+    #[tokio::test]
+    async fn a_record_that_cannot_be_read_does_not_stop_the_others() {
+        let (url, _) = serve().await;
+        let a = Device::open(&url, &[]).await;
+        // A snapshot keeps a number this large as text; reading it as a value fails.
+        a.sql(
+            "INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
+            ('alias', '[\"a\"]', '{\"consequent\":1e999}', '2026-01-01T00:00:00.000Z', 0),
+            ('alias', '[\"b\"]', '{\"consequent\":\"c\"}', '2026-01-01T00:00:00.000Z', 0)",
+        )
+        .await;
+        apply_pending_in_steps(&a.db).await.unwrap();
+        assert_eq!(
+            a.value("SELECT consequent FROM tag_aliases WHERE antecedent = 'b'")
+                .await
+                .as_deref(),
+            Some("c")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_backup_with_a_choice_that_cannot_be_read_still_imports_the_rest() {
+        let (url, _) = serve().await;
+        let a = Device::open(&url, &[]).await;
+        let mut pack = Pack::new().unwrap();
+        let at = "2026-01-01T00:00:00.000Z";
+        let alias = Some(r#"{"consequent":"c"}"#);
+        pack.push("alias", r#"["b"]"#, alias, at).unwrap();
+        let choice = Some(r#"{"choice":1e999}"#);
+        pack.push("favorite_choice", r#"["e621","7"]"#, choice, at)
+            .unwrap();
+        let bytes = pack.finish().unwrap();
+        let worker = a.db.clone();
+        a.db.call(move |c| import_backup(c, &worker.sync, &bytes))
+            .await
+            .unwrap();
+        assert_eq!(
+            a.value("SELECT consequent FROM tag_aliases WHERE antecedent = 'b'")
+                .await
+                .as_deref(),
+            Some("c")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_backup_leaves_out_files_removed_with_their_site() {
+        let (url, _) = serve().await;
+        let a = Device::open(&url, &[]).await;
+        a.sql(
+            "INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
+            ('file', '[\"removed\"]', '{}', '2026-01-01T00:00:00.000Z', 3),
+            ('vote', '[\"removed\"]', '{}', '2026-01-01T00:00:00.000Z', 0),
+            ('file', '[\"waiting\"]', '{}', '2026-01-01T00:00:00.000Z', 0),
+            ('vote', '[\"waiting\"]', '{}', '2026-01-01T00:00:00.000Z', 0)",
+        )
+        .await;
+        let bytes = a.db.call(|c| backup_file(c)).await.unwrap();
+        let Ok(records) = parse(&bytes) else {
+            panic!("the backup can be read");
+        };
+        let files: Vec<(&str, &str)> = (records.iter())
+            .filter(|r| FILE_KINDS.contains(&r.kind.as_str()))
+            .map(|r| (r.kind.as_str(), r.key.as_str()))
+            .collect();
+        let waiting = r#"["waiting"]"#;
+        assert_eq!(files, [("file", waiting), ("vote", waiting)]);
+    }
+
+    #[tokio::test]
+    async fn another_user_at_the_same_address_is_another_folder() {
+        let (url, _) = serve().await;
+        let a = Device::open(&url, &[]).await;
+        let connect = |username: &str| {
+            let body = json!({"url": url, "username": username, "password": "fake"}).to_string();
+            put_settings(State(a.db.clone()), body.into())
+        };
+        drop(connect("ann").await.unwrap());
+        let applied = "SELECT CAST(count(*) AS TEXT) FROM sync_records WHERE applied = 1";
+        a.sql(
+            "INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
+            ('vote', '[\"gone\"]', NULL, '2026-01-01T00:00:00.000Z', 1)",
+        )
+        .await;
+        drop(connect("ann").await.unwrap());
+        assert_ne!(a.value(applied).await.as_deref(), Some("0"));
+        drop(connect("bob").await.unwrap());
+        assert_eq!(a.value(applied).await.as_deref(), Some("0"));
     }
 
     #[tokio::test]
