@@ -12,6 +12,8 @@ them sees, and what to check by hand before a release.
 | Frontend units | `npm --prefix frontend test` | Vitest in Node | Logic of single modules: URL parsing, layout maths, stores |
 | Browser | `npm run test:e2e` | Headless Chromium against the debug core, at desktop and phone viewports | What a person does on a screen: taps, swipes, scroll, panels, the pixels Chromium draws for the page |
 | Speed | `npm run test:speed` | Headless Chromium, 250 pictures | Time to open each screen and its requests ([speed standards](speed-standards.md)) |
+| Speed comparison | `npm run speed:compare -- origin/main` | Headless Chromium and the core alone, 250 pictures | Import, file list, duplicate scans and gallery against another commit: time, CPU, FFmpeg processes and dropped frames ([speed standards](speed-standards.md#comparing-with-the-base)) |
+| Speed tools | `npm run test:speed-tools` | Node | When a comparison fails, and how profiles are matched with functions |
 | Desktop window | `npm run test:desktop` | Electron with the desktop core | The native window: closing, title bar, drag regions, window colour |
 | iPhone shell | `cargo test --locked -p gooncave-ios` (CI, macOS) | Rust | The shell's bridge to the core; no screen |
 

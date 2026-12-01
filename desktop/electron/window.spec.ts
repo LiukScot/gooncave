@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
+import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 
 const CORE = path.resolve(__dirname, '..', '..', 'target', 'debug', 'gooncave-desktop');
 // Outside Electron, `require('electron')` returns the binary's path and downloads it on first use.
@@ -44,6 +44,17 @@ const closeWindow = async () => {
   const exited = new Promise((resolve) => child.once('exit', resolve));
   await page.close();
   return Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve('running'), 15_000))]);
+};
+
+/** Waits for the window behind `page` to take the page's colour. */
+const expectPageColor = async (page: Page) => {
+  const pageColor = await page.evaluate(() => {
+    const [r, g, b] = getComputedStyle(document.body).backgroundColor.match(/\d+/g)!.map(Number);
+    return `#${[r, g, b].map((value) => value.toString(16).padStart(2, '0')).join('')}`.toUpperCase();
+  });
+  await expect
+    .poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBackgroundColor().toUpperCase()))
+    .toBe(pageColor);
 };
 
 test.beforeEach(() => {
@@ -158,13 +169,23 @@ test('the window behind the page has the page colour, not white', async () => {
   const page = await app.firstWindow();
   await expect(page.locator('.page-header')).toBeVisible();
   // Where the page has not painted yet (a fast scroll, going back) the window itself shows.
-  const pageColor = await page.evaluate(() => {
-    const [r, g, b] = getComputedStyle(document.body).backgroundColor.match(/\d+/g)!.map(Number);
-    return `#${[r, g, b].map((value) => value.toString(16).padStart(2, '0')).join('')}`.toUpperCase();
+  await expectPageColor(page);
+});
+
+test('the window has the page colour before the page is painted', async () => {
+  await launch(CORE);
+  const page = await app.firstWindow();
+  await expect(page.locator('.page-header')).toBeVisible();
+  // A hidden window paints nothing, like a slow computer before its first paint.
+  await app.evaluate(({ BrowserWindow }) => {
+    const [window] = BrowserWindow.getAllWindows();
+    window.hide();
+    window.setBackgroundColor('#123456');
   });
-  await expect
-    .poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBackgroundColor().toUpperCase()))
-    .toBe(pageColor);
+  await page.reload();
+  await expect(page.locator('.page-header')).toBeVisible();
+  expect(await page.evaluate(() => performance.getEntriesByType('paint').length)).toBe(0);
+  await expectPageColor(page);
 });
 
 test("a pool's heading leaves room for the window buttons and moves the window", async () => {

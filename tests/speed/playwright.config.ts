@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import { defineConfig } from '@playwright/test';
 
+import { quote, seedLibrary } from './library.ts';
+
 const port = Number(process.env.SPEED_PORT || 4174);
 const root = path.resolve(__dirname, '..', '..');
 // This file loads in the main process and again in each worker: only the process that creates the directory removes it.
@@ -14,15 +16,6 @@ const directory = process.env.SPEED_DIRECTORY;
 if (ownsDirectory) process.on('exit', () => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 3 }));
 const coreLog = process.env.SPEED_CORE_LOG ??= path.join(directory, 'core.log');
 const library = path.join(directory, 'library');
-const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-const output = (name: string) => quote(path.join(library, name));
-// More than one gallery page. Each frame of testsrc2 differs, so the pictures do not collapse into duplicate stacks.
-const seedLibrary = [
-  `mkdir -p ${quote(library)}`,
-  `ffmpeg -v error -f lavfi -i testsrc2=size=640x480:rate=1 -frames:v 180 ${output('landscape-%03d.jpg')}`,
-  `ffmpeg -v error -f lavfi -i testsrc2=size=480x640:rate=1 -frames:v 70 ${output('portrait-%03d.jpg')}`,
-  `ffmpeg -v error -f lavfi -i testsrc=size=320x240:rate=10 -t 2 -c:v libvpx-vp9 -cpu-used 8 ${output('clip.mp4')}`
-].join(' && ');
 
 export default defineConfig({
   testDir: '.',
@@ -48,7 +41,7 @@ export default defineConfig({
     }
   ],
   webServer: {
-    command: `${seedLibrary} && npm --prefix frontend run build && cargo run --locked -p gooncave-core -- ${quote(path.join(directory, 'data'))} ${quote(library)} ${quote(path.join(root, 'frontend', 'dist'))} ${port} 2>&1 | tee ${quote(coreLog)}`,
+    command: `${seedLibrary(library)} && npm --prefix frontend run build && cargo run --locked -p gooncave-core -- ${quote(path.join(directory, 'data'))} ${quote(library)} ${quote(path.join(root, 'frontend', 'dist'))} ${port} 2>&1 | tee ${quote(coreLog)}`,
     cwd: root,
     port,
     reuseExistingServer: false,

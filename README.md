@@ -119,6 +119,8 @@ cargo clippy --locked -p gooncave-core -p gooncave-desktop --all-targets -- -D w
 npm --prefix frontend test
 npm run test:e2e
 npm run test:speed # screens against their standards, see docs/speed-standards.md
+npm run test:speed-tools
+npm run speed:compare -- origin/main # this checkout against another commit
 npm run test:desktop
 ```
 
