@@ -56,6 +56,7 @@ const waitFor = async (predicate: () => boolean) => {
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
+  document.body.replaceChildren();
   vi.unstubAllGlobals();
 });
 
@@ -541,4 +542,99 @@ it('swipes to the previous post when only the gallery bridge knows it', async ()
   await waitFor(() => onGoRelative.mock.calls.length > 0);
 
   expect(onGoRelative).toHaveBeenCalledWith(-1);
+});
+
+const renderWithKeys = async (permissions: { canVote: boolean; canFavorite: boolean }) => {
+  const handlers = {
+    onGoRelative: vi.fn(),
+    onClose: vi.fn(),
+    onVote: vi.fn(),
+    onFavorite: vi.fn()
+  };
+  const container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root?.render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ExploreDetailPanel
+          post={{ ...post, fileUrl: 'https://d.furaffinity.net/full.png' }}
+          prevPost={null}
+          nextPost={null}
+          supportsVote
+          canVote={permissions.canVote}
+          canFavorite={permissions.canFavorite}
+          favorited={false}
+          voted={null}
+          voteBusy={false}
+          favoriteBusy={false}
+          backLabel="Back"
+          hasPrev
+          hasNext
+          {...handlers}
+          onSelectTag={vi.fn()}
+          onOpenRelated={vi.fn()}
+        />
+      </QueryClientProvider>
+    );
+  });
+  const press = async (key: string, target: EventTarget = window) => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    await act(async () => {
+      target.dispatchEvent(event);
+    });
+    return event;
+  };
+  const fullscreen = () =>
+    container.querySelector('.file-detail-media-wrap')?.classList.contains('is-fullscreen');
+  return { container, handlers, press, fullscreen };
+};
+
+it('leaves fullscreen on the first Esc and the post only on the second', async () => {
+  const { handlers, press, fullscreen } = await renderWithKeys({
+    canVote: true,
+    canFavorite: true
+  });
+
+  await press('f');
+  expect(fullscreen()).toBe(true);
+  await press('Escape');
+  expect(fullscreen()).toBe(false);
+  expect(handlers.onClose).not.toHaveBeenCalled();
+  await press('Escape');
+  expect(handlers.onClose).toHaveBeenCalledTimes(1);
+});
+
+it('steps, votes and favorites from the keyboard, but not from a text field', async () => {
+  const { container, handlers, press } = await renderWithKeys({
+    canVote: true,
+    canFavorite: true
+  });
+
+  await press('ArrowLeft');
+  await press('ArrowRight');
+  expect(handlers.onGoRelative.mock.calls).toEqual([[-1], [1]]);
+  await press('+');
+  await press('-');
+  expect(handlers.onVote.mock.calls).toEqual([[1], [-1]]);
+  await press('Enter');
+  expect(handlers.onFavorite).toHaveBeenCalledTimes(1);
+
+  const field = document.createElement('input');
+  container.append(field);
+  await press('ArrowLeft', field);
+  expect(handlers.onGoRelative).toHaveBeenCalledTimes(2);
+  // The space bar scrolls the panel when there is no video to play.
+  expect((await press(' ')).defaultPrevented).toBe(false);
+});
+
+it('ignores the vote and favorite keys when the site does not allow them', async () => {
+  const { handlers, press } = await renderWithKeys({ canVote: false, canFavorite: false });
+
+  await press('+');
+  await press('-');
+  await press('Enter');
+
+  expect(handlers.onVote).not.toHaveBeenCalled();
+  expect(handlers.onFavorite).not.toHaveBeenCalled();
 });
