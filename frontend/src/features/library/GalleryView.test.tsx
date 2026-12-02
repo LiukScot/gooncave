@@ -15,7 +15,7 @@ vi.mock('./VirtualGalleryMasonry', () => ({
 
 import { GalleryView, type GalleryViewProps } from './GalleryView';
 
-import type { FileItem } from '@/api';
+import { api, type FileItem } from '@/api';
 import { ConfirmProvider } from '@/components/confirm-dialog';
 import { DEFAULT_APPEARANCE, useAppearanceStore } from '@/stores/appearanceStore';
 
@@ -179,10 +179,14 @@ it('hands the files picked with "Add files" to the library, and lets the same on
   expect(document.querySelector('.search-lens-action[aria-label="Add files"]')).not.toBeNull();
 });
 
-it('keeps the selection when the tag dialog is cancelled', () => {
-  renderGallery({ galleryFiles: [file] });
+const bar = () => document.querySelector('[data-test-id="selection-bar"]');
+const button = (name: string, within: ParentNode = document) =>
+  [...within.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === name)!;
+
+/** Ctrl-clicks the tile of `item`, which starts a selection. */
+const select = (item: FileItem) => {
   const tile = document.createElement('div');
-  tile.dataset.selectKey = file.id;
+  tile.dataset.selectKey = item.id;
   const { gridProps } = masonryProps.mock.lastCall![0] as {
     gridProps: { onClickCapture: (event: object) => void };
   };
@@ -190,13 +194,140 @@ it('keeps the selection when the tag dialog is cancelled', () => {
     target: tile, ctrlKey: true, metaKey: false, shiftKey: false,
     preventDefault: vi.fn(), stopPropagation: vi.fn()
   }));
-  const bar = () => document.querySelector('[data-test-id="selection-bar"]');
-  const button = (name: string) =>
-    [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === name)!;
+};
+
+it('keeps the selection when the tag dialog is cancelled', () => {
+  renderGallery({ galleryFiles: [file] });
+  select(file);
   expect(bar()?.textContent).toContain('1 selected');
   act(() => button('Add tag').click());
   const dialog = document.querySelector('[role="dialog"]')!;
   act(() => [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Cancel')!.click());
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(bar()?.textContent).toContain('1 selected');
+});
+
+const second: FileItem = { ...file, id: 'file-2', sha256: 'hash-2' };
+
+const typeTags = (value: string) => {
+  const input = document.querySelector<HTMLInputElement>('#selection-tag-input')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+};
+
+it('adds the typed tags to every selected file and ends the selection', async () => {
+  const add = vi.spyOn(api, 'addManualTag').mockResolvedValue(undefined as never);
+  renderGallery({ galleryFiles: [file, second] });
+  select(file);
+  act(() => button('Select all', bar()!).click());
+  expect(bar()?.textContent).toContain('2 selected');
+  act(() => button('Add tag').click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Add tags to 2 files');
+  typeTags('cat dog');
+  await act(async () => button('Add', document.querySelector('[role="dialog"]')!).click());
+  expect(add.mock.calls).toEqual([
+    ['file-1', 'cat', 'general'], ['file-1', 'dog', 'general'],
+    ['file-2', 'cat', 'general'], ['file-2', 'dog', 'general']
+  ]);
+  expect(bar()).toBeNull();
+  add.mockRestore();
+});
+
+it('removes the typed tags from the selected files', async () => {
+  const suppress = vi.spyOn(api, 'suppressFileTags').mockResolvedValue(undefined as never);
+  renderGallery({ galleryFiles: [file] });
+  select(file);
+  act(() => button('Remove tag').click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Remove tags from 1 files');
+  typeTags('cat');
+  await act(async () => button('Remove', document.querySelector('[role="dialog"]')!).click());
+  expect(suppress).toHaveBeenCalledWith('file-1', ['cat']);
+  suppress.mockRestore();
+});
+
+it('stars the selected files only when stars are on', async () => {
+  renderGallery({ galleryFiles: [file] });
+  select(file);
+  expect(button('Give a star')).toBeUndefined();
+  act(() => root?.unmount());
+  const onStarFile = vi.fn().mockResolvedValue(undefined);
+  renderGallery({ galleryFiles: [file], starsEnabled: true, onStarFile });
+  select(file);
+  await act(async () => button('Give a star').click());
+  expect(onStarFile).toHaveBeenCalledWith('file-1');
+});
+
+it('deletes the selected files only after the person confirms', async () => {
+  const remove = vi.spyOn(api, 'deleteFile').mockResolvedValue({ errors: [] } as never);
+  const onFileDeleted = vi.fn();
+  renderGallery({ galleryFiles: [file], onFileDeleted });
+  select(file);
+  await act(async () => button('Delete', bar()!).click());
+  const dialog = () => document.querySelector('[role="alertdialog"], [role="dialog"]')!;
+  expect(dialog().textContent).toContain('Delete 1 file from every device?');
+  await act(async () => button('Cancel', dialog()).click());
+  expect(remove).not.toHaveBeenCalled();
+  expect(bar()?.textContent).toContain('1 selected');
+
+  await act(async () => button('Delete', bar()!).click());
+  await act(async () => button('Delete', dialog()).click());
+  expect(remove).toHaveBeenCalledWith('file-1');
+  expect(onFileDeleted).toHaveBeenCalledWith('file-1');
+  remove.mockRestore();
+});
+
+it('keeps a file whose delete reports errors', async () => {
+  const remove = vi.spyOn(api, 'deleteFile').mockResolvedValue({ errors: ['locked'] } as never);
+  const onFileDeleted = vi.fn();
+  renderGallery({ galleryFiles: [file], onFileDeleted });
+  select(file);
+  await act(async () => button('Delete', bar()!).click());
+  await act(async () => button('Delete', document.querySelector('[role="alertdialog"], [role="dialog"]')!).click());
+  expect(onFileDeleted).not.toHaveBeenCalled();
+  remove.mockRestore();
+});
+
+it('shows a chip for each narrowing filter, and clearing them restores the whole gallery', () => {
+  const onTagSearchNow = vi.fn();
+  const onFilterChange = vi.fn();
+  const onSortChange = vi.fn();
+  const container = renderGallery({
+    galleryTagInput: 'cat',
+    galleryFilters: { photos: true, videos: false, downloaded: true },
+    gallerySort: 'rated',
+    onTagSearchNow, onFilterChange, onSortChange
+  });
+  const chips = [...container.querySelectorAll('.active-filter')].map((chip) => chip.textContent);
+  expect(chips.join(' | ')).toContain('Photos only');
+  expect(chips.join(' | ')).toContain('Downloaded only');
+  act(() => button('Clear filters', container.querySelector('.gallery-empty')!).click());
+  expect(onFilterChange).toHaveBeenCalledWith({ photos: true, videos: true });
+  expect(onFilterChange).toHaveBeenCalledWith({ downloaded: false });
+  expect(onTagSearchNow).toHaveBeenCalled();
+  expect(onSortChange).not.toHaveBeenCalled();
+});
+
+it('names the media filter after the kind left on', () => {
+  const container = renderGallery({ galleryFilters: { photos: false, videos: true, downloaded: false } });
+  expect(container.textContent).toContain('Videos only');
+});
+
+it('turns photos, videos and downloaded on and off from the panel', () => {
+  const onFilterChange = vi.fn();
+  const panel = openPanel(renderGallery({ onFilterChange }));
+  for (const name of ['Photos', 'Videos', 'Downloaded']) act(() => button(name, panel).click());
+  expect(onFilterChange.mock.calls).toEqual([[{ photos: false }], [{ videos: false }], [{ downloaded: true }]]);
+});
+
+it('opens the picker from the panel and closes the panel', () => {
+  useAppearanceStore.setState({
+    quickActions: { ...DEFAULT_APPEARANCE.quickActions, gallery: 'sync' }
+  });
+  const onAddFromPhotos = vi.fn();
+  const panel = openPanel(renderGallery({ onAddFiles: vi.fn(), onAddFromPhotos }));
+  act(() => button('Add files', panel).click());
+  expect(onAddFromPhotos).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('.search-panel')).toBeNull();
 });

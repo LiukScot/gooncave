@@ -308,7 +308,7 @@ export function useExploreDetailRoute({
  * that is a plain history step, the browser's own back. A short swipe that returns forward puts
  * the post and its context back. Returns the post the last swipe started on.
  */
-function useExploreEdgeSwipeBack({
+export function useExploreEdgeSwipeBack({
   enabled,
   feed,
   selectedPost,

@@ -12,8 +12,8 @@ use std::{
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use gooncave_core::browser::{
-    cookie_domain, cookie_pairs, media_origin, origin, site, Browser, FilePage, Page, Pending,
-    Site, CHALLENGED, FETCH, FETCH_FILE, STOPPED, UNREACHABLE, USERNAME,
+    cookie_domain, cookie_pairs, media_origin, origin, site, within, Browser, FilePage, Page,
+    Pending, Site, CHALLENGED, FETCH, FETCH_FILE, REQUEST_LIMIT, STOPPED, UNREACHABLE, USERNAME,
 };
 use gooncave_core::eprintln;
 use objc2::{
@@ -301,6 +301,24 @@ fn load(view: &WKWebView, url: &str) -> Result<(), String> {
     };
     view.load_request(&NSURLRequest::requestWithURL(&url));
     Ok(())
+}
+
+/// [`within`] for a load or fetch of the worker at `url`. On timeout the worker leaves the page
+/// for a blank one, which ends its loads and fetches, so the next request loads the site again.
+async fn in_time<T>(url: &str, work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    within(REQUEST_LIMIT, url, work, || {
+        // The work is queued on the main thread at once; nothing waits for it.
+        drop(main_thread(|engine, _| load(&engine.worker, "about:blank")));
+    })
+    .await
+}
+
+/// Waits for the worker's page to finish loading.
+async fn loaded(events: &mut mpsc::UnboundedReceiver<Event>) -> Result<(), String> {
+    match events.recv().await {
+        Some(Event::Loaded) => Ok(()),
+        _ => Err(UNREACHABLE.to_owned()),
+    }
 }
 
 /// Runs a script of the core's in the page and returns its result as JSON.
@@ -646,10 +664,7 @@ async fn ready(site: &'static Site, origin: &str, force: bool) -> Result<(), Str
         load(&engine.worker, &home).map(|()| events)
     })
     .await??;
-    match events.recv().await {
-        Some(Event::Loaded) => {}
-        _ => return Err(UNREACHABLE.to_owned()),
-    }
+    in_time(origin, loaded(&mut events)).await?;
     pass_check(site, origin, events).await
 }
 
@@ -710,7 +725,7 @@ async fn fetch(url: &str, cookie: Option<&str>) -> Result<Page, String> {
     let mut force = false;
     loop {
         ready(site, origin, force).await?;
-        let json = script(On::Worker, FETCH, Some(url.to_owned())).await?;
+        let json = in_time(url, script(On::Worker, FETCH, Some(url.to_owned()))).await?;
         let value: serde_json::Value = serde_json::from_str(&json).map_err(|error| {
             eprintln!("Browser script returned no page: {error}");
             UNREACHABLE.to_owned()
@@ -779,19 +794,16 @@ async fn open_as_page(site: &'static Site, origin: &str, url: &str) -> Result<Pa
         load(&engine.worker, &target).map(|()| events)
     })
     .await??;
-    match events.recv().await {
-        Some(Event::Loaded) => {}
-        _ => return Err(UNREACHABLE.to_owned()),
-    }
+    in_time(url, loaded(&mut events)).await?;
     pass_check(site, origin, events).await?;
     let status = main_thread(|engine, _| engine.worker_watcher.ivars().status.get())
         .await?
         .ok_or_else(|| UNREACHABLE.to_owned())?;
-    let body: String =
-        serde_json::from_str(&script(On::Worker, PAGE, None).await?).map_err(|error| {
-            eprintln!("[developer] The page GoonCave's browser opened returned nothing: {error}");
-            UNREACHABLE.to_owned()
-        })?;
+    let body: String = serde_json::from_str(&in_time(url, script(On::Worker, PAGE, None)).await?)
+        .map_err(|error| {
+        eprintln!("[developer] The page GoonCave's browser opened returned nothing: {error}");
+        UNREACHABLE.to_owned()
+    })?;
     if status >= 400 {
         eprintln!("[developer] {origin} answered {status} to a page GoonCave's browser opened");
     }
@@ -831,7 +843,7 @@ struct FileRequest {
 }
 
 async fn request_file(url: &str) -> Result<FileRequest, String> {
-    let json = script(On::Worker, FETCH_FILE, Some(url.to_owned())).await?;
+    let json = in_time(url, script(On::Worker, FETCH_FILE, Some(url.to_owned()))).await?;
     let value: serde_json::Value = serde_json::from_str(&json).map_err(|error| {
         eprintln!("[developer] GoonCave's browser read no file: {error}");
         UNREACHABLE.to_owned()
@@ -862,10 +874,7 @@ async fn open_file_as_page(site: &'static Site, url: &str) -> Result<FilePage, S
         load(&engine.worker, &target).map(|()| events)
     })
     .await??;
-    match events.recv().await {
-        Some(Event::Loaded) => {}
-        _ => return Err(UNREACHABLE.to_owned()),
-    }
+    in_time(url, loaded(&mut events)).await?;
     let opened = main_thread(|engine, _| engine.worker_watcher.ivars().status.get()).await?;
     let file = request_file(url).await?;
     eprintln!(
