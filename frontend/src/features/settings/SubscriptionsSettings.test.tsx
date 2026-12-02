@@ -293,3 +293,48 @@ it('shows a search that names one artist with the artists, and the rest as searc
   expect(block('Searches')).toEqual(['red fox']);
   expect(block('Artists')).toEqual(['wolf', 'rukis', 'nawka']);
 });
+
+it('unfollows a pool and an artist with an Undo that follows them again', async () => {
+  const fetchMock = subscriptionsFetch();
+  vi.stubGlobal('fetch', fetchMock);
+  vi.mocked(toast.success).mockClear();
+  const container = await render();
+  await waitFor(() => container.textContent?.includes('Fox Comic') ?? false);
+  const click = async (label: string) => {
+    const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    if (!button) throw new Error(`${label} was not rendered`);
+    await act(async () => button.click());
+  };
+  const undo = async (message: string) => {
+    await waitFor(() => vi.mocked(toast.success).mock.calls.some(([text]) => text === message));
+    const [, options] = vi.mocked(toast.success).mock.calls.find(([text]) => text === message)!;
+    const sent = fetchMock.mock.calls.length;
+    await act(async () => (options?.action as unknown as { onClick: () => void }).onClick());
+    await waitFor(() => fetchMock.mock.calls.length > sent);
+    return fetchMock.mock.calls.slice(sent).map(([input, init]) => `${init?.method ?? 'GET'} ${String(input)}`);
+  };
+
+  await click('Unsubscribe from Fox Comic');
+  expect((await undo('Unsubscribed from Fox Comic')).join()).toContain('pool');
+  await click('Unfollow rukis');
+  expect((await undo('Unfollowed rukis')).join()).toContain('artist');
+});
+
+it('says why a pool could not be unfollowed and offers no Undo', async () => {
+  const answer = subscriptionsFetch();
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).includes('pool') && init?.method && init.method !== 'GET'
+      ? Response.json({ error: 'Pool service down' }, { status: 500 })
+      : answer(input, init)
+  ));
+  vi.mocked(toast.success).mockClear();
+  vi.mocked(toast.error).mockClear();
+  const container = await render();
+  await waitFor(() => container.textContent?.includes('Fox Comic') ?? false);
+  const button = container.querySelector<HTMLButtonElement>('button[aria-label="Unsubscribe from Fox Comic"]')!;
+  await act(async () => button.click());
+  await waitFor(() => vi.mocked(toast.error).mock.calls.length > 0);
+
+  expect(String(vi.mocked(toast.error).mock.calls[0][0])).toContain('Pool service down');
+  expect(toast.success).not.toHaveBeenCalled();
+});

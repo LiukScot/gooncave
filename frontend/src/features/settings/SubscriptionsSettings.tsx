@@ -182,6 +182,72 @@ function SubscriptionTextEditor({
   );
 }
 
+/** Says what was removed, with an Undo that puts it back; an Undo that fails says why. */
+const offerUndo = (message: string, putBack: () => Promise<unknown>) =>
+  toast.success(message, {
+    action: {
+      label: 'Undo',
+      onClick: () => void putBack().catch((error: Error) => toast.error(error.message))
+    }
+  });
+
+function PoolLink({
+  pool,
+  sites,
+  onOpen
+}: {
+  pool: PoolSubscription;
+  /** The pool's own site, for its logo. */
+  sites: BooruSite[];
+  onOpen: () => void;
+}) {
+  const cover = <span className="subscription-cover" />;
+  return (
+    <Link
+      className="subscription-item-open"
+      to="/app/pool"
+      search={{ site: pool.siteId, pool: pool.poolId }}
+      onClick={onOpen}
+    >
+      {pool.coverUrl ? (
+        <RemoteImage
+          src={pool.coverUrl}
+          alt=""
+          className="subscription-cover"
+          loading="lazy"
+          decoding="async"
+          // danbooru's CDN answers 403 without a Referer; `origin`
+          // sends the host and never the path.
+          referrerPolicy="origin"
+          fallback={cover}
+        />
+      ) : (
+        cover
+      )}
+      <span className="subscription-item-title">{pool.name}</span>
+      <span className="subscription-item-meta">
+        <SiteLogos sites={sites} /> {pool.siteName} · {pool.postCount}{' '}
+        {pool.postCount === 1 ? 'page' : 'pages'}
+      </span>
+    </Link>
+  );
+}
+
+/** The list's place when it shows nothing: the filters hide everything, or nothing is followed. */
+function NothingShown({ filtered, loading }: { filtered: boolean; loading: boolean }) {
+  if (filtered) {
+    return <p className="text-muted-foreground text-sm mb-3">Nothing followed matches these filters.</p>;
+  }
+  if (loading) return null;
+  return (
+    <p className="text-muted-foreground text-sm mb-3">
+      Nothing followed yet. Type a search or an artist name above, hit
+      Subscribe next to a search in Explore, or open a comic or a pool and
+      hit Subscribe at the top.
+    </p>
+  );
+}
+
 function Subscriptions() {
   const subscriptions = useSubscriptions();
   const updateTags = useUpdateSubscriptionTags();
@@ -249,9 +315,7 @@ function Subscriptions() {
   const remove = async (search: string) => {
     const before = tags;
     if (!(await save(tags.filter((tag) => tag !== search)))) return;
-    toast.success(`Unsubscribed from “${search}”`, {
-      action: { label: 'Undo', onClick: () => void save(before) }
-    });
+    offerUndo(`Unsubscribed from “${search}”`, () => save(before));
   };
 
   const removePool = async (pool: PoolSubscription) => {
@@ -262,15 +326,7 @@ function Subscriptions() {
       toast.error((error as Error).message);
       return;
     }
-    toast.success(`Unsubscribed from ${pool.name}`, {
-      action: {
-        label: 'Undo',
-        onClick: () =>
-          followPool
-            .mutateAsync(target)
-            .catch((error: Error) => toast.error(error.message))
-      }
-    });
+    offerUndo(`Unsubscribed from ${pool.name}`, () => followPool.mutateAsync(target));
   };
 
   const removeArtist = async (artist: string) => {
@@ -280,15 +336,7 @@ function Subscriptions() {
       // The mutation error is shown under the list.
       return;
     }
-    toast.success(`Unfollowed ${artist}`, {
-      action: {
-        label: 'Undo',
-        onClick: () =>
-          followArtist
-            .mutateAsync(artist)
-            .catch((error: Error) => toast.error(error.message))
-      }
-    });
+    offerUndo(`Unfollowed ${artist}`, () => followArtist.mutateAsync(artist));
   };
 
   const openSearch = (search: string) => {
@@ -378,8 +426,7 @@ function Subscriptions() {
         </PanelSection>
       </SearchPanel>
 
-      {tags.length || artists.length || pools.length ? (
-        shown.tags.length || shown.artistSearches.length || shown.artists.length || shown.pools.length ? (
+      {shown.tags.length || shown.artistSearches.length || shown.artists.length || shown.pools.length ? (
           <>
             <SubscriptionGroup title="Searches" count={shown.tags.length} rows={PILL_ROWS} className="subscription-pills">
               {shown.tags.map(searchItem)}
@@ -411,50 +458,21 @@ function Subscriptions() {
                   removeDisabled={unfollowPool.isPending}
                   onRemove={() => void removePool(pool)}
                   open={
-                    <Link
-                      className="subscription-item-open"
-                      to="/app/pool"
-                      search={{ site: pool.siteId, pool: pool.poolId }}
-                      onClick={() => setPoolOrigin('subscriptions')}
-                    >
-                      {pool.coverUrl ? (
-                        <RemoteImage
-                          src={pool.coverUrl}
-                          alt=""
-                          className="subscription-cover"
-                          loading="lazy"
-                          decoding="async"
-                          // danbooru's CDN answers 403 without a Referer; `origin`
-                          // sends the host and never the path.
-                          referrerPolicy="origin"
-                          fallback={<span className="subscription-cover" />}
-                        />
-                      ) : (
-                        <span className="subscription-cover" />
-                      )}
-                      <span className="subscription-item-title">{pool.name}</span>
-                      <span className="subscription-item-meta">
-                        <SiteLogos sites={sites.filter((site) => site.id === pool.siteId)} />{' '}
-                        {pool.siteName} · {pool.postCount}{' '}
-                        {pool.postCount === 1 ? 'page' : 'pages'}
-                      </span>
-                    </Link>
+                    <PoolLink
+                      pool={pool}
+                      sites={sites.filter((site) => site.id === pool.siteId)}
+                      onOpen={() => setPoolOrigin('subscriptions')}
+                    />
                   }
                 />
               ))}
             </SubscriptionGroup>
           </>
-        ) : (
-          <p className="text-muted-foreground text-sm mb-3">
-            Nothing followed matches these filters.
-          </p>
-        )
-      ) : subscriptions.isLoading ? null : (
-        <p className="text-muted-foreground text-sm mb-3">
-          Nothing followed yet. Type a search or an artist name above, hit
-          Subscribe next to a search in Explore, or open a comic or a pool and
-          hit Subscribe at the top.
-        </p>
+      ) : (
+        <NothingShown
+          filtered={Boolean(tags.length || artists.length || pools.length)}
+          loading={subscriptions.isLoading}
+        />
       )}
 
       <SubscriptionTextEditor
