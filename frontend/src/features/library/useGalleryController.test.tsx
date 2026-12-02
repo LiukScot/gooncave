@@ -271,3 +271,20 @@ it('says why a page could not load', async () => {
     expect(ctl.viewProps.galleryPageState).toEqual({ loading: false, error: 'The library is not reachable' });
   });
 });
+
+it('refreshes every loaded file in place, past the first page', async () => {
+  const onServer = Array.from({ length: 250 }, (_, index) => `f${index}`);
+  open(() => onServer);
+  await shows(onServer.slice(0, 200).join());
+  await act(async () => {
+    await ctl.goRelative('f199', 1);
+  });
+  await shows(onServer.join());
+  expect(ctl.selectedFileIndex('f200')).toBe(200);
+  expect(ctl.selectedFileIndex('missing')).toBe(-1);
+
+  await act(async () => {
+    await ctl.refreshGallery(true);
+  });
+  await shows(onServer.join());
+});
