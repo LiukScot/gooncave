@@ -356,6 +356,16 @@ describe('what runs the search again', () => {
 });
 
 describe('feeds', () => {
+  it.each([
+    ['subscribed', '/explore/subscriptions', 'subscriptions', 'Subscriptions'],
+    ['history', '/read-marks/history', 'history', 'History']
+  ] as const)('says why %s could not open', async (feed, path, siteId, siteName) => {
+    answers[path] = () => Response.json({ error: 'Feed unavailable' }, { status: 503 });
+    await open(feed);
+    expect(shown()).toEqual([]);
+    expect(controller.siteErrors).toEqual([{ siteId, siteName, error: 'Feed unavailable' }]);
+  });
+
   it('continues Subscriptions from its cursor and keeps the posts when a page fails', async () => {
     answers['/explore/subscriptions'] = ({ query }) =>
       query.get('cursor')

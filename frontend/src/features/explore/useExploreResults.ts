@@ -11,7 +11,6 @@ import {
   openStreams,
   pageLimitForMerge,
   type FillOptions,
-  type FillResult,
   type MergeSort,
   type SiteStream
 } from './mergeStream';
@@ -44,6 +43,18 @@ const isFeed = (sort: ExploreSort): sort is 'history' | 'subscribed' => sort ===
 
 const feedName = (sort: ExploreSort) =>
   sort === 'subscribed' ? 'Subscriptions' : sort === 'history' ? 'History' : 'Explore';
+
+/** Where a search's own failure is reported from, beside the sites' errors. */
+const sourceId = (sort: ExploreSort) =>
+  sort === 'subscribed' ? 'subscriptions' : sort === 'history' ? 'history' : 'explore';
+
+/** One page of results as the grid takes it: the posts found, and those prepared to show. */
+type LoadedPage = {
+  posts: ExplorePost[];
+  prepared: ExplorePost[];
+  siteErrors: ExploreSiteError[];
+  hasMore: boolean;
+};
 
 /**
  * The results of the search on screen: the first page, Load more, the copy kept for the
@@ -210,23 +221,52 @@ export function useExploreResults({
     [exploreStackDuplicates, duplicatesAvailable]
   );
 
-  const applyResult = useCallback(
-    (result: FillResult, preparedPosts: ExplorePost[]) => {
+  /**
+   * The next page of the search, the first one when `first`, with its posts prepared for the
+   * grid; null once `signal` aborted. Moves the feed cursor or the site streams on.
+   */
+  const fetchPage = useCallback(
+    async (first: boolean, earlier: ExplorePost[], signal: AbortSignal): Promise<LoadedPage | null> => {
+      if (isFeed(sort)) {
+        const page = await loadFeed(first ? null : subscriptionCursorRef.current, signal);
+        if (signal.aborted) return null;
+        subscriptionCursorRef.current = page.nextCursor;
+        if (first) setSubscriptionNewestAt(page.newestAt);
+        // An aborted match still resolves, and a newer search's list must not take these posts.
+        const prepared = await preparePosts(page.posts, earlier, signal);
+        return signal.aborted ? null : { ...page, prepared };
+      }
+      const options = fillOptions(signal);
+      const result = first
+        ? await openStreams(activeSiteIds, options)
+        : await fillPages(streamsRef.current, options);
+      if (signal.aborted) return null;
+      const prepared = await preparePosts(result.posts, earlier, signal);
+      if (signal.aborted) return null;
       streamsRef.current = result.streams;
-      setPosts((prev) => [...prev, ...preparedPosts]);
-      setSiteErrors((prev) => [
-        ...prev,
-        ...result.errors.map(({ siteId, error, code }) => ({
+      return {
+        posts: result.posts,
+        prepared,
+        hasMore: result.hasMore,
+        siteErrors: result.errors.map(({ siteId, error, code }) => ({
           siteId,
           siteName: siteById.get(siteId)?.name ?? siteId,
           error,
           code
         }))
-      ]);
-      setHasMore(result.hasMore);
+      };
+    },
+    [activeSiteIds, fillOptions, loadFeed, preparePosts, siteById, sort]
+  );
+
+  const showPage = useCallback(
+    (page: LoadedPage) => {
+      setPosts((current) => [...current, ...page.prepared]);
+      if (page.siteErrors.length) setSiteErrors((current) => [...current, ...page.siteErrors]);
+      setHasMore(page.hasMore);
       setReadHidden(readHiddenCountRef.current > 0);
     },
-    [setPosts, siteById]
+    [setPosts]
   );
 
   const reload = useCallback(async () => {
@@ -261,48 +301,16 @@ export function useExploreResults({
       setLoading(false);
       return;
     }
-    if (isFeed(sort)) {
-      try {
-        const first = await loadFeed(null, controller.signal);
-        if (controller.signal.aborted) return;
-        subscriptionCursorRef.current = first.nextCursor;
-        setSubscriptionNewestAt(first.newestAt);
-        const prepared = await preparePosts(first.posts, [], controller.signal);
-        // An aborted match still resolves, and a newer search's list must not take these posts.
-        if (controller.signal.aborted) return;
-        setPosts(prepared);
-        setSiteErrors(first.siteErrors);
-        setHasMore(first.hasMore);
-        setReadHidden(readHiddenCountRef.current > 0);
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        setSiteErrors([
-          { siteId: sort === 'history' ? 'history' : 'subscriptions', siteName: feedName(sort), error: errorMessage(error) }
-        ]);
-      }
-      setLoading(false);
-      return;
+    try {
+      const page = await fetchPage(true, [], controller.signal);
+      if (!page) return;
+      showPage(page);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setSiteErrors([{ siteId: sourceId(sort), siteName: feedName(sort), error: errorMessage(error) }]);
     }
-    const result = await openStreams(
-      activeSiteIds,
-      fillOptions(controller.signal)
-    );
-    if (controller.signal.aborted) return;
-    const prepared = await preparePosts(result.posts, [], controller.signal);
-    if (controller.signal.aborted) return;
-    applyResult(result, prepared);
     setLoading(false);
-  }, [
-    setPosts,
-    activeSiteIds,
-    applyResult,
-    fillOptions,
-    forgetAutomaticFavorites,
-    loadFeed,
-    preparePosts,
-    sort,
-    effectiveUnreadOnly
-  ]);
+  }, [setPosts, activeSiteIds, fetchPage, forgetAutomaticFavorites, showPage, sort, effectiveUnreadOnly]);
 
   const newSubscriptionPosts = useNewSubscriptionPosts(
     sort === 'subscribed' ? subscriptionNewestAt : null,
@@ -431,27 +439,10 @@ export function useExploreResults({
       if (!(await flushReadQueue('post'))) {
         throw new Error('Could not mark the loaded posts as read. Try again.');
       }
-      if (isFeed(sort)) {
-        const page = await loadFeed(subscriptionCursorRef.current, controller.signal);
-        if (controller.signal.aborted) return [];
-        subscriptionCursorRef.current = page.nextCursor;
-        const prepared = await preparePosts(page.posts, postsRef.current, controller.signal);
-        if (controller.signal.aborted) return [];
-        setPosts((current) => [...current, ...prepared]);
-        if (page.siteErrors.length) setSiteErrors((current) => [...current, ...page.siteErrors]);
-        setHasMore(page.hasMore);
-        setReadHidden(readHiddenCountRef.current > 0);
-        return page.posts;
-      }
-      const result = await fillPages(
-        streamsRef.current,
-        fillOptions(controller.signal)
-      );
-      if (controller.signal.aborted) return [];
-      const prepared = await preparePosts(result.posts, postsRef.current, controller.signal);
-      if (controller.signal.aborted) return [];
-      applyResult(result, prepared);
-      return result.posts;
+      const page = await fetchPage(false, postsRef.current, controller.signal);
+      if (!page) return [];
+      showPage(page);
+      return page.posts;
     } catch (error) {
       if (!controller.signal.aborted) {
         setSiteErrors((current) => [
@@ -467,15 +458,7 @@ export function useExploreResults({
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [
-    setPosts,
-    applyResult,
-    fillOptions,
-    loadFeed,
-    loading,
-    preparePosts,
-    sort
-  ]);
+  }, [fetchPage, loading, showPage, sort]);
 
   const markLoadedRead = useCallback(() => {
     if (!readTrackingEnabled) return;
