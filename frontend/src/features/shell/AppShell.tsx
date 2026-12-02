@@ -19,6 +19,7 @@ import { LibraryRepairNotice } from './LibraryRepairNotice';
 import { listenForPresses } from './pressShape';
 import { listenForToastFloor } from './toastFloor';
 import { useDetailAnchor } from './useDetailAnchor';
+import { useDetailHistory } from './useDetailHistory';
 import { useDetailUrlSync, useMirrorOpenFile } from './useDetailUrlSync';
 import { useGalleryExploreBridge } from './useGalleryExploreBridge';
 import { useGalleryFollowsLibrary } from './useGalleryFollowsLibrary';
@@ -170,69 +171,15 @@ function DeviceAppShell({ authUser }: { authUser: DeviceProfile }) {
     (keepPlace) => void galleryCtlRef.current?.refreshGallery(keepPlace)
   );
 
-  // Track whether *we* pushed the entry, so closing pops it instead of
-  // stacking a replace on top — otherwise open/close cycles pile up history
-  // entries and the back gesture needs one press per cycle to escape.
-  const detailEntryPushedRef = useRef(false);
-  const fullscreenEntryPushedRef = useRef(false);
-
-  // Only react to the URL *losing* the state (back button, or a replace that
-  // dropped our entry). Checking during render would clobber the flag on the
-  // re-render that happens between the click and the navigation committing.
-  useEffect(() => {
-    if (urlFileId) return;
-    detailEntryPushedRef.current = false;
-    useExploreUiStore.setState({ fileOpensFromHistory: false });
-  }, [urlFileId]);
-
-  useEffect(() => {
-    if (!fullscreen) fullscreenEntryPushedRef.current = false;
-  }, [fullscreen]);
+  const currentFileId = useCallback(() => selectedFileRef.current?.id, []);
+  const {
+    detailEntryPushedRef,
+    closeDetail: closeGalleryDetailUrl,
+    setFullscreen
+  } = useDetailHistory({ urlFileId, fullscreen, fileId: currentFileId });
 
   useEffect(() => listenForPresses(), []);
   useEffect(() => listenForToastFloor(), []);
-
-  const closeGalleryDetailUrl = useCallback(() => {
-    if (detailEntryPushedRef.current) {
-      detailEntryPushedRef.current = false;
-      router.history.back();
-      return;
-    }
-    void navigate({
-      to: '/app/gallery',
-      replace: true,
-      search: { fileId: undefined, fs: undefined }
-    });
-  }, [navigate, router]);
-
-  const setFullscreen = useCallback(
-    (next: boolean) => {
-      // The URL-sync effect writes fileId asynchronously after a file opens,
-      // so urlFileId can still be undefined for a render or two. Fall back
-      // to the ref (updated synchronously on select) so entering fullscreen
-      // right after opening a file doesn't drop the id from the URL.
-      const fileId = urlFileId ?? selectedFileRef.current?.id;
-      if (next) {
-        fullscreenEntryPushedRef.current = true;
-        void navigate({
-          to: '/app/gallery',
-          search: { fileId, fs: true }
-        });
-        return;
-      }
-      if (fullscreenEntryPushedRef.current) {
-        fullscreenEntryPushedRef.current = false;
-        router.history.back();
-        return;
-      }
-      void navigate({
-        to: '/app/gallery',
-        replace: true,
-        search: { fileId, fs: undefined }
-      });
-    },
-    [navigate, router, urlFileId]
-  );
 
   const fileDetailCtl = useFileDetailController({
     gallery: {
