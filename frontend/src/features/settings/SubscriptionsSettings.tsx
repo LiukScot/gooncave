@@ -3,6 +3,8 @@ import { Pencil, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 
+import { useSubscriptionFilter } from './useSubscriptionFilter';
+
 import type { BooruSite, PoolSubscription } from '@/api';
 import { FoldedBox } from '@/components/FoldedBox';
 import { HelpPopover } from '@/components/HelpPopover';
@@ -13,8 +15,7 @@ import { TagSearchInput } from '@/features/library/TagSearchInput';
 import {
   PanelSection,
   PanelToggle,
-  SearchPanel,
-  type FilterChip
+  SearchPanel
 } from '@/features/shell/SearchPanel';
 import { useBooruSites } from '@/hooks/booru-sites';
 import {
@@ -210,45 +211,16 @@ function Subscriptions() {
       : null,
     { action: { label: 'Accounts', onClick: () => void navigate({ to: '/app/settings/accounts' }) } }
   );
-  const [filterText, setFilterText] = useState('');
-  const [hiddenSites, setHiddenSites] = useState<Set<string>>(new Set());
-  const query = filterText.trim().toLowerCase();
-  const matches = (name: string) => name.toLowerCase().includes(query);
-  const sitesOf = (entry: string) =>
-    sites.filter((site) => siteHits[entry]?.includes(site.id));
-  // An entry without results anywhere stays visible only while no site is hidden.
-  const shows = (entry: string) =>
-    matches(entry) &&
-    (hiddenSites.size === 0 ||
-      sitesOf(entry).some((site) => !hiddenSites.has(site.id)));
-  const artistSearches = new Set(subscriptions.data?.artistSearches ?? []);
-  const shownTags = tags.filter((tag) => !artistSearches.has(tag) && shows(tag));
-  const shownArtistSearches = tags.filter((tag) => artistSearches.has(tag) && shows(tag));
-  const shownArtists = artists.filter(shows);
-  const shownPools = pools.filter(
-    (pool) => matches(pool.name) && !hiddenSites.has(pool.siteId)
-  );
-  const enabledSites = sites.filter((site) => !hiddenSites.has(site.id)).length;
-  const filters: FilterChip[] = [
-    ...(query
-      ? [
-          {
-            key: 'text',
-            label: `“${filterText.trim()}”`,
-            clear: () => setFilterText('')
-          }
-        ]
-      : []),
-    ...(hiddenSites.size > 0
-      ? [
-          {
-            key: 'sites',
-            label: `${enabledSites} of ${sites.length} sites`,
-            clear: () => setHiddenSites(new Set())
-          }
-        ]
-      : [])
-  ];
+  const filter = useSubscriptionFilter({
+    tags,
+    artists,
+    artistSearches: new Set(subscriptions.data?.artistSearches ?? []),
+    pools,
+    siteHits,
+    sites
+  });
+  const { shown } = filter;
+  const sitesOf = (entry: string) => sites.filter((site) => siteHits[entry]?.includes(site.id));
   const [newSearch, setNewSearch] = useState('');
   const normalizedNew = normalizeSubscriptionSearch(newSearch);
   const alreadyFollowed =
@@ -373,7 +345,7 @@ function Subscriptions() {
 
       <SearchPanel
         title="Filter subscriptions"
-        filters={filters}
+        filters={filter.chips}
         search={
           <input
             className="form-control"
@@ -382,27 +354,21 @@ function Subscriptions() {
             autoComplete="off"
             aria-label="Filter subscriptions by name"
             placeholder="Name"
-            value={filterText}
-            onChange={(event) => setFilterText(event.target.value)}
+            value={filter.text}
+            onChange={(event) => filter.setText(event.target.value)}
           />
         }
       >
         <PanelSection
           label="Sites"
-          aside={sites.length > 0 ? `${enabledSites} of ${sites.length}` : undefined}
+          aside={sites.length > 0 ? `${filter.shownSites} of ${sites.length}` : undefined}
         >
           <div className="panel-pills">
             {sites.map((site) => (
               <PanelToggle
                 key={site.id}
-                pressed={!hiddenSites.has(site.id)}
-                onToggle={() =>
-                  setHiddenSites((current) => {
-                    const next = new Set(current);
-                    if (!next.delete(site.id)) next.add(site.id);
-                    return next;
-                  })
-                }
+                pressed={!filter.hiddenSites.has(site.id)}
+                onToggle={() => filter.toggleSite(site.id)}
                 icon={<SiteLogo url={site.baseUrl} className="panel-pill-logo" />}
               >
                 {site.name}
@@ -413,14 +379,14 @@ function Subscriptions() {
       </SearchPanel>
 
       {tags.length || artists.length || pools.length ? (
-        shownTags.length || shownArtistSearches.length || shownArtists.length || shownPools.length ? (
+        shown.tags.length || shown.artistSearches.length || shown.artists.length || shown.pools.length ? (
           <>
-            <SubscriptionGroup title="Searches" count={shownTags.length} rows={PILL_ROWS} className="subscription-pills">
-              {shownTags.map(searchItem)}
+            <SubscriptionGroup title="Searches" count={shown.tags.length} rows={PILL_ROWS} className="subscription-pills">
+              {shown.tags.map(searchItem)}
             </SubscriptionGroup>
-            <SubscriptionGroup title="Artists" count={shownArtists.length + shownArtistSearches.length} rows={PILL_ROWS} className="subscription-pills">
-              {shownArtistSearches.map(searchItem)}
-              {shownArtists.map((artist) => (
+            <SubscriptionGroup title="Artists" count={shown.artists.length + shown.artistSearches.length} rows={PILL_ROWS} className="subscription-pills">
+              {shown.artistSearches.map(searchItem)}
+              {shown.artists.map((artist) => (
                 <SubscriptionItem
                   key={`artist:${artist}`}
                   className="subscription-pill"
@@ -436,8 +402,8 @@ function Subscriptions() {
                 />
               ))}
             </SubscriptionGroup>
-            <SubscriptionGroup title="Pools" count={shownPools.length} rows={COVER_ROWS} className="subscription-covers">
-              {shownPools.map((pool) => (
+            <SubscriptionGroup title="Pools" count={shown.pools.length} rows={COVER_ROWS} className="subscription-covers">
+              {shown.pools.map((pool) => (
                 <SubscriptionItem
                   key={`${pool.siteId}:${pool.poolId}`}
                   className="subscription-cover-card"
