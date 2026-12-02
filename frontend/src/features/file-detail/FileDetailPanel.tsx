@@ -1,8 +1,6 @@
 import {
   ChevronLeft,
   Clock,
-  Pencil,
-  RefreshCw,
   Star
 } from 'lucide-react';
 import React, { useState } from 'react';
@@ -13,10 +11,10 @@ import {
   FullscreenButton,
   OverlayButton,
   RelatedPostsSection,
-  TagPills,
   WindowBarBack
 } from './DetailSections';
 import { FileMoreMenu } from './FileMoreMenu';
+import { FileTagsSection } from './FileTagsSection';
 import { useFullscreenFlip } from './fullscreenFlip';
 import { PhoneActions } from './PhoneActions';
 import { SourcesDialog } from './SourcesDialog';
@@ -431,108 +429,26 @@ export function FileDetailPanel(props: Props): React.ReactElement {
                 {shows('description') ? <SourceTextSection {...sourceTexts} /> : null}
               </>
             ) : null}
-            {shows('tags') ? (<>
-            <div className="file-detail-section-divider" />
-            <div className="file-detail-tags file-detail-section mb-4">
-              <div className="file-detail-section-head">
-                <div className="flex items-center gap-1">
-                  <div className="uppercase font-semibold file-detail-section-title">
-                    Tags
-                  </div>
-                  <button
-                    type="button"
-                    className={`file-detail-ghost-button file-detail-edit-tags-button${
-                      active && tagsEditing ? ' is-active' : ''
-                    }`}
-                    onClick={onToggleTagsEditing}
-                    aria-pressed={active && tagsEditing}
-                    aria-label={tagsEditing ? 'Done editing tags' : 'Edit tags'}
-                    title={tagsEditing ? 'Done editing tags' : 'Edit tags'}
-                  >
-                    <Pencil aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className={`file-detail-ghost-button file-detail-refresh-button${
-                      active && tagsLoading ? ' is-loading' : ''
-                    }`}
-                    onClick={() => void onRefreshTags()}
-                    disabled={active && tagsLoading}
-                    aria-label="Refresh tags"
-                    title="Refresh tags"
-                  >
-                    <RefreshCw aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-2 items-center mb-2">
-                <input
-                  className="form-control form-control-sm bg-background text-foreground border-secondary"
-                  style={{ maxWidth: 220 }}
-                  placeholder="Add tag"
-                  aria-label="Tag name"
-                  name="manual-tag"
-                  type="text"
-                  autoComplete="off"
-                  value={active ? manualTagInput : ''}
-                  onChange={(event) =>
-                    onManualTagInputChange(event.target.value)
-                  }
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      void onAddManualTag();
-                    }
-                  }}
-                />
-                <select
-                  className="form-select form-select-sm bg-background text-foreground border-secondary"
-                  style={{ maxWidth: 160 }}
-                  aria-label="Tag category"
-                  name="manual-tag-category"
-                  value={manualTagCategory}
-                  onChange={(event) =>
-                    onManualTagCategoryChange(event.target.value)
-                  }
-                >
-                  <option value="general">general</option>
-                  <option value="artist">artist</option>
-                  <option value="character">character</option>
-                  <option value="copyright">copyright</option>
-                  <option value="species">species</option>
-                  <option value="meta">meta</option>
-                  <option value="lore">lore</option>
-                  <option value="invalid">invalid</option>
-                </select>
-                <button
-                  className="btn btn-outline-light btn-sm"
-                  onClick={() => void onAddManualTag()}
-                >
-                  Add
-                </button>
-              </div>
-              {active && tagsLoading ? (
-                <div className="text-muted-foreground text-sm mb-2">
-                  {tagRefreshStatus === 'queued'
-                    ? 'Tag refresh queued…'
-                    : 'Updating tags…'}
-                </div>
-              ) : null}
-              {active && !tagsLoading && tagRefreshStatus === 'done' ? (
-                <div className="text-muted-foreground text-sm mb-2">
-                  Tags updated.
-                </div>
-              ) : null}
-              <TagPills
+            {shows('tags') ? (
+              <FileTagsSection
+                active={active}
                 groups={sections.tagGroups}
-                implied={active ? impliedTags : undefined}
                 sourceSummary={sections.tagSourceSummary}
-                editing={active && tagsEditing}
+                implied={impliedTags}
+                editing={tagsEditing}
+                loading={tagsLoading}
+                refreshStatus={tagRefreshStatus}
+                manualTagInput={manualTagInput}
+                manualTagCategory={manualTagCategory}
+                onManualTagInputChange={onManualTagInputChange}
+                onManualTagCategoryChange={onManualTagCategoryChange}
+                onAddManualTag={() => void onAddManualTag()}
+                onToggleEditing={onToggleTagsEditing}
+                onRefresh={() => void onRefreshTags()}
                 onRemoveTag={onRemoveTag}
                 onSelectTag={onSelectTag}
               />
-            </div>
-            </>) : null}
+            ) : null}
             {active && shows('comments') ? <FileComments fileId={file.id} /> : null}
             {shows('info') ? (<>
             <div className="file-detail-section-divider" />

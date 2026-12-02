@@ -10,11 +10,11 @@ import { useExploreDetailRoute } from './useExploreDetailRoute';
 import { useExplorePostActions } from './useExplorePostActions';
 import { useExploreResults } from './useExploreResults';
 import { useExploreSequence } from './useExploreSequence';
+import { useExploreSites } from './useExploreSites';
 import { useOpenPostLink } from './useOpenPostLink';
 import { useTagSubscriptionAction } from './useTagSubscriptionAction';
 
 import {
-  type BooruSite,
   type ExploreFeed,
   type ExplorePost,
   type ExploreSort,
@@ -36,44 +36,16 @@ import {
   moveListAnchor,
   useWindowScrollScreen
 } from '@/features/shell/windowScroll';
-import { useBooruEngineCatalog, useBooruSites } from '@/hooks/booru-sites';
 import { useDeviceProfile } from '@/hooks/device';
 import { useDuplicateSettings } from '@/hooks/duplicates';
 import {
   useBlacklistSettings,
-  useExtraSettings,
-  useSubscriptionPools,
-  useSubscriptionTags
+  useExtraSettings
 } from '@/hooks/settings';
 import { useExploreUiStore } from '@/stores/exploreUiStore';
 
-export type ExploreSiteOption = BooruSite & {
-  /** The engine has a vote API at all. */
-  supportsVote: boolean;
-  /** …and this account can actually use it. */
-  canVote: boolean;
-  /** The booru takes favorites and this account has the key to send one. */
-  canFavorite: boolean;
-  supportedExploreSorts: Array<'new' | 'hot' | 'popular'>;
-  supportsExploreTagSearch: boolean;
-};
-
-const credentialsReady = (site: BooruSite): boolean => {
-  switch (site.engineCredentialSchema) {
-    case 'username+apikey':
-    case 'userid+apikey':
-      return Boolean(site.username) && site.hasApiKey;
-    case 'username+session-cookie':
-      return Boolean(site.username) && site.hasSessionCookie;
-    case 'apikey-only':
-    case 'token':
-      return site.hasApiKey;
-    case 'none':
-      return true;
-  }
-};
-
 export { explorePostKey };
+export type { ExploreSiteOption } from './useExploreSites';
 
 export function useExploreController({
   feed
@@ -81,8 +53,6 @@ export function useExploreController({
   /** The page of the menu on screen: a feed of its own, or Explore's search. */
   feed?: ExploreFeed;
 } = {}) {
-  const sitesQuery = useBooruSites();
-  const catalogQuery = useBooruEngineCatalog();
   const choose = useChoose();
   const blacklist = useBlacklistSettings();
   const capabilities = useDeviceProfile().data?.capabilities;
@@ -132,39 +102,11 @@ export function useExploreController({
   // History is the read posts themselves: hiding them would leave nothing.
   const effectiveUnreadOnly =
     readTrackingEnabled && unreadOnly && sort !== 'history';
-  const subscriptionTags = useSubscriptionTags();
-  const subscriptionPools = useSubscriptionPools();
   const {
     actionFor: subscriptionActionFor,
     blacklistActionFor,
     runAction: runSubscriptionAction
   } = useTagSubscriptionAction();
-
-  const searchableSites: ExploreSiteOption[] = useMemo(() => {
-    const catalogByType = new Map(
-      (catalogQuery.data?.engines ?? []).map((engine) => [engine.type, engine])
-    );
-    return (sitesQuery.data ?? [])
-      .filter((site) => {
-        const engine = catalogByType.get(site.engine);
-        if (!site.enabled || !engine?.defaultCapabilities.search) return false;
-        if (sort === 'subscribed' || sort === 'history') return true;
-        if (!engine.supportedExploreSorts.includes(sort)) return false;
-        return !tagQuery.trim() || engine.supportsExploreTagSearch;
-      })
-      .map((site) => {
-        const engine = catalogByType.get(site.engine)!;
-        return {
-          ...site,
-          supportsVote: engine.defaultCapabilities.vote,
-          canVote: engine.defaultCapabilities.vote && credentialsReady(site),
-          canFavorite:
-            engine.defaultCapabilities.favorites && credentialsReady(site),
-          supportedExploreSorts: engine.supportedExploreSorts,
-          supportsExploreTagSearch: engine.supportsExploreTagSearch
-        };
-      });
-  }, [sitesQuery.data, catalogQuery.data, sort, tagQuery]);
 
   const [posts, setPosts] = useState<ExplorePost[]>([]);
 
@@ -172,74 +114,25 @@ export function useExploreController({
   const poolContext = useExploreUiStore((state) => state.poolContext);
   const setPoolContext = useExploreUiStore((state) => state.setPoolContext);
 
-  // Followed artists run as tag searches on the boorus, so here they count as searches.
-  const subscribedTags = useMemo(
-    () => [...(subscriptionTags.data?.tags ?? []), ...(subscriptionTags.data?.artists ?? [])],
-    [subscriptionTags.data?.tags, subscriptionTags.data?.artists]
-  );
-  const subscribedArtistSiteIds = useMemo(
-    () =>
-      new Set(
-        searchableSites
-          .filter(
-            (site) =>
-              site.engine === 'furaffinity' && credentialsReady(site)
-          )
-          .map((site) => site.id)
-      ),
-    [searchableSites]
-  );
-  const subscribedPools = useMemo(
-    () => subscriptionPools.data?.pools ?? [],
-    [subscriptionPools.data?.pools]
-  );
-  const subscribedPoolSiteIds = useMemo(
-    () => new Set(subscribedPools.map((pool) => pool.siteId)),
-    [subscribedPools]
-  );
-  const hasSubscriptions =
-    subscribedTags.length > 0 ||
-    subscribedArtistSiteIds.size > 0 ||
-    subscribedPools.length > 0;
-  const subscriptionKey =
-    sort === 'subscribed'
-      ? JSON.stringify([
-          subscribedTags,
-          subscribedPools.map((pool) => `${pool.siteId}:${pool.poolId}`)
-        ])
-      : '';
-  const activeSiteIds = useMemo(
-    () =>
-      searchableSites
-        // History has no filters to show, so Explore's must not narrow it.
-        .filter((site) => sort === 'history' || !disabledSiteIds.has(site.id))
-        .filter((site) => {
-          if (sort !== 'subscribed') return true;
-          if (site.engine === 'furaffinity') {
-            return subscribedArtistSiteIds.has(site.id);
-          }
-          return (
-            subscribedTags.length > 0 || subscribedPoolSiteIds.has(site.id)
-          );
-        })
-        .map((site) => site.id),
-    [
-      searchableSites,
-      disabledSiteIds,
-      sort,
-      subscribedArtistSiteIds,
-      subscribedPoolSiteIds,
-      subscribedTags.length
-    ]
-  );
-  const activeSiteKey = activeSiteIds.join(',');
+  const {
+    searchableSites,
+    siteById,
+    activeSiteIds,
+    activeSiteKey,
+    subscriptionKey,
+    hasSubscriptions,
+    subscribedTags,
+    subscribedPools,
+    subscriptionAliases,
+    sitesLoaded,
+    subscriptionsLoaded,
+    subscriptionsLoading
+  } = useExploreSites({ sort, tagQuery, disabledSiteIds });
   const sitesReady =
-    sitesQuery.isSuccess &&
-    catalogQuery.isSuccess &&
+    sitesLoaded &&
     blacklist.loaded &&
     (!duplicatesAvailable || duplicateSettings.isFetched) &&
-    (sort !== 'subscribed' ||
-      (subscriptionTags.isSuccess && subscriptionPools.isSuccess));
+    (sort !== 'subscribed' || subscriptionsLoaded);
 
   /**
    * Blacklisted tags for the search on screen. Explore filters on the client
@@ -256,11 +149,6 @@ export function useExploreController({
           : []
       ),
     [blacklist.applyToExplore, blacklist.applyToSubscriptions, blacklist.tags, sort, tagQuery]
-  );
-
-  const siteById = useMemo(
-    () => new Map(searchableSites.map((site) => [site.id, site])),
-    [searchableSites]
   );
 
   const favoriteEveryMatchedCopy =
@@ -614,9 +502,9 @@ export function useExploreController({
     hasSubscriptions,
     subscribedTags,
     subscribedPools,
-    subscriptionAliases: subscriptionTags.data?.aliases,
-    subscriptionsLoading:
-      sort === 'subscribed' &&
-      (subscriptionTags.isLoading || subscriptionPools.isLoading)
+    subscriptionAliases,
+    subscriptionsLoading: sort === 'subscribed' && subscriptionsLoading
   };
 }
+
+export type ExploreController = ReturnType<typeof useExploreController>;

@@ -1,5 +1,4 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
 import {
   createElement,
   useCallback,
@@ -10,8 +9,6 @@ import {
   type ReactNode,
   type SyntheticEvent
 } from 'react';
-import { toast } from 'sonner';
-
 
 import type {
   FetchState,
@@ -19,217 +16,52 @@ import type {
   ProviderMeta,
   TagEntry
 } from './FileDetailPanel';
+import { buildProviderMeta, formatNextSearch } from './fileDetailText';
 import { OriginalMedia } from './OriginalMedia';
 import {
   buildProviderHighlights,
   buildTagGroups,
   buildTagSourceSummary,
-  canonicalizeSourceKey,
-  type ProviderKind
+  canonicalizeSourceKey
 } from './sections';
-import { canShareFiles } from './share';
-import {
-  canGiveStar,
-  formatStarCooldown,
-  useNow,
-  STAR_COOLDOWN_MS,
-  STAR_UNDO_WINDOW_MS
-} from './star';
+import { canShareFiles, shareOrDownloadFile } from './share';
+import { formatStarCooldown, useNow } from './star';
+import { useDetailKeyboard } from './useDetailKeyboard';
 import { useBodyScrollLock, useDetailSwipe } from './useDetailSwipe';
-import {
-  restartVideoLoop,
-  rewindVideoBeforeEnd,
-  togglePlayback
-} from './videoLoop';
+import { useFileTagActions, useSelectFileTag } from './useFileTagActions';
+import { usePendingDelete } from './usePendingDelete';
+import { usePendingStar } from './usePendingStar';
+import { restartVideoLoop, rewindVideoBeforeEnd } from './videoLoop';
 import { VideoPlayer } from './VideoPlayer';
 import { readVideoSound, writeVideoSound } from './videoVolume';
 
 import {
   api,
   API_BASE,
-  type BooruSite,
   type FavoriteSourceLink,
   type FileItem,
-  type FileTagRefreshStatus,
   type FileTag,
-  type NextSearch,
   type ProviderRun,
   type SourceSettings
 } from '@/api';
-import {
-  useChoose,
-  useConfirm,
-  useDialogOpen
-} from '@/components/confirm-dialog';
 import { notifyActionError } from '@/features/explore/actionToast';
-import { useTagSubscriptionAction } from '@/features/explore/useTagSubscriptionAction';
-import { appendTagTerm } from '@/features/library/tagInputTokens';
-import {
-  actionForKey,
-  isBindableEvent,
-  targetOwnsKey
-} from '@/features/shortcuts/shortcuts';
-import { dialogOwnsKey, useShortcuts } from '@/features/shortcuts/useShortcuts';
 import { useBooruSites } from '@/hooks/booru-sites';
 import { useDeviceProfile } from '@/hooks/device';
-import { useDeleteFile, useStarFile } from '@/hooks/files';
 import { useExtraSettings } from '@/hooks/settings';
-import {
-  useAddManualTag,
-  useFileTags,
-  useRefreshFileTags,
-  useSuppressFileTags
-} from '@/hooks/tags';
+import { useFileTags } from '@/hooks/tags';
 import { basenameFromPath } from '@/lib/format';
 import { queryKeys } from '@/lib/query-keys';
 import { transitionView } from '@/lib/viewTransitions';
 import { logDeveloper } from '@/lib/windowErrorLog';
-import { useExploreUiStore } from '@/stores/exploreUiStore';
-import { useGalleryUiStore } from '@/stores/galleryUiStore';
-
-// ---------------------------------------------------------------------------
-// Local constants (mirrored from App.tsx — keep in sync)
-// ---------------------------------------------------------------------------
-
-const providerKinds: readonly ProviderKind[] = ['SAUCENAO', 'FLUFFLE'];
-
-/**
- * How long a delete stays undoable before the file is actually removed from
- * disk. Longer than the star's window: a wrong delete cannot be re-done.
- */
-const DELETE_UNDO_WINDOW_MS = 8_000;
 
 // Capability, not state: it cannot change while the tab is open.
 const shareSupported = canShareFiles();
-
-type DeleteSite = Pick<
-  BooruSite,
-  'id' | 'name' | 'presetKey' | 'siteReverseSyncEnabled'
->;
-
-const formatSiteNames = (names: string[]): string => {
-  if (names.length < 2) return names[0] ?? '';
-  if (names.length === 2) return `${names[0]} and ${names[1]}`;
-  return `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}`;
-};
-
-/** `trashDays` is null when the trash is off and a delete is for good at once. */
-export const deleteFileConfirmation = (
-  favoriteProviders: readonly string[] | undefined,
-  sites: readonly DeleteSite[],
-  sitesKnown = true,
-  trashDays: number | null = null
-): string => {
-  const providerSet = new Set(favoriteProviders ?? []);
-  const start = trashDays === null
-    ? 'This will delete the file from every device'
-    : `This will move the file to the trash on every device. After ${trashDays} days it is deleted for good`;
-  if (providerSet.size > 0 && !sitesKnown) {
-    return `${start}. Matching posts may also be removed from your remote favorites because site settings could not be verified.`;
-  }
-  const remoteSites = sites.filter(
-    (site) =>
-      site.siteReverseSyncEnabled &&
-      providerSet.has(site.presetKey ?? site.id)
-  );
-  if (remoteSites.length === 0) {
-    return `${start}.`;
-  }
-  const many = remoteSites.length > 1;
-  const names = formatSiteNames(remoteSites.map((site) => site.name));
-  return trashDays === null
-    ? `${start} and remove the matching ${many ? 'posts' : 'post'} from your favorites on ${names}.`
-    : `${start} and the matching ${many ? 'posts are' : 'post is'} removed from your favorites on ${names}.`;
-};
-
-/**
- * Only reached when the server sent no Content-Type. With no extension to go
- * on it returns '' rather than a wildcard: `video/*` is not a MIME type, and
- * a File built with one is rejected by the iOS share sheet outright instead
- * of falling back to sniffing (issue #303).
- */
-const guessMimeType = (filename: string): string => {
-  const ext = filename.split('.').pop()?.toLowerCase();
-  if (!ext) return '';
-  const map: Record<string, string> = {
-    jpg: 'image/jpeg',
-    jpeg: 'image/jpeg',
-    png: 'image/png',
-    webp: 'image/webp',
-    gif: 'image/gif',
-    bmp: 'image/bmp',
-    webm: 'video/webm',
-    mp4: 'video/mp4',
-    mov: 'video/quicktime',
-    mkv: 'video/x-matroska'
-  };
-  return map[ext] ?? 'application/octet-stream';
-};
-
-const triggerDownload = (url: string, filename: string): void => {
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.rel = 'noopener';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-};
-
-const formatRemaining = (ms: number): string => {
-  if (ms <= 0) return 'due now';
-  const totalSeconds = Math.ceil(ms / 1000);
-  const days = Math.floor(totalSeconds / 86400);
-  const hours = Math.floor((totalSeconds % 86400) / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const parts: string[] = [];
-  if (days > 0) parts.push(`${days}d`);
-  if (hours > 0 && parts.length < 2) parts.push(`${hours}h`);
-  if (days === 0 && minutes > 0 && parts.length < 2) parts.push(`${minutes}m`);
-  if (parts.length === 0) return 'under 1m';
-  return `in ${parts.join(' ')}`;
-};
 
 const IDLE: FetchState = { loading: false, error: null };
 const NO_PROVIDER_RUNS: readonly ProviderRun[] = [];
 const NO_TAGS: FileTag[] = [];
 const NO_IMPLIED_TAGS: string[] = [];
 const NO_FAVORITE_SOURCES: FavoriteSourceLink[] = [];
-
-const buildProviderMeta = (
-  providerInfo: readonly ProviderRun[],
-  nextSearch: NextSearch | null
-): ProviderMeta => {
-  const searched = new Set(providerInfo.map((run) => run.provider));
-  const latestRunMs = Math.max(
-    0,
-    ...providerInfo
-      .map((run) => new Date(run.completedAt || run.createdAt).getTime())
-      .filter((runMs) => !Number.isNaN(runMs))
-  );
-  return {
-    hasRuns: providerInfo.length > 0,
-    missingProviders:
-      nextSearch?.state === 'found'
-        ? []
-        : providerKinds.filter((provider) => !searched.has(provider)),
-    latestRunAt: latestRunMs ? new Date(latestRunMs).toISOString() : null
-  };
-};
-
-const NEXT_SEARCH_TEXT: Record<Exclude<NextSearch['state'], 'scheduled'>, string> = {
-  running: 'running now',
-  found: 'stopped (target found)',
-  expired: 'stopped (no target found in 7 days)',
-  off: 'off. Choose a Target in Settings → File sources',
-  away: 'off until the original is on this device'
-};
-
-const formatNextSearch = (next: NextSearch | null): string => {
-  if (!next) return '—';
-  if (next.state !== 'scheduled') return NEXT_SEARCH_TEXT[next.state];
-  return formatRemaining(new Date(next.at).getTime() - Date.now());
-};
 
 /** The last action of one kind and its file: another file must not show it. */
 type FileAction<State> = State & { fileId: string; loading: boolean };
@@ -290,18 +122,6 @@ export function useFileDetailController(
   } = input;
   const queryClient = useQueryClient();
   const { starsEnabled, videoSkipSeconds } = useExtraSettings();
-
-  // --- mutations -----------------------------------------------------------
-  const deleteFileMutation = useDeleteFile();
-  const confirm = useConfirm();
-  const choose = useChoose();
-  const navigate = useNavigate();
-  const dialogOpen = useDialogOpen();
-  const shortcuts = useShortcuts();
-  const starFileMutation = useStarFile();
-  const addManualTagMutation = useAddManualTag();
-  const suppressFileTagsMutation = useSuppressFileTags();
-  const { mutateAsync: refreshFileTags } = useRefreshFileTags();
   const capabilities = useDeviceProfile().data?.capabilities;
   // The app's own share sheet: the page's one opens on iPhone as a small panel pinned to the button.
   const nativeShare = capabilities?.shareSheet === true;
@@ -309,37 +129,9 @@ export function useFileDetailController(
   const trashQuery = useQuery({ queryKey: queryKeys.trash.settings(), queryFn: api.getTrashSettings });
   // Unknown counts as off, so the dialog never promises a restore that may not exist.
   const trashDays = trashQuery.data?.enabled ? trashQuery.data.days : null;
-  const {
-    actionFor: subscriptionActionFor,
-    blacklistActionFor,
-    runAction: runSubscriptionAction
-  } = useTagSubscriptionAction();
 
-  // --- core state ----------------------------------------------------------
   const [selectedFile, setSelectedFile] = useState<FileItem | null>(null);
-
-  // --- action states -------------------------------------------------------
-  const [shareState, setShareState] = useState<FetchState>({
-    loading: false,
-    error: null
-  });
-  const [starState, setStarState] = useState<FetchState>({
-    loading: false,
-    error: null
-  });
-  const [pendingStar, setPendingStar] = useState(false);
-  const pendingStarRef = useRef<{
-    fileId: string;
-    previous: { stars: number; nextStarAt: string | null };
-    timer: number;
-  } | null>(null);
-  const commitStarRef = useRef<() => void>(() => {});
-  const [deleteState, setDeleteState] = useState<FetchState>({
-    loading: false,
-    error: null
-  });
-  const [tagAction, setTagAction] =
-    useState<FileAction<{ refresh: FileTagRefreshStatus | null }> | null>(null);
+  const [shareState, setShareState] = useState<FetchState>(IDLE);
   const [scan, setScan] = useState<FileAction<FetchState> | null>(null);
   // --- provider & tags data ------------------------------------------------
   // Each comes from the open file's own query: what the neighbours already loaded shows in the
@@ -368,33 +160,13 @@ export function useFileDetailController(
   const impliedTags = tagsQuery.data?.implied ?? NO_IMPLIED_TAGS;
   const favoriteSources = tagsQuery.data?.favoriteSources;
   const favoriteSourceLinks = tagsQuery.data?.favoriteSourceLinks ?? NO_FAVORITE_SOURCES;
-  const shownTagAction = tagAction?.fileId === selectedId ? tagAction : null;
+  const tagActions = useFileTagActions(selectedId);
   // A refetch behind tags that are already on screen is not "updating".
-  const tagsLoading = tagsQuery.isLoading || shownTagAction?.loading === true;
-  const tagRefreshStatus = shownTagAction?.refresh ?? null;
-  // "Tags updated." goes away with the file it was shown on.
-  useEffect(
-    () => () =>
-      setTagAction((current) =>
-        current?.fileId === selectedId && !current.loading ? null : current
-      ),
-    [selectedId]
-  );
+  const tagsLoading = tagsQuery.isLoading || tagActions.tagActionLoading;
   const providerState = scan?.fileId === selectedId ? scan : IDLE;
-  const [tagsEditing, setTagsEditing] = useState(false);
-
-  // --- tag editor ----------------------------------------------------------
-  const [manualTagInput, setManualTagInput] = useState('');
-  const [manualTagCategory, setManualTagCategory] = useState('general');
 
   const currentVideoRef = useRef<HTMLVideoElement | null>(null);
-
-  // --- nav peek ------------------------------------------------------------
   const [navPeek, setNavPeek] = useState(false);
-
-  // ---------------------------------------------------------------------------
-  // Derived navigation values (from gallery dep)
-  // ---------------------------------------------------------------------------
 
   const activeIndex = gallery.currentIndex;
   const hasPrev = activeIndex > 0;
@@ -575,341 +347,40 @@ export function useFileDetailController(
     [onClose]
   );
 
-  // A delete is applied to the list at once and sent when the undo window
-  // closes, the same shape the star uses — there is no undelete endpoint, so
-  // not having sent it yet is what makes Undo possible at all.
-  const pendingDeleteRef = useRef<{ fileId: string; timer: number } | null>(null);
-
-  const commitDelete = useCallback(() => {
-    const pending = pendingDeleteRef.current;
-    if (!pending) return;
-    window.clearTimeout(pending.timer);
-    pendingDeleteRef.current = null;
-    setDeleteState({ loading: true, error: null });
-    deleteFileMutation
-      .mutateAsync(pending.fileId)
-      .then((result) => {
-        setDeleteState({ loading: false, error: null });
-        onDeleteSent(pending.fileId);
-        if (result.errors?.length) {
-          // The file IS deleted; these are post-delete cleanup issues. The
-          // backend prefixes each (e.g. "Unfavorite …", "Thumb delete …"), so
-          // surface them verbatim instead of mislabelling them all as a remote
-          // favorite failure.
-          toast.warning('Deleted, but some cleanup steps failed', {
-            description: result.errors.join('\n')
-          });
-        }
-      })
-      .catch((err: Error) => {
-        setDeleteState({ loading: false, error: null });
-        // The file is still on disk, so the list must show it again.
-        onFileRestored(pending.fileId);
-        toast.error('Delete failed', { description: err.message });
-      });
-  }, [deleteFileMutation, onDeleteSent, onFileRestored]);
-
-  const commitDeleteRef = useRef(commitDelete);
-  useEffect(() => {
-    commitDeleteRef.current = commitDelete;
-  }, [commitDelete]);
-
-  // Leaving the page must send the pending delete rather than drop it.
-  useEffect(() => () => commitDeleteRef.current(), []);
-
-  const undoDelete = useCallback(() => {
-    const pending = pendingDeleteRef.current;
-    if (!pending) return;
-    window.clearTimeout(pending.timer);
-    pendingDeleteRef.current = null;
-    onFileRestored(pending.fileId);
-  }, [onFileRestored]);
-
-  const onDeleteFile = useCallback(
-    async (fileId: string) => {
-      const index = gallery.files.findIndex((file) => file.id === fileId);
-      // Opened from its address, a file can sit in a page the gallery has not
-      // loaded: index stays -1 and no neighbour can open in its place.
-      const file =
-        index === -1
-          ? selectedFile?.id === fileId
-            ? selectedFile
-            : null
-          : gallery.files[index];
-      if (!file) return;
-      const confirmed = await confirm(
-        deleteFileConfirmation(
-          file.favoriteProviders,
-          booruSitesQuery.data ?? [],
-          booruSitesQuery.isSuccess,
-          trashDays
-        ),
-        {
-          title: 'Delete file',
-          confirmLabel: 'Delete',
-          destructive: true
-        }
-      );
-      if (!confirmed) return;
-      // Only one delete waits at a time: a second one sends the first.
-      commitDeleteRef.current();
-      const nextFile =
-        selectedFile?.id === fileId && index !== -1
-          ? (gallery.files[index + 1] ?? gallery.files[index - 1] ?? null)
-          : null;
-      onFileDeleted(fileId);
-      if (selectedFile?.id === fileId) {
-        if (nextFile) setSelectedFile(nextFile);
-        else closeFile();
-      }
-      const timer = window.setTimeout(
-        () => commitDeleteRef.current(),
-        DELETE_UNDO_WINDOW_MS
-      );
-      pendingDeleteRef.current = { fileId, timer };
-      toast.success(trashDays === null ? 'File deleted' : 'Moved to the trash', {
-        duration: DELETE_UNDO_WINDOW_MS,
-        action: { label: 'Undo', onClick: undoDelete }
-      });
-    },
-    [
-      selectedFile,
-      gallery,
-      closeFile,
-      confirm,
-      onFileDeleted,
-      undoDelete,
-      booruSitesQuery.data,
-      booruSitesQuery.isSuccess,
-      trashDays
-    ]
-  );
-
-  // ---------------------------------------------------------------------------
-  // openFile
-  // ---------------------------------------------------------------------------
+  const { deleteState, onDeleteFile } = usePendingDelete({
+    files: gallery.files,
+    selectedFile,
+    setSelectedFile,
+    closeFile,
+    sites: booruSitesQuery.data ?? [],
+    sitesKnown: booruSitesQuery.isSuccess,
+    trashDays,
+    onFileDeleted,
+    onDeleteSent,
+    onFileRestored
+  });
+  const { starState, pendingStar, onGiveStar, onUndoStar } = usePendingStar(selectedFile, setSelectedFile);
+  const selectTag = useSelectFileTag(closeFile);
 
   const openFile = useCallback((file: FileItem) => {
     setSelectedFile(file);
   }, []);
 
-
-  // ---------------------------------------------------------------------------
-  // Handlers
-  // ---------------------------------------------------------------------------
-
-  // A star is held locally for STAR_UNDO_WINDOW_MS before it is sent, which
-  // is what makes "Undo" possible without an undo endpoint (and without a way
-  // to bypass the server-side cooldown).
-  const commitStar = useCallback(() => {
-    const pending = pendingStarRef.current;
-    if (!pending) return;
-    window.clearTimeout(pending.timer);
-    pendingStarRef.current = null;
-    setPendingStar(false);
-    setStarState({ loading: true, error: null });
-    starFileMutation
-      .mutateAsync(pending.fileId)
-      .then((resp) => {
-        setSelectedFile((prev) =>
-          prev && prev.id === pending.fileId
-            ? {
-                ...prev,
-                stars: resp.stars,
-                nextStarAt: resp.nextStarAt
-              }
-            : prev
-        );
-        setStarState({ loading: false, error: null });
-      })
-      .catch((err: Error) => {
-        setSelectedFile((prev) =>
-          prev && prev.id === pending.fileId
-            ? { ...prev, ...pending.previous }
-            : prev
-        );
-        notifyActionError('Could not give the star', err);
-        setStarState({ loading: false, error: null });
-      });
-  }, [starFileMutation]);
-
-  useEffect(() => {
-    commitStarRef.current = commitStar;
-  }, [commitStar]);
-
-  // Leaving the file (swipe, close, unmount) must send the pending star
-  // rather than drop it silently.
-  useEffect(() => {
-    if (
-      pendingStarRef.current &&
-      pendingStarRef.current.fileId !== selectedFile?.id
-    ) {
-      commitStarRef.current();
+  const keyHandlers = useMemo(() => ({
+    prev: () => gallery.goRelative(-1),
+    next: () => gallery.goRelative(1),
+    close: () => (mediaFullscreen ? onFullscreenChange(false) : closeFile()),
+    fullscreen: () => onFullscreenChange(!mediaFullscreen),
+    voteUp: starsEnabled ? onGiveStar : undefined,
+    delete: () => {
+      if (selectedFile) void onDeleteFile(selectedFile.id);
     }
-  }, [selectedFile?.id]);
-
-  useEffect(() => () => commitStarRef.current(), []);
-
-  const onGiveStar = useCallback(
-    () => {
-      if (!selectedFile || pendingStarRef.current) return;
-      if (!canGiveStar(selectedFile, Date.now())) return;
-      const fileId = selectedFile.id;
-      const previous = {
-        stars: selectedFile.stars,
-        nextStarAt: selectedFile.nextStarAt
-      };
-      setStarState({ loading: false, error: null });
-      setSelectedFile((prev) =>
-        prev && prev.id === fileId
-          ? {
-              ...prev,
-              stars: prev.stars + 1,
-              nextStarAt: new Date(Date.now() + STAR_COOLDOWN_MS).toISOString()
-            }
-          : prev
-      );
-      const timer = window.setTimeout(
-        () => commitStarRef.current(),
-        STAR_UNDO_WINDOW_MS
-      );
-      pendingStarRef.current = { fileId, previous, timer };
-      setPendingStar(true);
-    },
-    [selectedFile]
-  );
-
-  const onUndoStar = useCallback(() => {
-    const pending = pendingStarRef.current;
-    if (!pending) return;
-    window.clearTimeout(pending.timer);
-    pendingStarRef.current = null;
-    setPendingStar(false);
-    setSelectedFile((prev) =>
-      prev && prev.id === pending.fileId
-        ? { ...prev, ...pending.previous }
-        : prev
-    );
-  }, []);
-
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (!selectedFile) return;
-      // A dialog owns the keyboard while it is up: without this, Esc would
-      // dismiss the dialog and close the file behind it in one press.
-      if (dialogOpen || dialogOwnsKey(e)) return;
-      if (!isBindableEvent(e)) return;
-      if (
-        targetOwnsKey(e.target instanceof HTMLElement ? e.target : null, e.key)
-      ) {
-        return;
-      }
-      const action = actionForKey(shortcuts, 'detail', e.key);
-      if (!action) return;
-      if (action === 'playPause') {
-        // Swallow the key only when there was a video to toggle: on a
-        // picture, space must still scroll the panel.
-        if (togglePlayback(currentVideoRef.current)) e.preventDefault();
-        return;
-      }
-      e.preventDefault();
-      if (action === 'prev') {
-        gallery.goRelative(-1);
-      } else if (action === 'next') {
-        gallery.goRelative(1);
-      } else if (action === 'close') {
-        if (mediaFullscreen) {
-          onFullscreenChange(false);
-        } else {
-          closeFile();
-        }
-      } else if (action === 'fullscreen') {
-        onFullscreenChange(!mediaFullscreen);
-      } else if (action === 'voteUp') {
-        if (starsEnabled) onGiveStar();
-      } else if (action === 'delete') {
-        void onDeleteFile(selectedFile.id);
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [
-    selectedFile,
-    gallery,
-    mediaFullscreen,
-    closeFile,
-    onDeleteFile,
-    onFullscreenChange,
-    shortcuts,
-    dialogOpen,
-    onGiveStar,
-    starsEnabled
-  ]);
+  }), [gallery, mediaFullscreen, onFullscreenChange, closeFile, starsEnabled, onGiveStar, selectedFile, onDeleteFile]);
+  useDetailKeyboard(Boolean(selectedFile), currentVideoRef, keyHandlers);
 
   const onDownloadFile = useCallback(async () => {
     if (!selectedFile) return;
-    const fileName = selectedFileName || `file-${selectedFile.id}`;
-    const url = api.getFileContentUrl(selectedFile.id, { download: true });
-    setShareState({ loading: true, error: null });
-    if (nativeShare) {
-      try {
-        await api.shareFileNatively(selectedFile.id);
-        setShareState({ loading: false, error: null });
-      } catch (err) {
-        setShareState({ loading: false, error: (err as Error).message });
-      }
-      return;
-    }
-    try {
-      const blob = await api.getFileContentBlob(selectedFile.id, {
-        download: true
-      });
-      const file = new File([blob], fileName, {
-        type: blob.type || guessMimeType(fileName)
-      });
-      // A short read still resolves — the receiving app then gets a file it
-      // cannot open. Better to hand the URL to the browser's own downloader
-      // than to share a truncated video.
-      const truncated =
-        selectedFile.sizeBytes > 0 && blob.size !== selectedFile.sizeBytes;
-      if (truncated) {
-        triggerDownload(url, fileName);
-        setShareState({
-          loading: false,
-          error: `Incomplete download (${blob.size} of ${selectedFile.sizeBytes} bytes)`
-        });
-        return;
-      }
-      if (navigator.canShare?.({ files: [file] })) {
-        // Released before the sheet opens, not after: on iOS the promise
-        // below can stay pending for good once the page is backgrounded by
-        // the app the user picked, which left the button disabled until the
-        // browser was restarted (issue #303). Nothing after this point needs
-        // the button held anyway — the sheet is the progress indicator.
-        setShareState({ loading: false, error: null });
-        try {
-          // No `title`/`text`: apps that accept both attach the file *and*
-          // post the title as a separate message.
-          await navigator.share({ files: [file] });
-          return;
-        } catch (shareErr) {
-          if (
-            shareErr instanceof DOMException &&
-            shareErr.name === 'AbortError'
-          ) {
-            return;
-          }
-          // share failed — fall through to download
-        }
-      }
-      const blobUrl = URL.createObjectURL(file);
-      triggerDownload(blobUrl, fileName);
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
-      setShareState({ loading: false, error: null });
-    } catch (err) {
-      triggerDownload(url, fileName);
-      setShareState({ loading: false, error: (err as Error).message });
-    }
+    await shareOrDownloadFile(selectedFile, selectedFileName || `file-${selectedFile.id}`, nativeShare, setShareState);
   }, [nativeShare, selectedFile, selectedFileName]);
 
   const onRunAllProviders = useCallback(async () => {
@@ -938,120 +409,6 @@ export function useFileDetailController(
       current?.fileId === selectedId ? { ...current, loading: false, error } : current
     );
   }, [selectedId, queryClient]);
-
-  const runTagAction = useCallback(
-    async (fileId: string, action: (onStatus: (refresh: FileTagRefreshStatus) => void) => Promise<unknown>) => {
-      const change = (next: { loading: boolean } | { refresh: FileTagRefreshStatus }) =>
-        setTagAction((current) => (current?.fileId === fileId ? { ...current, ...next } : current));
-      setTagAction({ fileId, loading: true, refresh: null });
-      try {
-        await action((refresh) => change({ refresh }));
-      } catch (err) {
-        notifyActionError('Could not update the tags', err);
-      }
-      change({ loading: false });
-    },
-    []
-  );
-
-  const refreshTags = useCallback(async () => {
-    if (!selectedId) return;
-    await runTagAction(selectedId, (onStatus) =>
-      refreshFileTags({ fileId: selectedId, onStatus })
-    );
-  }, [selectedId, refreshFileTags, runTagAction]);
-
-  const addManualTag = useCallback(async () => {
-    if (!selectedId) return;
-    const value = manualTagInput.trim();
-    if (!value) return;
-    await runTagAction(selectedId, async () => {
-      await addManualTagMutation.mutateAsync({
-        fileId: selectedId,
-        tag: value,
-        category: manualTagCategory
-      });
-      setManualTagInput('');
-    });
-  }, [
-    selectedId,
-    manualTagInput,
-    manualTagCategory,
-    addManualTagMutation,
-    runTagAction
-  ]);
-
-  const removeTag = useCallback(
-    async (entry: TagEntry) => {
-      if (!selectedId) return;
-      // The pill shows one name but can stand for several stored tags, and
-      // taking five away on one click without saying so reads as a bug. The
-      // dialog names every one it is about to remove.
-      const confirmed = await confirm(
-        'Remove this tag from this file? The tags refresh button brings it back.',
-        {
-          title: 'Remove tag',
-          confirmLabel: 'Remove',
-          destructive: true,
-          details: entry.originals.join(', ')
-        }
-      );
-      if (!confirmed) return;
-      await runTagAction(selectedId, () =>
-        suppressFileTagsMutation.mutateAsync({
-          fileId: selectedId,
-          tags: [entry.tag]
-        })
-      );
-    },
-    [selectedId, suppressFileTagsMutation, confirm, runTagAction]
-  );
-
-  /**
-   * Runs the gallery search off a tag pill. Search adds the tag to whatever
-   * is already in the box rather than replacing it: a query is built one
-   * pill at a time, and clearing it is what the box itself is for (#307).
-   */
-  const selectTag = useCallback(
-    async (tag: string, category: string) => {
-      const mode = await choose('', {
-        title: tag,
-        copyTitle: true,
-        actions: [
-          { value: 'search', label: 'Search tag' },
-          { value: 'explore', label: 'Search tag in Explore' },
-          subscriptionActionFor(tag),
-          blacklistActionFor(tag)
-        ]
-      });
-      if (!mode) return;
-      if (mode === 'explore') {
-        // Pushed, not replaced: Back returns to this file.
-        useExploreUiStore.getState().setPendingSearch(tag);
-        void navigate({ to: '/app/explore', search: { post: undefined } });
-        return;
-      }
-      if (mode !== 'search') {
-        await runSubscriptionAction(mode, tag, category);
-        return;
-      }
-      const next = appendTagTerm(
-        useGalleryUiStore.getState().galleryTagInput,
-        tag
-      );
-      useGalleryUiStore.getState().setGalleryTagInput(next);
-      useGalleryUiStore.getState().setGalleryTagQuery(next);
-      closeFile();
-    },
-    [
-      blacklistActionFor,
-      choose,
-      closeFile,
-      navigate,
-      runSubscriptionAction,
-      subscriptionActionFor
-    ]
-  );
 
   const onFileKept = useCallback((fileId: string, locationType: FileItem['locationType']) => {
     setSelectedFile((prev) =>
@@ -1151,22 +508,22 @@ export function useFileDetailController(
       starState,
       deleteState,
       tagsLoading,
-      tagRefreshStatus,
+      tagRefreshStatus: tagActions.tagRefreshStatus,
       providerState,
 
       tagGroups,
       impliedTags,
       tagSourceSummary,
-      tagsEditing,
-      manualTagInput,
-      manualTagCategory,
-      onManualTagInputChange: (value: string) => setManualTagInput(value),
-      onManualTagCategoryChange: (value: string) => setManualTagCategory(value),
-      onAddManualTag: () => void addManualTag(),
-      onToggleTagsEditing: () => setTagsEditing((current) => !current),
-      onRemoveTag: (entry: TagEntry) => void removeTag(entry),
+      tagsEditing: tagActions.tagsEditing,
+      manualTagInput: tagActions.manualTagInput,
+      manualTagCategory: tagActions.manualTagCategory,
+      onManualTagInputChange: tagActions.setManualTagInput,
+      onManualTagCategoryChange: tagActions.setManualTagCategory,
+      onAddManualTag: () => void tagActions.addManualTag(),
+      onToggleTagsEditing: tagActions.toggleTagsEditing,
+      onRemoveTag: (entry: TagEntry) => void tagActions.removeTag(entry),
       onSelectTag: (tag: string, category: string) => void selectTag(tag, category),
-      onRefreshTags: () => void refreshTags(),
+      onRefreshTags: () => void tagActions.refreshTags(),
 
       providerHighlights,
       favoriteSourceLinks,
@@ -1206,18 +563,12 @@ export function useFileDetailController(
     starState,
     deleteState,
     tagsLoading,
-    tagRefreshStatus,
     providerState,
     tagGroups,
     impliedTags,
     tagSourceSummary,
-    tagsEditing,
-    manualTagInput,
-    manualTagCategory,
-    addManualTag,
-    removeTag,
+    tagActions,
     selectTag,
-    refreshTags,
     providerHighlights,
     favoriteSourceLinks,
     providerMeta,
