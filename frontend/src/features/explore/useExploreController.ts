@@ -1,18 +1,20 @@
 import { useLocation, useNavigate } from '@tanstack/react-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import { readExploreQuery } from './exploreSnapshot';
 import { explorePostKey } from './navSequence';
 import { shiftAnchor, todayIso } from './popularPeriod';
-import { useRememberSearch } from './recentSearches';
 import { stackDuplicates } from './stackDuplicates';
+import { useDisabledSites } from './useDisabledSites';
 import { useExploreDetailRoute } from './useExploreDetailRoute';
 import { useExplorePostActions } from './useExplorePostActions';
 import { useExploreResults } from './useExploreResults';
+import { useExploreSearch } from './useExploreSearch';
 import { useExploreSequence } from './useExploreSequence';
 import { useExploreSites } from './useExploreSites';
-import { useOpenPostLink } from './useOpenPostLink';
+import { useHistoryFilter } from './useHistoryFilter';
 import { useTagSubscriptionAction } from './useTagSubscriptionAction';
+import { useUnreadFilter } from './useUnreadFilter';
 
 import {
   type ExploreFeed,
@@ -21,15 +23,7 @@ import {
   type ExploreWindow
 } from '@/api';
 import { useChoose } from '@/components/confirm-dialog';
-import { appendTagTerm, TAG_SEARCH_DELAY_MS } from '@/features/library/tagInputTokens';
-import {
-  queueRead,
-  rememberReadPosts
-} from '@/features/read-marks/readQueue';
-import {
-  readUnreadOnly,
-  writeUnreadOnly
-} from '@/features/read-marks/unreadOnly';
+import { appendTagTerm } from '@/features/library/tagInputTokens';
 import { effectiveBlacklist } from '@/features/settings/blacklist';
 import {
   EXPLORE_SCROLL_KEY,
@@ -72,12 +66,7 @@ export function useExploreController({
    * search on screen, so the search has to be right before anything asks.
    */
   const resumed = readExploreQuery();
-  const [tagInput, setTagInput] = useState(resumed?.tagInput ?? '');
-  const [tagQuery, setTagQuery] = useState(resumed?.tagQuery ?? '');
-  // History has its own filters: an Explore search left in the box must not narrow it.
-  const [historyTagInput, setHistoryTagInput] = useState('');
-  const [historyTags, setHistoryTags] = useState('');
-  const [historyPeriod, setHistoryPeriod] = useState<ExploreWindow>('all');
+  const history = useHistoryFilter();
   const subscriptionsAvailable = capabilities?.subscriptions !== false;
   const navigate = useNavigate();
   const location = useLocation();
@@ -91,17 +80,9 @@ export function useExploreController({
   const [popularDate, setPopularDate] = useState<string>(
     () => resumed?.popularDate ?? todayIso()
   );
-  const [disabledSiteIds, setDisabledSiteIds] = useState<Set<string>>(
-    () => new Set(resumed?.disabledSiteIds ?? [])
+  const { disabledSiteIds, toggleSite, enableAllSites } = useDisabledSites(
+    resumed?.disabledSiteIds
   );
-  /**
-   * Hide posts already shown. Kept in this component rather than the snapshot
-   * because it is a lasting preference, not part of one search.
-   */
-  const [unreadOnly, setUnreadOnly] = useState(() => readUnreadOnly('explore'));
-  // History is the read posts themselves: hiding them would leave nothing.
-  const effectiveUnreadOnly =
-    readTrackingEnabled && unreadOnly && sort !== 'history';
   const {
     actionFor: subscriptionActionFor,
     blacklistActionFor,
@@ -113,6 +94,24 @@ export function useExploreController({
   const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(null);
   const poolContext = useExploreUiStore((state) => state.poolContext);
   const setPoolContext = useExploreUiStore((state) => state.setPoolContext);
+  const { unreadOnly: effectiveUnreadOnly, toggleUnreadOnly } = useUnreadFilter({
+    readTrackingEnabled,
+    sort,
+    posts,
+    selectedPost
+  });
+
+  const showLinkedPost = useCallback(
+    (post: ExplorePost) => {
+      // Opened like a result, so its own history entry is pushed and Back returns here.
+      setPoolContext(null);
+      useExploreUiStore.getState().setExcursionNav(null);
+      setSelectedPost(post);
+    },
+    [setPoolContext]
+  );
+  const { tagInput, setTagInput, tagQuery, setTagQuery, submitSearch, searchNow, rememberSearch } =
+    useExploreSearch({ resumed, feed, onExploreRoute, showLinkedPost });
 
   const {
     searchableSites,
@@ -204,8 +203,8 @@ export function useExploreController({
     exploreStackDuplicates,
     duplicatesAvailable,
     favoriteEveryMatchedCopy,
-    historyTags,
-    historyPeriod,
+    historyTags: history.historyTags,
+    historyPeriod: history.historyPeriod,
     hiddenTags,
     siteById,
     sitesReady,
@@ -220,59 +219,6 @@ export function useExploreController({
         ? null
         : { kind: 'list', key: EXPLORE_SCROLL_KEY }
   );
-
-  const showLinkedPost = useCallback(
-    (post: ExplorePost) => {
-      // Opened like a result, so its own history entry is pushed and Back returns here.
-      setPoolContext(null);
-      useExploreUiStore.getState().setExcursionNav(null);
-      setSelectedPost(post);
-    },
-    [setPoolContext]
-  );
-  const openPostLink = useOpenPostLink(showLinkedPost);
-  /**
-   * Searches for `value`, or opens the post when it is a link to one. The box goes back to the
-   * current search, so the link never becomes a filter and closing the post returns to the
-   * results as they were.
-   */
-  const applySearch = useCallback(
-    (value: string) => {
-      const link = openPostLink(value);
-      if (link === 'search') setTagQuery(value.trim());
-      else if (link === 'opened') setTagInput(tagQuery);
-    },
-    [openPostLink, tagQuery]
-  );
-  const rememberSearch = useRememberSearch();
-  const submitSearch = useCallback(() => {
-    rememberSearch(tagInput);
-    applySearch(tagInput);
-  }, [applySearch, rememberSearch, tagInput]);
-  const searchNow = useCallback(
-    (value: string) => {
-      rememberSearch(value);
-      setTagInput(value);
-      applySearch(value);
-    },
-    [applySearch, rememberSearch]
-  );
-
-  // Remote search is costlier than the local gallery query, but it should
-  // still behave like the same control. Abort handling in reload ensures a
-  // slower older search cannot replace a newer one.
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      applySearch(tagInput);
-    }, TAG_SEARCH_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [applySearch, tagInput]);
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setHistoryTags(historyTagInput.trim().toLowerCase());
-    }, TAG_SEARCH_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [historyTagInput]);
 
   /**
    * Runs the explore search off a tag pill. Same two actions as the gallery,
@@ -303,7 +249,7 @@ export function useExploreController({
       // A search belongs to Explore, and the feeds have none.
       if (feed) void navigate({ to: '/app/explore', replace: true, search: {} });
     },
-    [blacklistActionFor, choose, feed, navigate, runSubscriptionAction, subscriptionActionFor, subscriptionsAvailable, tagInput]
+    [blacklistActionFor, choose, feed, navigate, runSubscriptionAction, setTagInput, setTagQuery, subscriptionActionFor, subscriptionsAvailable, tagInput]
   );
 
   // Switching scale keeps the date the user is looking at, so going from a
@@ -315,17 +261,6 @@ export function useExploreController({
       ),
     [popularWindow]
   );
-
-  const enableAllSites = useCallback(() => setDisabledSiteIds(new Set()), []);
-
-  const toggleSite = useCallback((siteId: string) => {
-    setDisabledSiteIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(siteId)) next.delete(siteId);
-      else next.add(siteId);
-      return next;
-    });
-  }, []);
 
   const updateReturnAnchor = useCallback(
     (post: ExplorePost) =>
@@ -357,29 +292,6 @@ export function useExploreController({
       loadEarly: sort !== 'subscribed'
     });
 
-  const toggleUnreadOnly = useCallback(() => {
-    if (!readTrackingEnabled) return;
-    setUnreadOnly((previous) => {
-      writeUnreadOnly('explore', !previous);
-      return !previous;
-    });
-  }, [readTrackingEnabled]);
-
-  useEffect(() => {
-    if (readTrackingEnabled) rememberReadPosts(posts);
-  }, [posts, readTrackingEnabled]);
-  useEffect(() => {
-    if (readTrackingEnabled && selectedPost) rememberReadPosts([selectedPost]);
-  }, [readTrackingEnabled, selectedPost]);
-
-  // Looking at a post counts as reading it even while the filter is off. The
-  // selection catches deep links, back, arrows and swipes, not only card clicks.
-  const selectedPostKey = selectedPost ? explorePostKey(selectedPost) : null;
-  useEffect(() => {
-    if (!readTrackingEnabled || !selectedPostKey) return;
-    queueRead('post', selectedPostKey);
-  }, [readTrackingEnabled, selectedPostKey]);
-
   const {
     openPost,
     openExcursion,
@@ -408,24 +320,6 @@ export function useExploreController({
     rememberSearch
   });
 
-  const pendingSearch = useExploreUiStore((state) => state.pendingSearch);
-  const setPendingSearch = useExploreUiStore(
-    (state) => state.setPendingSearch
-  );
-
-  // A search handed over from the gallery replaces the one on screen. The feeds
-  // have no search box, so it shows in Explore. An empty one (Explore tapped
-  // again in the menu) only clears the search.
-  useEffect(() => {
-    if (!onExploreRoute || pendingSearch === null) return;
-    setPendingSearch(null);
-    setTagInput(pendingSearch);
-    setTagQuery(pendingSearch);
-    if (pendingSearch && feed) {
-      void navigate({ to: '/app/explore', replace: true, search: {} });
-    }
-  }, [feed, navigate, onExploreRoute, pendingSearch, setPendingSearch]);
-
   return {
     sitesLoading: !sitesReady,
     searchableSites,
@@ -449,15 +343,11 @@ export function useExploreController({
     toggleUnreadOnly,
     readHidden,
 
-    historyTagInput,
-    setHistoryTagInput,
-    /** Applies the History tag box now, without waiting for typing to settle. */
-    searchHistoryNow: (value: string) => {
-      setHistoryTagInput(value);
-      setHistoryTags(value.trim().toLowerCase());
-    },
-    historyPeriod,
-    setHistoryPeriod,
+    historyTagInput: history.historyTagInput,
+    setHistoryTagInput: history.setHistoryTagInput,
+    searchHistoryNow: history.searchHistoryNow,
+    historyPeriod: history.historyPeriod,
+    setHistoryPeriod: history.setHistoryPeriod,
     removeFromHistory,
 
     sort,
