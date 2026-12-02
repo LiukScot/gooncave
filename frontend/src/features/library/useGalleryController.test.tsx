@@ -250,3 +250,24 @@ it('gives the file after the last loaded one as soon as its page loads', async (
   });
   expect(next).toMatchObject({ id: 'f200' });
 });
+
+it('shows nothing, without asking, when photos and videos are both off', async () => {
+  const asked = vi.fn((): string[] => ['a']);
+  open(asked);
+  await shows('a');
+  const before = asked.mock.calls.length;
+  act(() => ctl.viewProps.onFilterChange({ photos: false, videos: false }));
+  await shows('');
+  expect(asked).toHaveBeenCalledTimes(before);
+  expect(ctl.viewProps.galleryPageState).toEqual({ loading: false, error: null });
+});
+
+it('says why a page could not load', async () => {
+  open(() => {
+    throw new Error('The library is not reachable');
+  });
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(ctl.viewProps.galleryPageState).toEqual({ loading: false, error: 'The library is not reachable' });
+  });
+});

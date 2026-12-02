@@ -3,28 +3,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { fetchGalleryFiles, fillToDepth, type GalleryRequest } from './galleryFetch';
-import { EMPTY_LIST, buildGalleryCacheKey, mediaFilter, nextGalleryList, withoutFiles, type GalleryList } from './galleryList';
-import { GALLERY_PAGE_SIZE, rememberGalleryList, resetFetchLimit } from './galleryPaging';
+import { EMPTY_LIST, nextGalleryList, withoutFiles, type GalleryList } from './galleryList';
+import { pageWindow, rememberGalleryList } from './galleryPaging';
 import type {
   FetchState,
   GallerySort,
   GalleryViewProps
 } from './GalleryView';
 import { useDuplicateGroups } from './useDuplicateGroups';
+import { useGalleryQuery } from './useGalleryQuery';
 import { useHiddenFiles } from './useHiddenFiles';
+import { useLoadMoreSentinel } from './useLoadMoreSentinel';
 
 import { api, type BooruSite, type DeviceProfile, type FileItem } from '@/api';
 import { useOpenPostOverGallery } from '@/features/explore/useOpenBooruPost';
 import { useTagSearchBox } from '@/features/explore/useTagSearchBox';
-import { applyBlacklistToQuery } from '@/features/settings/blacklist';
 import { useBooruSites } from '@/hooks/booru-sites';
-import { useBlacklistSettings, useExtraSettings } from '@/hooks/settings';
-import { useOnline } from '@/lib/online';
-import { makeRandomSeed, useGalleryUiStore } from '@/stores/galleryUiStore';
-
-// ---------------------------------------------------------------------------
-// Public types
-// ---------------------------------------------------------------------------
+import { useExtraSettings } from '@/hooks/settings';
+import { makeRandomSeed } from '@/stores/galleryUiStore';
 
 export type GalleryControllerInput = {
   /** Local device profile; null before the core is ready. */
@@ -82,10 +78,6 @@ export type GalleryControllerOutput = {
   restoreFileToGallery: (fileId: string) => void;
 };
 
-// ---------------------------------------------------------------------------
-// Hook
-// ---------------------------------------------------------------------------
-
 // One empty list for every render: a new one would restack and re-render every card.
 const NO_SITES: BooruSite[] = [];
 
@@ -96,11 +88,15 @@ export function useGalleryController(
 
   const { starsEnabled, maxGridColumns } = useExtraSettings();
   const sourceSites = useBooruSites({ enabled: !!authUser }).data ?? NO_SITES;
-  const blacklist = useBlacklistSettings();
-
-  // -------------------------------------------------------------------------
-  // State
-  // -------------------------------------------------------------------------
+  const query = useGalleryQuery();
+  const {
+    cacheKey,
+    request,
+    location: galleryLocation,
+    sort: gallerySort,
+    setSort: setGallerySort,
+    setRandomSeed
+  } = query;
 
   const [galleryList, setGalleryList] = useState(EMPTY_LIST);
   /** Lists already loaded, by buildGalleryCacheKey; new ones go through rememberGalleryList. */
@@ -138,82 +134,22 @@ export function useGalleryController(
     galleryFiles.length > 0
   );
   const resetDuplicates = duplicates.reset;
-  const gallerySort = useGalleryUiStore((state) => state.gallerySort);
-  const galleryFilters = useGalleryUiStore((state) => state.galleryFilters);
-  const galleryRandomSeed = useGalleryUiStore(
-    (state) => state.galleryRandomSeed
-  );
-  const galleryTagInput = useGalleryUiStore((state) => state.galleryTagInput);
-  const galleryTagQuery = useGalleryUiStore((state) => state.galleryTagQuery);
-  // The blacklist rides along inside the tag query rather than filtering the
-  // results here: the server already knows how to exclude terms, and going
-  // through the query keeps `total` and the page cache honest.
-  const searchTagQuery = useMemo(
-    () =>
-      blacklist.applyToGallery
-        ? applyBlacklistToQuery(galleryTagQuery, blacklist.tags)
-        : galleryTagQuery,
-    [blacklist.applyToGallery, blacklist.tags, galleryTagQuery]
-  );
-
-  const setGallerySort = useGalleryUiStore((state) => state.setGallerySort);
-  const setGalleryFilters = useGalleryUiStore(
-    (state) => state.setGalleryFilters
-  );
-  const setGalleryRandomSeed = useGalleryUiStore(
-    (state) => state.setGalleryRandomSeed
-  );
-  const setGalleryTagInput = useGalleryUiStore(
-    (state) => state.setGalleryTagInput
-  );
-  const setGalleryTagQuery = useGalleryUiStore(
-    (state) => state.setGalleryTagQuery
-  );
-
-  // -------------------------------------------------------------------------
-  // Refs
-  // -------------------------------------------------------------------------
 
   /** Stable closure refs for the callbacks below (avoids stale closures) */
   const galleryFilesRef = useRef<FileItem[]>([]);
   const galleryListRef = useRef(EMPTY_LIST);
-
   /** Boolean lock — prevents parallel page loads */
   const galleryLoadingRef = useRef(false);
-
   /** Tracks in-flight fetch: id for stale-response detection, controller to abort */
   const galleryRequestRef = useRef<{
     id: number;
     controller: AbortController | null;
   }>({ id: 0, controller: null });
 
-  /** IntersectionObserver sentinel for infinite scroll */
-  const galleryLoadMoreRef = useRef<HTMLDivElement | null>(null);
-
-  // -------------------------------------------------------------------------
-  // Derived values
-  // -------------------------------------------------------------------------
-
-  const galleryMediaFilter = mediaFilter(galleryFilters);
-  const online = useOnline();
-  const galleryLocation = galleryFilters.downloaded || !online ? 'LOCAL' : undefined;
-  const galleryFilterKey = `${galleryMediaFilter}:${galleryLocation ?? 'ALL'}`;
-  const cacheKey = buildGalleryCacheKey({
-    sort: gallerySort,
-    tagQuery: searchTagQuery,
-    randomSeed: galleryRandomSeed,
-    filterKey: galleryFilterKey
-  });
   const [galleryFilesLocation, setGalleryFilesLocation] = useState(galleryLocation);
   const lastLocationRef = useRef(galleryLocation);
 
-  const galleryCountText = galleryTotal
-    ? `${galleryTotal}`
-    : `${galleryFiles.length}`;
-
-  // -------------------------------------------------------------------------
-  // Stable-closure sync effects (verbatim from App.tsx)
-  // -------------------------------------------------------------------------
+  const galleryCountText = `${galleryTotal || galleryFiles.length}`;
 
   useEffect(() => {
     galleryFilesRef.current = galleryFiles;
@@ -232,22 +168,15 @@ export function useGalleryController(
     [cacheKey]
   );
 
-  // -------------------------------------------------------------------------
-  // Core fetch — loadGalleryPage (verbatim from App.tsx)
-  // -------------------------------------------------------------------------
-
   const loadGalleryPage = useCallback(
     async (options: { reset?: boolean; preserveOrder?: boolean } = {}) => {
       if (galleryLoadingRef.current && !options.reset) return;
-      if (options.reset && galleryRequestRef.current.controller) {
-        galleryRequestRef.current.controller.abort();
-      }
+      if (options.reset) galleryRequestRef.current.controller?.abort();
       const requestId = galleryRequestRef.current.id + 1;
       const controller = new AbortController();
       galleryRequestRef.current = { id: requestId, controller };
       dropSentDeletes();
-      // Photos and videos both off: the answer is known, and no request can ask for it.
-      if (galleryMediaFilter === 'NONE') {
+      if (!request) {
         galleryLoadingRef.current = false;
         setGalleryList(EMPTY_LIST);
         setGalleryFilesLocation(galleryLocation);
@@ -257,35 +186,22 @@ export function useGalleryController(
       galleryLoadingRef.current = true;
       const cached = galleryCacheRef.current.get(cacheKey);
       if (options.reset && cached) setGalleryList(cached);
-      // The server may delete the hidden files before it answers, which moves the next page
-      // back by as many places. Until then the page starts with files already loaded.
-      const offset = options.reset
-        ? 0
-        : Math.max(0, loadedList().offset - hiddenFilesRef.current.size);
-      // A reset over a cached list is a refresh of what the reader is already
-      // looking at, so it asks back to the depth that list reached rather
-      // than for a single page (issue #304).
-      const limit = options.reset
-        ? resetFetchLimit(cached?.offset ?? 0)
-        : GALLERY_PAGE_SIZE;
+      const { offset, limit } = pageWindow(Boolean(options.reset), {
+        cachedOffset: cached?.offset ?? 0,
+        loadedOffset: loadedList().offset,
+        hidden: hiddenFilesRef.current.size
+      });
       setGalleryPageState({ loading: true, error: null });
-      const request: GalleryRequest = {
-        sort: gallerySort,
-        tagQuery: searchTagQuery,
-        seed: gallerySort === 'random' ? galleryRandomSeed : undefined,
-        mediaType: galleryMediaFilter === 'ALL' ? undefined : galleryMediaFilter,
-        location: galleryLocation,
-        signal: controller.signal
-      };
+      const pageRequest: GalleryRequest = { ...request, signal: controller.signal };
       const isCurrent = () => requestId === galleryRequestRef.current.id;
       try {
-        const data = await fetchGalleryFiles(request, limit, offset);
+        const data = await fetchGalleryFiles(pageRequest, limit, offset);
         if (!isCurrent()) return;
         const nextFiles = data.files;
         const total = data.total ?? nextFiles.length;
         if (options.preserveOrder && cached) {
           const depth = Math.min(total, cached.offset + Math.max(0, total - cached.total));
-          if (!(await fillToDepth(request, nextFiles, depth, isCurrent))) return;
+          if (!(await fillToDepth(pageRequest, nextFiles, depth, isCurrent))) return;
         }
         // Read again: a star given while the page loaded changed the kept list.
         const list = nextGalleryList({
@@ -300,32 +216,14 @@ export function useGalleryController(
         rememberGalleryList(galleryCacheRef.current, cacheKey, list);
         setGalleryPageState({ loading: false, error: null });
       } catch (err) {
-        if (requestId !== galleryRequestRef.current.id) return;
-        if ((err as Error).name === 'AbortError') {
-          setGalleryPageState({ loading: false, error: null });
-          return;
-        }
-        setGalleryPageState({
-          loading: false,
-          error: (err as Error).message
-        });
+        if (!isCurrent()) return;
+        const aborted = (err as Error).name === 'AbortError';
+        setGalleryPageState({ loading: false, error: aborted ? null : (err as Error).message });
       } finally {
-        if (requestId === galleryRequestRef.current.id) {
-          galleryLoadingRef.current = false;
-        }
+        if (isCurrent()) galleryLoadingRef.current = false;
       }
     },
-    [
-      cacheKey,
-      dropSentDeletes,
-      hiddenFilesRef,
-      galleryLocation,
-      galleryMediaFilter,
-      galleryRandomSeed,
-      gallerySort,
-      loadedList,
-      searchTagQuery
-    ]
+    [cacheKey, dropSentDeletes, hiddenFilesRef, galleryLocation, loadedList, request]
   );
 
   // -------------------------------------------------------------------------
@@ -333,10 +231,10 @@ export function useGalleryController(
   // -------------------------------------------------------------------------
 
   const applyTagSearch = useTagSearchBox({
-    input: galleryTagInput,
-    query: galleryTagQuery,
-    setInput: setGalleryTagInput,
-    setQuery: setGalleryTagQuery,
+    input: query.tagInput,
+    query: query.tagQuery,
+    setInput: query.setTagInput,
+    setQuery: query.setTagQuery,
     openPost: useOpenPostOverGallery()
   });
 
@@ -345,7 +243,7 @@ export function useGalleryController(
   // behind and the Map grows unbounded over a long session.
   useEffect(() => {
     galleryCacheRef.current.clear();
-  }, [galleryFilterKey]);
+  }, [query.filterKey]);
 
   // The controller outlives the gallery page, so arriving on it is what
   // refetches: files added meanwhile (a favorite, a sync) show up on return.
@@ -354,7 +252,7 @@ export function useGalleryController(
     if (!onGalleryRoute) return;
     // The blacklist decides what the query excludes, so fetching before it
     // lands would paint a page of files it exists to hide.
-    if (!blacklist.loaded) return;
+    if (!query.ready) return;
     const cached = galleryCacheRef.current.get(cacheKey);
     if (cached) setGalleryList(cached);
     else if (lastLocationRef.current === galleryLocation) setGalleryList(EMPTY_LIST);
@@ -366,32 +264,14 @@ export function useGalleryController(
   }, [
     authUser,
     onGalleryRoute,
-    blacklist.loaded,
+    query.ready,
     cacheKey,
     galleryLocation,
     loadGalleryPage
   ]);
 
-  // Persist sort to localStorage (verbatim via applyGallerySort below)
-  // The write happens inside the sort handler, not an effect, matching App.tsx.
-
-  // IntersectionObserver — load-more sentinel (verbatim)
-  useEffect(() => {
-    if (!onGalleryRoute) return;
-    if (!galleryHasMore) return;
-    const target = galleryLoadMoreRef.current;
-    if (!target) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          void loadGalleryPage();
-        }
-      },
-      { rootMargin: '400px' }
-    );
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [galleryHasMore, onGalleryRoute, loadGalleryPage]);
+  const loadNextPage = useCallback(() => void loadGalleryPage(), [loadGalleryPage]);
+  const galleryLoadMoreRef = useLoadMoreSentinel(onGalleryRoute && galleryHasMore, loadNextPage);
 
   // "Most stars" disappears with the stars, so a stored preference for it
   // has to fall back to something that still exists.
@@ -413,11 +293,11 @@ export function useGalleryController(
         // are unreachable from here on. Dropping them is what keeps the
         // cache from growing by a whole library every time Random is picked.
         galleryCacheRef.current.clear();
-        setGalleryRandomSeed(makeRandomSeed());
+        setRandomSeed(makeRandomSeed());
       }
       setGallerySort(sort);
     },
-    [setGalleryRandomSeed, setGallerySort]
+    [setRandomSeed, setGallerySort]
   );
 
   const goRelative = useCallback(
@@ -500,18 +380,17 @@ export function useGalleryController(
     gallerySort,
     starsEnabled,
     maxGridColumns,
-    galleryFilters,
-    galleryTagInput,
+    galleryFilters: query.filters,
+    galleryTagInput: query.tagInput,
     // refs
     galleryLoadMoreRef,
     // callbacks
-    onTagInputChange: setGalleryTagInput,
+    onTagInputChange: query.setTagInput,
     onTagSearchNow: (value) => {
-      setGalleryTagInput(value);
+      query.setTagInput(value);
       applyTagSearch(value);
     },
-    onFilterChange: (patch) =>
-      setGalleryFilters((prev) => ({ ...prev, ...patch })),
+    onFilterChange: (patch) => query.setFilters((prev) => ({ ...prev, ...patch })),
     onSortChange: applyGallerySort,
     onGiveStar,
     onStarFile: starFile,
@@ -519,7 +398,7 @@ export function useGalleryController(
       removeFileFromGallery(fileId);
       markDeleteSent(fileId);
     },
-    onLoadMore: () => void loadGalleryPage()
+    onLoadMore: loadNextPage
   };
 
   return {

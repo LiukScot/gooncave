@@ -67,3 +67,17 @@ export function rememberGalleryList<V>(cache: Map<string, V>, key: string, value
     cache.delete(oldest);
   }
 }
+
+/**
+ * Where a fetch starts and how many files it asks for. A reset starts from the top and asks back
+ * to the depth the kept list reached (`resetFetchLimit`). A next page starts after the loaded
+ * files, moved back by the hidden ones: the server may delete them before it answers, which
+ * shifts every later file back by as many places.
+ */
+export const pageWindow = (
+  reset: boolean,
+  { cachedOffset, loadedOffset, hidden }: { cachedOffset: number; loadedOffset: number; hidden: number }
+): { offset: number; limit: number } =>
+  reset
+    ? { offset: 0, limit: resetFetchLimit(cachedOffset) }
+    : { offset: Math.max(0, loadedOffset - hidden), limit: GALLERY_PAGE_SIZE };
