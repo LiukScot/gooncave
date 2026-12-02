@@ -1,7 +1,7 @@
 //! FurAffinity's and Rule34's pages sit behind a Cloudflare browser check that rejects
 //! any client but a real browser engine. A shell registers its engine here; the core
 //! then sends those page requests through it instead of `reqwest`.
-use std::{future::Future, pin::Pin, sync::OnceLock};
+use std::{future::Future, pin::Pin, sync::OnceLock, time::Duration};
 
 /// A page the browser engine fetched.
 pub struct Page {
@@ -104,6 +104,42 @@ impl Site {
 pub const UNREACHABLE: &str = "The site could not be reached. Check your connection and try again.";
 pub const STOPPED: &str = "GoonCave's browser stopped. Open GoonCave again.";
 
+/// Longest an engine waits for one load or fetch of its worker; `REQUEST_MS` in
+/// desktop/electron/browser.js is the same limit.
+pub const REQUEST_LIMIT: Duration = Duration::from_secs(25);
+
+/// Waits for `work`, a load or fetch of `url` by an engine's worker, up to `limit`. One that
+/// never answers, such as on a connection the host stopped acknowledging, would hold every
+/// later request in the engine's queue. On timeout it logs the host, calls `give_up` to end
+/// the worker's loads and fetches, and returns [`UNREACHABLE`].
+pub async fn within<T>(
+    limit: Duration,
+    url: &str,
+    work: impl Future<Output = Result<T, String>>,
+    give_up: impl FnOnce(),
+) -> Result<T, String> {
+    match tokio::time::timeout(limit, work).await {
+        Ok(result) => result,
+        Err(_) => {
+            crate::eprintln!(
+                "[developer] {} did not answer GoonCave's browser in {} seconds",
+                host(url),
+                limit.as_secs()
+            );
+            give_up();
+            Err(UNREACHABLE.to_owned())
+        }
+    }
+}
+
+/// The host `url` names, or `url` as given when it does not parse.
+fn host(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| url.to_owned())
+}
+
 // Bodies of async JavaScript functions an engine runs inside a page of a [`Site`]. FETCH
 // gets `url` as an argument; the request carries the engine's cookies and passes
 // Cloudflare like any page load.
@@ -177,6 +213,52 @@ pub(crate) fn serves(url: &reqwest::Url) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::{within, UNREACHABLE};
+    use std::{cell::Cell, time::Duration};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_never_answers_gives_up_and_frees_the_queue() {
+        let gave_up = Cell::new(false);
+        let never = std::future::pending::<Result<(), String>>();
+        let result = within(
+            Duration::from_secs(25),
+            "https://www.furaffinity.net/view/1/",
+            never,
+            || gave_up.set(true),
+        )
+        .await;
+        assert_eq!(result, Err(UNREACHABLE.to_owned()));
+        assert!(gave_up.get());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_in_time_passes_through_untouched() {
+        let gave_up = Cell::new(false);
+        let answer = async {
+            tokio::time::sleep(Duration::from_secs(24)).await;
+            Err::<(), _>("refused".to_owned())
+        };
+        let result = within(
+            Duration::from_secs(25),
+            "https://www.furaffinity.net/view/1/",
+            answer,
+            || gave_up.set(true),
+        )
+        .await;
+        assert_eq!(result, Err("refused".to_owned()));
+        assert!(!gave_up.get());
+    }
+
+    #[test]
+    fn the_log_names_the_host_of_a_request() {
+        assert_eq!(
+            super::host("https://www.furaffinity.net:443/view/1/?upload-successful"),
+            "www.furaffinity.net"
+        );
+        assert_eq!(super::host("about:blank"), "about:blank");
+        assert_eq!(super::host("not a url"), "not a url");
+    }
+
     #[test]
     fn only_checked_site_media_hosts_are_fetched_as_files() {
         let media = |raw: &str| super::media_site(&reqwest::Url::parse(raw).unwrap()).is_some();

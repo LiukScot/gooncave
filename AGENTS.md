@@ -1,4 +1,4 @@
-version: 36
+version: 37
 - always update version (+1) when editing this file
 
 # Agent instructions
@@ -268,8 +268,12 @@ issues and PRs from being smaller than that cost.
   If the repository has no suitable test harness, state how the fix was
   verified instead.
 - Add tests for new non-trivial behavior when a suitable test harness
-  exists. Do not add tests that only restate reversible documentation or
-  configuration edits.
+  exists, also for code you move or extract into a new function. An
+  end-to-end test does not count: coverage reports only unit tests. Before
+  the commit, read the unit coverage of each changed file, for example
+  `npm --prefix frontend test -- --coverage.enabled --coverage.include=<file> --coverage.reporter=text`,
+  and test the changed lines it lists as uncovered. Do not add tests that
+  only restate reversible documentation or configuration edits.
 - A fix whose effect is visual or depends on the device (a touch screen, hover,
   a breakpoint, scrolling) gets an end-to-end test that emulates that device
   and fails without the fix. A unit test of the logic does not see a CSS rule

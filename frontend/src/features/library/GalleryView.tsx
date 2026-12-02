@@ -98,6 +98,53 @@ const SORT_LABELS: Record<GallerySort, string> = {
 
 const DEFAULT_SORT: GallerySort = 'mtime_desc';
 
+function EmptyGallery({
+  media,
+  loading,
+  online,
+  narrowed,
+  onShowAllMedia
+}: {
+  media: GalleryMedia;
+  loading: boolean;
+  online: boolean;
+  narrowed: ActiveFilter[];
+  onShowAllMedia: () => void;
+}) {
+  return (
+    <div className="gallery-empty text-muted-foreground">
+      {media === 'none' ? (
+        <>
+          <p>Nothing to show: Photos and Videos are both off.</p>
+          <button className="btn btn-outline-light btn-sm mt-2" type="button" onClick={onShowAllMedia}>
+            Show photos and videos
+          </button>
+        </>
+      ) : loading ? (
+        <div className="flex flex-col items-center gap-4" role="status">
+          <WavyProgress label="Loading files" />
+          Loading files…
+        </div>
+      ) : !online && narrowed.length === 0 ? (
+        <p>No signal in the cave, and nothing downloaded to keep you company. Everything else comes back when you reconnect.</p>
+      ) : narrowed.length > 0 ? (
+        <>
+          <p>No files match these filters.</p>
+          <button
+            className="btn btn-outline-light btn-sm mt-2"
+            type="button"
+            onClick={() => narrowed.forEach((filter) => filter.clear())}
+          >
+            Clear filters
+          </button>
+        </>
+      ) : (
+        <p>No files yet. Add pictures and videos to your library folder, or connect your accounts to sync favorites from all your sites</p>
+      )}
+    </div>
+  );
+}
+
 export function GalleryView({
   libraryAvailable = true,
   favoritesSync,
@@ -406,36 +453,13 @@ export function GalleryView({
           {galleryFiles.length === 0 && !libraryAvailable ? (
             <FeatureUnavailable feature="Folder import" />
           ) : galleryFiles.length === 0 ? (
-            <div className="gallery-empty text-muted-foreground">
-              {media === 'none' ? (
-                <>
-                  <p>Nothing to show: Photos and Videos are both off.</p>
-                  <button className="btn btn-outline-light btn-sm mt-2" type="button" onClick={showAllMedia}>
-                    Show photos and videos
-                  </button>
-                </>
-              ) : galleryPageState.loading ? (
-                <div className="flex flex-col items-center gap-4" role="status">
-                  <WavyProgress label="Loading files" />
-                  Loading files…
-                </div>
-              ) : !online && narrowed.length === 0 ? (
-                <p>No signal in the cave, and nothing downloaded to keep you company. Everything else comes back when you reconnect.</p>
-              ) : narrowed.length > 0 ? (
-                <>
-                  <p>No files match these filters.</p>
-                  <button
-                    className="btn btn-outline-light btn-sm mt-2"
-                    type="button"
-                    onClick={() => narrowed.forEach((filter) => filter.clear())}
-                  >
-                    Clear filters
-                  </button>
-                </>
-              ) : (
-                <p>No files yet. Add pictures and videos to your library folder, or connect your accounts to sync favorites from all your sites</p>
-              )}
-            </div>
+            <EmptyGallery
+              media={media}
+              loading={galleryPageState.loading}
+              online={online}
+              narrowed={narrowed}
+              onShowAllMedia={showAllMedia}
+            />
           ) : (
             <>
               <VirtualGalleryMasonry

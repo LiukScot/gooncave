@@ -395,56 +395,88 @@ async fn upload(db: &Database, folder: &Folder, listing: &Listing) -> Result<()>
     for (done, (sha, path, root, thumb)) in missing.into_iter().enumerate() {
         db.originals
             .set_status(json!({"state": "uploading", "done": done, "total": total, "error": null}));
-        if !listing.media.contains_key(&sha) {
-            let Some(extension) = extension(&path) else {
-                continue;
-            };
-            let local = db
-                .library()
-                .resolve_file(Path::new(&root), Path::new(&path))?;
-            // A file deleted outside GoonCave since the last scan must not stop every other upload.
-            if !tokio::fs::try_exists(&local).await? {
-                eprintln!(
-                    "Skipped uploading {}: the file is no longer on this device. The next folder scan removes it.",
-                    &sha[..12]
-                );
-                continue;
-            }
-            folder
-                .put_file(&format!("{MEDIA}{sha}.{extension}"), &local)
-                .await?;
-            let stored = sha.clone();
-            db.call(move |c| {
-                c.execute(
-                    "INSERT OR IGNORE INTO sync_folder_originals (sha256) VALUES (?1)",
-                    [stored],
-                )?;
-                Ok(())
-            })
-            .await?;
-        }
-        if let Some(name) = thumb
-            .as_deref()
-            .and_then(|thumb| Path::new(thumb).file_name())
-            .and_then(|name| name.to_str())
-            .filter(|name| replaces_thumbnail(name, listing.thumbs.get(&sha)))
+        // A file whose original stays out of the folder keeps its thumbnail out too.
+        if !listing.media.contains_key(&sha)
+            && !upload_original(db, folder, &sha, &path, &root).await?
         {
-            let local = db.library().thumbnails.join(name);
-            if let Some(suffix) = thumbnail_suffix(name, 12) {
-                if tokio::fs::try_exists(&local).await? {
-                    let stored = format!("{sha}{suffix}");
-                    folder
-                        .put_file(&format!("{THUMBS}{stored}"), &local)
-                        .await?;
-                    if let Some(older) = listing.thumbs.get(&sha).filter(|older| **older != stored)
-                    {
-                        folder.delete(&format!("{THUMBS}{older}")).await?;
-                    }
-                }
-            }
+            continue;
+        }
+        if let Some(thumb) = thumb {
+            upload_thumbnail(db, folder, listing, &sha, &thumb).await?;
         }
     }
     forget_listing(db);
+    Ok(())
+}
+
+/// Copies the original of `sha`, stored at `path` under the library folder `root`, into the folder.
+/// Returns `false` when the file has no extension or is no longer on this device.
+async fn upload_original(
+    db: &Database,
+    folder: &Folder,
+    sha: &str,
+    path: &str,
+    root: &str,
+) -> Result<bool> {
+    let Some(extension) = extension(path) else {
+        return Ok(false);
+    };
+    let local = db
+        .library()
+        .resolve_file(Path::new(root), Path::new(path))?;
+    // A file deleted outside GoonCave since the last scan must not stop every other upload.
+    if !tokio::fs::try_exists(&local).await? {
+        eprintln!(
+            "Skipped uploading {}: the file is no longer on this device. The next folder scan removes it.",
+            &sha[..12]
+        );
+        return Ok(false);
+    }
+    folder
+        .put_file(&format!("{MEDIA}{sha}.{extension}"), &local)
+        .await?;
+    let stored = sha.to_owned();
+    db.call(move |c| {
+        c.execute(
+            "INSERT OR IGNORE INTO sync_folder_originals (sha256) VALUES (?1)",
+            [stored],
+        )?;
+        Ok(true)
+    })
+    .await
+}
+
+/// Copies the local thumbnail `thumb` of `sha` into the folder when it is better than the one
+/// the folder holds, and deletes that older one.
+async fn upload_thumbnail(
+    db: &Database,
+    folder: &Folder,
+    listing: &Listing,
+    sha: &str,
+    thumb: &str,
+) -> Result<()> {
+    let older = listing.thumbs.get(sha);
+    let Some(name) = Path::new(thumb)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| replaces_thumbnail(name, older))
+    else {
+        return Ok(());
+    };
+    let local = db.library().thumbnails.join(name);
+    let Some(suffix) = thumbnail_suffix(name, 12) else {
+        return Ok(());
+    };
+    if !tokio::fs::try_exists(&local).await? {
+        return Ok(());
+    }
+    let stored = format!("{sha}{suffix}");
+    folder
+        .put_file(&format!("{THUMBS}{stored}"), &local)
+        .await?;
+    if let Some(older) = older.filter(|older| **older != stored) {
+        folder.delete(&format!("{THUMBS}{older}")).await?;
+    }
     Ok(())
 }
 
@@ -729,13 +761,15 @@ async fn recall_set_aside(db: &Database, listing: &Listing) -> Result<()> {
                 .prepare("SELECT record_key FROM sync_records WHERE kind = 'file' AND applied = 2")?
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            let mut recalled = 0;
-            for key in aside.into_iter().filter(|key| stored.contains(key)) {
-                recalled += tx.execute(
-                    "UPDATE sync_records SET applied = 0 WHERE kind = 'file' AND record_key = ?1",
-                    [key],
-                )?;
-            }
+            let returned: Vec<String> = aside
+                .into_iter()
+                .filter(|key| stored.contains(key))
+                .collect();
+            let recalled = tx.execute(
+                "UPDATE sync_records SET applied = 0
+                 WHERE kind = 'file' AND record_key IN (SELECT value FROM json_each(?1))",
+                [json!(returned).to_string()],
+            )?;
             tx.commit()?;
             Ok(recalled)
         })
@@ -2654,6 +2688,10 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
+        let gone = a
+            .value("SELECT sha256 FROM files WHERE path LIKE '%gone.png'")
+            .await
+            .unwrap();
         let kept = a
             .value("SELECT sha256 FROM files WHERE path LIKE '%kept.png'")
             .await
@@ -2665,6 +2703,10 @@ mod tests {
         assert!(
             dav.files().keys().any(|key| key.contains(&kept)),
             "the other file reached the folder"
+        );
+        assert!(
+            !dav.files().keys().any(|key| key.contains(&gone)),
+            "nothing of the deleted file reached the folder"
         );
     }
 

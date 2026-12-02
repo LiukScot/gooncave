@@ -556,6 +556,45 @@ async fn all_saved(db: &Database, site: &Site, posts: &[Value]) -> Result<bool> 
     })
     .await
 }
+/// Removes the favorites the site no longer lists, except those added since the sync `started`.
+async fn remove_missing(
+    db: &Database,
+    site: &Site,
+    seen: &HashSet<String>,
+    started: &str,
+    p: &mut Value,
+) -> Result<()> {
+    let mut after = String::new();
+    loop {
+        let provider = remote::provider(site);
+        let cursor = after.clone();
+        let items=db.call(move|c|{let mut s=c.prepare("SELECT remote_id FROM favorite_items WHERE user_id=?1 AND provider=?2 AND remote_id>?3 ORDER BY remote_id LIMIT 100")?;let rows=s.query_map(params![OWNER_ID,provider,cursor],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(rows)}).await?;
+        if items.is_empty() {
+            break;
+        }
+        after = items.last().unwrap().clone();
+        for id in items {
+            if seen.contains(&id) {
+                continue;
+            }
+            let _guard = db.favorites.writes.lock().await;
+            let added = db
+                .favorites
+                .changes
+                .lock()
+                .map_err(|_| Error::Storage("Favorites change lock poisoned.".into()))?
+                .get(&(remote::provider(site), id.clone()))
+                == Some(&false)
+                || chosen_since(db, site, &id, "favorite", started).await?;
+            if added {
+                continue;
+            }
+            remove_local(db, site, &id).await?;
+            p["removed"] = json!(p["removed"].as_u64().unwrap() + 1);
+        }
+    }
+    Ok(())
+}
 async fn sync_site(
     db: &Database,
     t: &Transport,
@@ -649,36 +688,7 @@ async fn sync_site(
         if done || quiet {
             if delete_missing && !retry {
                 p["stage"] = json!("deleting");
-                let mut after = String::new();
-                loop {
-                    let provider = remote::provider(site);
-                    let cursor = after.clone();
-                    let items=db.call(move|c|{let mut s=c.prepare("SELECT remote_id FROM favorite_items WHERE user_id=?1 AND provider=?2 AND remote_id>?3 ORDER BY remote_id LIMIT 100")?;let rows=s.query_map(params![OWNER_ID,provider,cursor],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(rows)}).await?;
-                    if items.is_empty() {
-                        break;
-                    }
-                    after = items.last().unwrap().clone();
-                    for id in items {
-                        if !seen.contains(&id) {
-                            let _guard = db.favorites.writes.lock().await;
-                            let added = db
-                                .favorites
-                                .changes
-                                .lock()
-                                .map_err(|_| {
-                                    Error::Storage("Favorites change lock poisoned.".into())
-                                })?
-                                .get(&(remote::provider(site), id.clone()))
-                                == Some(&false)
-                                || chosen_since(db, site, &id, "favorite", &started).await?;
-                            if added {
-                                continue;
-                            }
-                            remove_local(db, site, &id).await?;
-                            p["removed"] = json!(p["removed"].as_u64().unwrap() + 1);
-                        }
-                    }
-                }
+                remove_missing(db, site, &seen, &started, p).await?;
             }
             return if !retry {
                 Ok(())

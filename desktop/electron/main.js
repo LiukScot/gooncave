@@ -120,10 +120,21 @@ const openWindow = () => {
     webPreferences: { spellcheck: false }
   });
   const contents = window.webContents;
-  contents.on('did-change-theme-color', (_event, color) => {
+  const showColor = (color) => {
     if (!/^#[0-9a-f]{6}$/i.test(color ?? '')) return;
     window?.setTitleBarOverlay(titleBarColors(color));
     window?.setBackgroundColor(color);
+  };
+  contents.on('did-change-theme-color', (_event, color) => showColor(color));
+  // That event waits for the first paint, and the window shows until then, so the first colour is read from the page.
+  contents.on('dom-ready', () => {
+    contents
+      .executeJavaScript('getComputedStyle(document.body).backgroundColor')
+      .then((color) => {
+        const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+        if (rgb) showColor(`#${rgb.slice(1).map((value) => Number(value).toString(16).padStart(2, '0')).join('')}`);
+      })
+      .catch((error) => console.error(`[developer] Cannot read the page's colour: ${error}`));
   });
   contents.setWindowOpenHandler(({ url }) => {
     follow(url);

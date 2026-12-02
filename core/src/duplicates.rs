@@ -476,6 +476,72 @@ fn library_stamp(c: &Connection) -> rusqlite::Result<String> {
     )
 }
 
+async fn save_signatures(
+    db: &Database,
+    sample: u32,
+    fresh: Vec<(String, String, &'static str, Vec<u8>)>,
+) -> Result<()> {
+    db.call(move |c| {
+        let transaction = c.transaction()?;
+        {
+            let mut insert = transaction.prepare(
+                "INSERT INTO file_signatures (file_id, kind, sample_size, data, source_hash) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(file_id) DO UPDATE SET kind = excluded.kind, sample_size = excluded.sample_size, data = excluded.data,
+                   source_hash = excluded.source_hash, created_at = datetime('now')",
+            )?;
+            for (id, hash, kind, data) in &fresh {
+                insert.execute(params![id, kind, sample, data, hash])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    })
+    .await
+}
+
+/// Pairs with close hashes first, then close durations, then close sizes, up to `budget`.
+fn pairs_to_compare(candidates: &[&Candidate], budget: u64) -> Vec<(usize, usize)> {
+    let sizes: Vec<(i64, &str)> = candidates
+        .iter()
+        .map(|f| (f.size, f.path.as_str()))
+        .collect();
+    let hashes: Vec<Option<u64>> = candidates
+        .iter()
+        .map(|f| f.phash.as_deref().and_then(gallery_matches::parse_hash))
+        .collect();
+    let durations: Vec<Option<i64>> = candidates.iter().map(|f| f.duration_ms).collect();
+    let mut pairs = near_hash_pairs(&hashes, budget as usize);
+    let mut compared: HashSet<(usize, usize)> = pairs.iter().copied().collect();
+    for pair in near_duration_pairs(&durations, budget as usize - pairs.len()) {
+        if compared.insert(pair) {
+            pairs.push(pair);
+        }
+    }
+    pairs.extend(
+        comparison_pairs(&sizes, budget - pairs.len() as u64)
+            .into_iter()
+            .filter(|pair| !compared.contains(pair)),
+    );
+    pairs
+}
+
+fn same_file_picture(
+    (a, left): (&Candidate, &Signature),
+    (b, right): (&Candidate, &Signature),
+    threshold: f64,
+) -> bool {
+    // A shape group chains sizes, so its ends can be further apart than one step.
+    let ratio = (a.width as f64 / a.height as f64) / (b.width as f64 / b.height as f64);
+    if (a.width, a.height) == (b.width, b.height) {
+        same_picture(left, right, threshold)
+            // Two encodings of one clip at one size differ as much as two sizes do.
+            || (matches!(left, Signature::Video(_)) && same_rescaled_picture(left, right))
+    } else {
+        (ratio - 1.0).abs() <= gallery_matches::MAX_RATIO_DIFFERENCE
+            && same_rescaled_picture(left, right)
+    }
+}
+
 /// Scans the active library. `report` receives progress; `cancel` stops between files.
 pub(crate) async fn find(
     db: &Database,
@@ -641,22 +707,7 @@ pub(crate) async fn find(
         }
         drop(built);
         if !fresh.is_empty() {
-            db.call(move |c| {
-                let transaction = c.transaction()?;
-                {
-                    let mut insert = transaction.prepare(
-                        "INSERT INTO file_signatures (file_id, kind, sample_size, data, source_hash) VALUES (?1, ?2, ?3, ?4, ?5)
-                         ON CONFLICT(file_id) DO UPDATE SET kind = excluded.kind, sample_size = excluded.sample_size, data = excluded.data,
-                           source_hash = excluded.source_hash, created_at = datetime('now')",
-                    )?;
-                    for (id, hash, kind, data) in &fresh {
-                        insert.execute(params![id, kind, sample, data, hash])?;
-                    }
-                }
-                transaction.commit()?;
-                Ok(())
-            })
-            .await?;
+            save_signatures(db, sample, fresh).await?;
         }
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -671,27 +722,7 @@ pub(crate) async fn find(
         }
         let remaining = options.max_comparisons - comparisons;
         let budget = (remaining / (size_groups.len() - index) as u64).max(1);
-        let sizes: Vec<(i64, &str)> = candidates
-            .iter()
-            .map(|f| (f.size, f.path.as_str()))
-            .collect();
-        let hashes: Vec<Option<u64>> = candidates
-            .iter()
-            .map(|f| f.phash.as_deref().and_then(gallery_matches::parse_hash))
-            .collect();
-        let durations: Vec<Option<i64>> = candidates.iter().map(|f| f.duration_ms).collect();
-        let mut pairs = near_hash_pairs(&hashes, budget as usize);
-        let mut compared: HashSet<(usize, usize)> = pairs.iter().copied().collect();
-        for pair in near_duration_pairs(&durations, budget as usize - pairs.len()) {
-            if compared.insert(pair) {
-                pairs.push(pair);
-            }
-        }
-        pairs.extend(
-            comparison_pairs(&sizes, budget - pairs.len() as u64)
-                .into_iter()
-                .filter(|pair| !compared.contains(pair)),
-        );
+        let pairs = pairs_to_compare(&candidates, budget);
         if pairs.is_empty() {
             continue;
         }
@@ -718,17 +749,7 @@ pub(crate) async fn find(
             comparisons += 1;
             let (a, b) = (candidates[i], candidates[j]);
             let (left, right) = (&signatures[&a.id], &signatures[&b.id]);
-            // A shape group chains sizes, so its ends can be further apart than one step.
-            let ratio = (a.width as f64 / a.height as f64) / (b.width as f64 / b.height as f64);
-            let same = if (a.width, a.height) == (b.width, b.height) {
-                same_picture(left, right, options.pixel_threshold)
-                    // Two encodings of one clip at one size differ as much as two sizes do.
-                    || (matches!(left, Signature::Video(_)) && same_rescaled_picture(left, right))
-            } else {
-                (ratio - 1.0).abs() <= gallery_matches::MAX_RATIO_DIFFERENCE
-                    && same_rescaled_picture(left, right)
-            };
-            if same {
+            if same_file_picture((a, left), (b, right), options.pixel_threshold) {
                 let (a, b) = (find_root(&mut parent, i), find_root(&mut parent, j));
                 parent[b] = a;
             }

@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useEffect, useMemo } from 'react';
-import { useForm } from 'react-hook-form';
+import { useForm, type UseFormRegisterReturn } from 'react-hook-form';
 
 import {
   type BooruCredentialFormInput,
@@ -35,6 +35,69 @@ type BooruSiteCredentialFormProps = {
   onClearTags: () => void;
   onDelete: () => void;
 };
+
+function CookieField({
+  className,
+  id,
+  label,
+  clearLabel,
+  saved,
+  loading,
+  help,
+  error,
+  registration,
+  onClear
+}: {
+  className?: string;
+  id: string;
+  label: string;
+  clearLabel: string;
+  saved: boolean;
+  loading: boolean;
+  help?: string;
+  error?: string;
+  registration: UseFormRegisterReturn;
+  onClear: () => void;
+}) {
+  return (
+    <div className={className}>
+      <div className="flex items-center gap-2 mb-1">
+        <label
+          className="form-label text-sm mb-0 text-muted-foreground"
+          htmlFor={id}
+        >
+          {label}
+          {saved ? (
+            <span className="text-muted-foreground"> · saved</span>
+          ) : null}
+        </label>
+        {saved ? (
+          <button
+            type="button"
+            className="btn btn-link btn-sm p-0 ml-2 align-baseline text-destructive"
+            aria-label={clearLabel}
+            onClick={onClear}
+            disabled={loading}
+          >
+            clear
+          </button>
+        ) : null}
+        {help ? <HelpPopover text={help} /> : null}
+      </div>
+      <input
+        id={id}
+        type="password"
+        autoComplete="off"
+        className="form-control form-control-sm bg-background text-foreground border-secondary"
+        placeholder={saved ? '••••••••' : ''}
+        {...registration}
+      />
+      {error ? (
+        <div className="text-destructive text-sm mt-1">{error}</div>
+      ) : null}
+    </div>
+  );
+}
 
 export function BooruSiteCredentialForm({
   site,
@@ -205,116 +268,40 @@ export function BooruSiteCredentialForm({
       {signInOnly ? null : site.engine === 'furaffinity' ? (
         <div className="col-12 credential-fields">
           {fields.username ? usernameField('credential-username') : null}
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <label
-                className="form-label text-sm mb-0 text-muted-foreground"
-                htmlFor={cookieAId}
-              >
-                Cookie a
-                {site.hasSessionCookie ? (
-                  <span className="text-muted-foreground"> · saved</span>
-                ) : null}
-              </label>
-              {site.hasSessionCookie ? (
-                <button
-                  type="button"
-                  className="btn btn-link btn-sm p-0 ml-2 align-baseline text-destructive"
-                  aria-label="Clear the saved cookies a and b"
-                  onClick={() => clearSecret('sessionCookie')}
-                  disabled={loading}
-                >
-                  clear
-                </button>
-              ) : null}
-              <HelpPopover text={FURAFFINITY_COOKIE_HELP} />
-            </div>
-            <input
-              id={cookieAId}
-              type="password"
-              autoComplete="off"
-              className="form-control form-control-sm bg-background text-foreground border-secondary"
-              placeholder={site.hasSessionCookie ? '••••••••' : ''}
-              {...register('cookieA')}
-            />
-            {errors.cookieA ? (
-              <div className="text-destructive text-sm mt-1">
-                {errors.cookieA.message}
-              </div>
-            ) : null}
-          </div>
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <label
-                className="form-label text-sm mb-0 text-muted-foreground"
-                htmlFor={cookieBId}
-              >
-                Cookie b
-                {site.hasSessionCookie ? (
-                  <span className="text-muted-foreground"> · saved</span>
-                ) : null}
-              </label>
-              {site.hasSessionCookie ? (
-                <button
-                  type="button"
-                  className="btn btn-link btn-sm p-0 ml-2 align-baseline text-destructive"
-                  aria-label="Clear the saved cookies a and b"
-                  onClick={() => clearSecret('sessionCookie')}
-                  disabled={loading}
-                >
-                  clear
-                </button>
-              ) : null}
-            </div>
-            <input
-              id={cookieBId}
-              type="password"
-              autoComplete="off"
-              className="form-control form-control-sm bg-background text-foreground border-secondary"
-              placeholder={site.hasSessionCookie ? '••••••••' : ''}
-              {...register('cookieB')}
-            />
-            {errors.cookieB ? (
-              <div className="text-destructive text-sm mt-1">
-                {errors.cookieB.message}
-              </div>
-            ) : null}
-          </div>
-        </div>
-      ) : site.engineSupportsSessionCookie && !onSignIn ? (
-        <div className="col-md-8">
-          <div className="flex items-center gap-2 mb-1">
-            <label
-              className="form-label text-sm mb-0 text-muted-foreground"
-              htmlFor={sessionCookieId}
-            >
-              Session cookie
-              {site.hasSessionCookie ? (
-                <span className="text-muted-foreground"> · saved</span>
-              ) : null}
-            </label>
-            {site.hasSessionCookie ? (
-              <button
-                type="button"
-                className="btn btn-link btn-sm p-0 ml-2 align-baseline text-destructive"
-                aria-label="Clear the saved session cookie"
-                onClick={() => clearSecret('sessionCookie')}
-                disabled={loading}
-              >
-                clear
-              </button>
-            ) : null}
-            <HelpPopover text={SESSION_COOKIE_HELP} />
-          </div>
-          <input
-            id={sessionCookieId}
-            type="password"
-            autoComplete="off"
-            className="form-control form-control-sm bg-background text-foreground border-secondary"
-            placeholder={site.hasSessionCookie ? '••••••••' : ''}
-            {...register('sessionCookie')}
+          <CookieField
+            id={cookieAId}
+            label="Cookie a"
+            clearLabel="Clear the saved cookies a and b"
+            saved={site.hasSessionCookie}
+            loading={loading}
+            help={FURAFFINITY_COOKIE_HELP}
+            error={errors.cookieA?.message}
+            registration={register('cookieA')}
+            onClear={() => clearSecret('sessionCookie')}
+          />
+          <CookieField
+            id={cookieBId}
+            label="Cookie b"
+            clearLabel="Clear the saved cookies a and b"
+            saved={site.hasSessionCookie}
+            loading={loading}
+            error={errors.cookieB?.message}
+            registration={register('cookieB')}
+            onClear={() => clearSecret('sessionCookie')}
           />
         </div>
+      ) : site.engineSupportsSessionCookie && !onSignIn ? (
+        <CookieField
+          className="col-md-8"
+          id={sessionCookieId}
+          label="Session cookie"
+          clearLabel="Clear the saved session cookie"
+          saved={site.hasSessionCookie}
+          loading={loading}
+          help={SESSION_COOKIE_HELP}
+          registration={register('sessionCookie')}
+          onClear={() => clearSecret('sessionCookie')}
+        />
       ) : null}
       <div className="col-12 flex flex-wrap items-end gap-2">
         {signInOnly ? null : (

@@ -10,6 +10,7 @@ import { createPortal } from 'react-dom';
 
 import {
   FileInfoList,
+  FullscreenButton,
   OverlayButton,
   RelatedPostsSection,
   TagPills,
@@ -90,10 +91,6 @@ export type ProviderMeta = {
   hasRuns: boolean;
   missingProviders: readonly string[];
   latestRunAt: string | null;
-  nextAutoScanAt: number | null;
-  activeRun: boolean;
-  targetHit: boolean;
-  expired: boolean;
 };
 
 export type Props = {
@@ -132,7 +129,7 @@ export type Props = {
   shareState: FetchState;
   starState: FetchState;
   deleteState: FetchState;
-  tagState: FetchState;
+  tagsLoading: boolean;
   tagRefreshStatus: FileTagRefreshStatus | null;
   providerState: FetchState;
 
@@ -197,7 +194,7 @@ export function FileDetailPanel(props: Props): React.ReactElement {
     shareState,
     starState,
     deleteState,
-    tagState,
+    tagsLoading,
     tagRefreshStatus,
     providerState,
     tagGroups,
@@ -315,42 +312,11 @@ export function FileDetailPanel(props: Props): React.ReactElement {
   );
 
   const fullscreenToggle = (
-    <button
-      className="file-detail-overlay-btn file-detail-fullscreen-btn"
-      onClick={onToggleFullscreen}
-      aria-label={mediaFullscreen ? 'Exit fullscreen' : 'View fullscreen'}
-      title={withShortcutHint(
-        mediaFullscreen ? 'Exit fullscreen' : 'View fullscreen',
-        shortcuts.fullscreen
-      )}
-    >
-      <svg
-        className="file-detail-fullscreen-icon"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        {mediaFullscreen ? (
-          <>
-            <path d="M8 3v3a2 2 0 0 1-2 2H3" />
-            <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
-            <path d="M3 16h3a2 2 0 0 1 2 2v3" />
-            <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
-          </>
-        ) : (
-          <>
-            <path d="M8 3H5a2 2 0 0 0-2 2v3" />
-            <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
-            <path d="M3 16v3a2 2 0 0 0 2 2h3" />
-            <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
-          </>
-        )}
-      </svg>
-    </button>
+    <FullscreenButton
+      fullscreen={mediaFullscreen}
+      shortcut={shortcuts.fullscreen}
+      onToggle={onToggleFullscreen}
+    />
   );
 
   // The open file and its two neighbours are drawn by this one function, so
@@ -488,10 +454,10 @@ export function FileDetailPanel(props: Props): React.ReactElement {
                   <button
                     type="button"
                     className={`file-detail-ghost-button file-detail-refresh-button${
-                      active && tagState.loading ? ' is-loading' : ''
+                      active && tagsLoading ? ' is-loading' : ''
                     }`}
                     onClick={() => void onRefreshTags()}
-                    disabled={active && tagState.loading}
+                    disabled={active && tagsLoading}
                     aria-label="Refresh tags"
                     title="Refresh tags"
                   >
@@ -545,14 +511,14 @@ export function FileDetailPanel(props: Props): React.ReactElement {
                   Add
                 </button>
               </div>
-              {active && tagState.loading ? (
+              {active && tagsLoading ? (
                 <div className="text-muted-foreground text-sm mb-2">
                   {tagRefreshStatus === 'queued'
                     ? 'Tag refresh queued…'
                     : 'Updating tags…'}
                 </div>
               ) : null}
-              {active && !tagState.loading && tagRefreshStatus === 'done' ? (
+              {active && !tagsLoading && tagRefreshStatus === 'done' ? (
                 <div className="text-muted-foreground text-sm mb-2">
                   Tags updated.
                 </div>

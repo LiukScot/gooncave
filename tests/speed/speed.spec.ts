@@ -5,6 +5,7 @@ import { expect, test, type Browser, type Page, type TestInfo } from '@playwrigh
 
 import type { ExplorePost } from '../../frontend/src/api';
 
+import { LIBRARY_FILES } from './library.ts';
 import standards from './standards.json';
 
 const SAMPLES = 5;
@@ -13,8 +14,6 @@ const SETTLE_MS = 1_000;
 const WAIT_MS = 15_000;
 // A hold under this is not noticed by a person; the core logs from 300 ms.
 const DATABASE_HOLD_LIMIT_MS = 500;
-// The 250 pictures and the clip that playwright.config.ts puts in the library.
-const LIBRARY_FILES = 251;
 
 const METRICS = ['firstContentMs', 'lastThumbnailMs', 'requests', 'siteRequests', 'failedRequests', 'slowestRequestMs'] as const;
 // What the core answers by asking a booru, which serves one request at a time: each extra one delays the rest.

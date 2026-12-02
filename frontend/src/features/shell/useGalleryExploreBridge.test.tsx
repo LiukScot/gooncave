@@ -45,22 +45,26 @@ afterEach(() => {
 });
 
 describe('useGalleryExploreBridge', () => {
-  it('returns to the selected gallery sequence and opens its next file', async () => {
+  it.each([
+    ['already loaded', true],
+    ['on the next page', false]
+  ])('returns to the selected gallery sequence and opens its next file, %s', async (_, loaded) => {
     const first = file('first');
     const next = file('next');
+    const galleryFiles = loaded ? [first, next] : [first];
     const controller: GalleryControllerOutput = {
-      galleryFiles: [first, next],
-      galleryHasMore: false,
-      selectedFileIndex: (id) => [first, next].findIndex((item) => item.id === id),
-      goRelative: vi.fn(),
+      galleryFiles,
+      galleryHasMore: !loaded,
+      selectedFileIndex: (id) => galleryFiles.findIndex((item) => item.id === id),
+      goRelative: vi.fn(async () => next),
       viewProps: {} as GalleryControllerOutput['viewProps'],
       galleryCountText: '2',
-      resetGallery: vi.fn(),
       reloadGallery: vi.fn(),
       refreshGallery: vi.fn(),
       showNewest: vi.fn(),
       updateFile: vi.fn(),
       removeFileFromGallery: vi.fn(),
+      markDeleteSent: vi.fn(),
       restoreFileToGallery: vi.fn()
     };
     const navigate = vi.fn(async () => undefined);

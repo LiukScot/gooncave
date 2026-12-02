@@ -37,9 +37,7 @@ const emptySourceProgress: SourceProgress = {
   total: 0,
   matched: 0,
   failed: 0,
-  pending: 0,
-  videos: 0,
-  failedImages: 0
+  pending: 0
 };
 
 const normalizeSourceKey = (value: string) => value.trim().toLowerCase();

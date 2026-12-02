@@ -10,6 +10,9 @@
     "prepare": "husky",
     "test:e2e": "playwright test",
     "test:speed": "playwright test -c tests/speed/playwright.config.ts",
+    "test:speed-tools": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test 'tests/speed/*.test.ts'",
+    "speed:compare": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/speed/compare.ts",
+    "speed:profile": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/speed/profile.ts",
     "test:desktop": "npm --prefix frontend run build && cargo build --locked -p gooncave-desktop && node --test 'desktop/electron/*.test.js' && playwright test -c desktop/electron/playwright.config.ts",
     "desktop": "npm --prefix frontend run build && cargo build --locked -p gooncave-desktop && npm --prefix desktop/electron start"
   },

@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { refreshSourceSearches } from './sources';
+
 import { api, type CredentialProvider } from '@/api';
 import { queryKeys } from '@/lib/query-keys';
 
@@ -21,6 +23,7 @@ export function useUpdateCredential() {
     }) => api.updateCredential(payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.credentials.list() });
+      refreshSourceSearches(queryClient);
     }
   });
 }

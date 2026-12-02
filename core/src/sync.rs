@@ -9,7 +9,7 @@
 
 use crate::{
     db::{read_setting, write_setting, Database, OWNER_ID},
-    library::{iso_millis, NOW},
+    library::iso_millis,
     webdav::{Condition, Fetched, Folder, Put},
     Error, Result,
 };
@@ -68,24 +68,6 @@ const SHARED_SETTINGS: &[&str] = &[
     "trash.enabled",
     "explore.recentSearches",
 ];
-/// Tables whose writes can change a shared record.
-const TABLES: &[&str] = &[
-    "files",
-    "file_tags",
-    "file_tag_suppressions",
-    "file_votes",
-    "provider_runs",
-    "file_post_relations",
-    "read_marks",
-    "favorite_items",
-    "favorite_choices",
-    "user_settings",
-    "user_booru_sites",
-    "tag_aliases",
-    "wd14_results",
-    "trash",
-    "sync_folder_originals",
-];
 /// The kinds each table feeds as a whole. Records of [`FILE_KINDS`] follow the hash of the
 /// file a write touched instead: see [`track_files`].
 fn kinds_of(table: &str) -> &'static [&'static str] {
@@ -112,6 +94,8 @@ const FILE_KINDS: &[&str] = &[
     "read_file",
     "opened_file",
 ];
+/// Kinds whose key starts with a site that [`Sites::post_site`] finds under any name.
+const POST_KINDS: &[&str] = &["read_post", "pool", "favorite_choice"];
 /// Tables with rows of one file, and the hash of a row's file; `{row}` is `OLD` or `NEW`.
 const FILE_TABLES: &[(&str, &str)] = &[
     ("files", "{row}.sha256"),
@@ -276,7 +260,8 @@ impl Job {
         // Rows of a newly active folder enter the export without a write to `files`, and a site
         // names records of every kind.
         let every = matches!(table, "active_library_folders" | "user_booru_sites");
-        if !every && !TABLES.contains(&table) {
+        let kinds = kinds_of(table);
+        if !every && kinds.is_empty() && !FILE_TABLES.iter().any(|(name, _)| *name == table) {
             return;
         }
         // Applied records are compared again too, as a full export would.
@@ -285,7 +270,7 @@ impl Job {
             if every {
                 *dirty = Dirty::all();
             } else {
-                dirty.kinds.extend(kinds_of(table));
+                dirty.kinds.extend(kinds);
             }
         }
         if !self.applying.load(Ordering::Relaxed) {
@@ -518,7 +503,7 @@ impl Device {
             "file" | "suppression" | "vote" | "source" | "read_file" | "opened_file" => has_file(0),
             "tag" => has_file(0) && has_token(2),
             "relation" => has_file(0) && has_token(1),
-            "read_post" | "pool" | "favorite_choice" => key
+            _ if POST_KINDS.contains(&kind) => key
                 .first()
                 .is_some_and(|s| self.sites.post_site(s).is_some()),
             "favorite" => has_token(0),
@@ -529,352 +514,17 @@ impl Device {
 
 // ---- Export ------------------------------------------------------------------------------
 
-/// Each record's data as JSON text. Text is far smaller than a parsed [`Value`], and the
-/// default `serde_json` map sorts keys, so equal data always has equal text.
+/// Each record's data as JSON text, keyed by kind and record key. Text is far smaller than a
+/// parsed [`Value`], and the default `serde_json` map sorts keys, so equal data always has equal text.
 pub(crate) type Records = HashMap<(String, String), String>;
-
-fn add(records: &mut Records, kind: &str, key: String, data: Value) {
-    records
-        .entry((kind.to_owned(), key))
-        .or_insert_with(|| data.to_string());
-}
 
 fn json_text(raw: &str, what: &str) -> Result<Value> {
     serde_json::from_str(raw).map_err(|e| Error::Storage(format!("invalid {what}: {e}")))
 }
 
-/// Every shared record this device holds. Copies of one file share a record; the oldest copy
-/// (or the latest vote, read mark or source) speaks for them.
-pub(crate) fn export(c: &Connection, device: &Device) -> Result<Records> {
-    export_kinds(c, device, &KINDS.iter().copied().collect(), None)
-}
-
-/// [`export`] limited to `kinds` and, for [`FILE_KINDS`], to `files`: a JSON list of hashes.
-fn export_kinds(
-    c: &Connection,
-    device: &Device,
-    kinds: &HashSet<&str>,
-    files: Option<&str>,
-) -> Result<Records> {
-    let mut records = Records::new();
-    let sites = &device.sites;
-    let joined = "JOIN files f ON f.id = t.file_id JOIN library_folders lf ON lf.id = f.folder_id";
-    let only = |column: &str, n: usize| {
-        files.map_or("1".to_owned(), |_| {
-            format!("{column} IN (SELECT value FROM json_each(?{n}))")
-        })
-    };
-    let scope = || rusqlite::params_from_iter(files);
-
-    if kinds.contains("file") {
-        let mut s = c.prepare(&format!(
-            "SELECT f.sha256, f.media_type, f.size_bytes, f.width, f.height, CAST(round(f.duration_ms) AS INTEGER), f.phash,
-               (SELECT MIN(other.gallery_at) FROM files other WHERE other.sha256 = f.sha256),
-               (SELECT MAX(other.raised_at) FROM files other WHERE other.sha256 = f.sha256)
-             FROM files f JOIN library_folders lf ON lf.id = f.folder_id WHERE {} ORDER BY f.created_at, f.id",
-            only("f.sha256", 1)
-        ))?;
-        let mut rows = s.query(scope())?;
-        while let Some(r) = rows.next()? {
-            let sha: String = r.get(0)?;
-            let mut data = json!({"mediaType": r.get::<_, String>(1)?, "sizeBytes": r.get::<_, i64>(2)?,
-                "width": r.get::<_, Option<i64>>(3)?, "height": r.get::<_, Option<i64>>(4)?,
-                "durationMs": r.get::<_, Option<i64>>(5)?, "phash": r.get::<_, Option<String>>(6)?,
-                "galleryAt": r.get::<_, Option<String>>(7)?});
-            // Only when set, so the records of files never added again keep their old text.
-            if let Some(raised) = r.get::<_, Option<String>>(8)? {
-                data["raisedAt"] = raised.into();
-            }
-            add(&mut records, "file", key(&[&sha]), data);
-        }
-    }
-
-    if kinds.contains("tag") {
-        let mut s = c.prepare(&format!(
-            "SELECT f.sha256, t.tag, t.source, t.category, t.score, t.source_url, t.canonical_tag
-             FROM file_tags t {joined} WHERE {} ORDER BY f.created_at, f.id",
-            only("f.sha256", 1)
-        ))?;
-        let mut rows = s.query(scope())?;
-        while let Some(r) = rows.next()? {
-            let (sha, tag, source): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
-            add(
-                &mut records,
-                "tag",
-                key(&[&sha, &tag, &sites.share_token(&source)]),
-                json!({"category": r.get::<_, String>(3)?,
-                "score": r.get::<_, Option<f64>>(4)?, "sourceUrl": r.get::<_, Option<String>>(5)?, "canonical": r.get::<_, String>(6)?}),
-            );
-        }
-    }
-
-    if kinds.contains("suppression") {
-        let mut s = c.prepare(&format!(
-            "SELECT f.sha256, t.tag, t.created_at FROM file_tag_suppressions t {joined} WHERE {} ORDER BY f.created_at, f.id",
-            only("f.sha256", 1)
-        ))?;
-        let mut rows = s.query(scope())?;
-        while let Some(r) = rows.next()? {
-            let (sha, tag): (String, String) = (r.get(0)?, r.get(1)?);
-            add(
-                &mut records,
-                "suppression",
-                key(&[&sha, &tag]),
-                json!({"createdAt": r.get::<_, String>(2)?}),
-            );
-        }
-    }
-
-    if kinds.contains("vote") {
-        let mut s = c.prepare(&format!(
-            "SELECT f.sha256, t.score, t.last_vote_at FROM file_votes t {joined} WHERE {} ORDER BY t.last_vote_at DESC",
-            only("f.sha256", 1)
-        ))?;
-        let mut rows = s.query(scope())?;
-        while let Some(r) = rows.next()? {
-            let sha: String = r.get(0)?;
-            add(
-                &mut records,
-                "vote",
-                key(&[&sha]),
-                json!({"score": r.get::<_, i64>(1)?, "lastVoteAt": r.get::<_, String>(2)?}),
-            );
-        }
-    }
-
-    if kinds.contains("source") {
-        let mut s = c.prepare(&format!(
-            "SELECT f.sha256, t.provider, t.cached_hit, t.score, t.source_url, t.thumb_url, t.results, t.created_at, t.completed_at
-             FROM provider_runs t {joined} WHERE t.status = 'COMPLETED' AND {} ORDER BY t.completed_at DESC, t.created_at DESC",
-            only("f.sha256", 1)
-        ))?;
-        let mut rows = s.query(scope())?;
-        while let Some(r) = rows.next()? {
-            let (sha, provider): (String, String) = (r.get(0)?, r.get(1)?);
-            add(
-                &mut records,
-                "source",
-                key(&[&sha, &provider]),
-                json!({"cachedHit": r.get::<_, bool>(2)?,
-                "score": r.get::<_, Option<f64>>(3)?, "sourceUrl": r.get::<_, Option<String>>(4)?,
-                "thumbUrl": r.get::<_, Option<String>>(5)?, "results": r.get::<_, Option<String>>(6)?,
-                "createdAt": r.get::<_, String>(7)?, "completedAt": r.get::<_, Option<String>>(8)?}),
-            );
-        }
-    }
-
-    if kinds.contains("relation") {
-        let mut s = c.prepare(&format!(
-            "SELECT f.sha256, t.source, t.remote_id, t.parent_id, t.has_children, t.pool_ids
-             FROM file_post_relations t {joined} WHERE {} ORDER BY f.created_at, f.id",
-            only("f.sha256", 1)
-        ))?;
-        let mut rows = s.query(scope())?;
-        while let Some(r) = rows.next()? {
-            let (sha, source): (String, String) = (r.get(0)?, r.get(1)?);
-            add(
-                &mut records,
-                "relation",
-                key(&[&sha, &sites.share_token(&source)]),
-                json!({"remoteId": r.get::<_, String>(2)?,
-                "parentId": r.get::<_, Option<String>>(3)?, "hasChildren": r.get::<_, bool>(4)?, "poolIds": r.get::<_, Option<String>>(5)?}),
-            );
-        }
-    }
-
-    for (kind, scope) in [("read_file", "file"), ("opened_file", "opened")] {
-        if !kinds.contains(kind) {
-            continue;
-        }
-        let mut s = c.prepare(&format!(
-            "SELECT f.sha256, m.read_at FROM read_marks m JOIN files f ON f.id = m.item_key
-             JOIN library_folders lf ON lf.id = f.folder_id
-             WHERE m.scope = '{scope}' AND m.user_id = ?1 AND {} ORDER BY m.read_at DESC",
-            only("f.sha256", 2)
-        ))?;
-        let mut rows = s.query(rusqlite::params_from_iter(
-            std::iter::once(OWNER_ID).chain(files.iter().cloned()),
-        ))?;
-        while let Some(r) = rows.next()? {
-            let sha: String = r.get(0)?;
-            add(
-                &mut records,
-                kind,
-                key(&[&sha]),
-                json!({"readAt": r.get::<_, String>(1)?}),
-            );
-        }
-    }
-
-    if kinds.contains("read_post") {
-        let mut s = c.prepare(
-            "SELECT item_key, read_at, post FROM read_marks WHERE scope = 'post' AND user_id = ?1",
-        )?;
-        let mut rows = s.query([OWNER_ID])?;
-        while let Some(r) = rows.next()? {
-            let item: String = r.get(0)?;
-            // A mark of a site deleted here is left behind; nothing on another device can match it.
-            let Some((site, remote)) = item
-                .split_once(':')
-                .and_then(|(site, remote)| Some((sites.share_id(site)?, remote.to_owned())))
-            else {
-                continue;
-            };
-            let mut data = json!({"readAt": r.get::<_, String>(1)?});
-            if let Some(post) = r.get::<_, Option<String>>(2)? {
-                data["post"] = serde_json::from_str(&post).map_err(|e| {
-                    Error::Storage(format!("Invalid saved history post {item}: {e}"))
-                })?;
-            }
-            add(&mut records, "read_post", key(&[&site, &remote]), data);
-        }
-    }
-
-    if kinds.contains("pool") {
-        for pool in crate::subscription_store::pools(c)? {
-            // Like a read mark, a pool of a site deleted here is left behind.
-            let Some(site) = sites.share_id(&pool.site_id) else {
-                continue;
-            };
-            add(
-                &mut records,
-                "pool",
-                key(&[&site, &pool.pool_id]),
-                json!({"siteName": pool.site_name, "name": pool.name,
-                "postCount": pool.post_count, "coverUrl": pool.cover_url}),
-            );
-        }
-    }
-
-    if kinds.contains("favorite_choice") {
-        let mut s = c.prepare(
-            "SELECT site_id, remote_id, choice, changed_at FROM favorite_choices WHERE user_id = ?1",
-        )?;
-        let mut rows = s.query([OWNER_ID])?;
-        while let Some(r) = rows.next()? {
-            let Some(site) = sites.share_id(&r.get::<_, String>(0)?) else {
-                continue;
-            };
-            add(
-                &mut records,
-                "favorite_choice",
-                key(&[&site, &r.get::<_, String>(1)?]),
-                json!({"choice": r.get::<_, String>(2)?, "changedAt": r.get::<_, String>(3)?}),
-            );
-        }
-    }
-
-    if kinds.contains("favorite") {
-        let mut s = c.prepare(
-            "SELECT fav.provider, fav.remote_id, fav.source_url, fav.file_url, fav.created_at,
-               (SELECT f.sha256 FROM files f WHERE f.path = fav.file_path ORDER BY f.created_at LIMIT 1)
-             FROM favorite_items fav WHERE fav.user_id = ?1",
-        )?;
-        let mut rows = s.query([OWNER_ID])?;
-        while let Some(r) = rows.next()? {
-            let (provider, remote): (String, String) = (r.get(0)?, r.get(1)?);
-            add(
-                &mut records,
-                "favorite",
-                key(&[&sites.share_token(&provider), &remote]),
-                json!({"sourceUrl": r.get::<_, Option<String>>(2)?,
-                "fileUrl": r.get::<_, Option<String>>(3)?, "createdAt": r.get::<_, String>(4)?, "sha256": r.get::<_, Option<String>>(5)?}),
-            );
-        }
-    }
-
-    if kinds.contains("setting") {
-        let mut s = c.prepare("SELECT key, value FROM user_settings WHERE user_id = ?1")?;
-        let mut rows = s.query([OWNER_ID])?;
-        while let Some(r) = rows.next()? {
-            let name: String = r.get(0)?;
-            if SHARED_SETTINGS.contains(&name.as_str()) {
-                let mut value = json_text(&r.get::<_, String>(1)?, &format!("setting {name}"))?;
-                if name == crate::duplicate_policy::SETTINGS_KEY {
-                    preferred_sites(&mut value, |token| Some(sites.share_token(token)));
-                }
-                add(
-                    &mut records,
-                    "setting",
-                    key(&[&name]),
-                    json!({"value": value}),
-                );
-            }
-        }
-    }
-
-    if kinds.contains("site") {
-        let mut s = c.prepare(
-            "SELECT name, engine, base_url, is_preset, preset_key, enabled, sort_order FROM user_booru_sites WHERE user_id = ?1",
-        )?;
-        let mut rows = s.query([OWNER_ID])?;
-        while let Some(r) = rows.next()? {
-            let site = SiteRow {
-                id: String::new(),
-                preset: r.get(4)?,
-                base: r.get(2)?,
-            };
-            add(
-                &mut records,
-                "site",
-                key(&[&Sites::shared(&site)]),
-                json!({"name": r.get::<_, String>(0)?, "engine": r.get::<_, String>(1)?,
-                "baseUrl": site.base, "isPreset": r.get::<_, bool>(3)?, "presetKey": site.preset,
-                "enabled": r.get::<_, bool>(5)?, "sortOrder": r.get::<_, i64>(6)?}),
-            );
-        }
-    }
-
-    if kinds.contains("alias") {
-        let mut s =
-            c.prepare("SELECT antecedent, consequent FROM tag_aliases WHERE source = 'custom'")?;
-        let mut rows = s.query([])?;
-        while let Some(r) = rows.next()? {
-            let antecedent: String = r.get(0)?;
-            add(
-                &mut records,
-                "alias",
-                key(&[&antecedent]),
-                json!({"consequent": r.get::<_, String>(1)?}),
-            );
-        }
-    }
-
-    if kinds.contains("wd14") {
-        let mut s = c.prepare(&format!(
-            "SELECT sha256, model, results FROM wd14_results WHERE {}",
-            only("sha256", 1)
-        ))?;
-        let mut rows = s.query(scope())?;
-        while let Some(r) = rows.next()? {
-            let (sha, model): (String, String) = (r.get(0)?, r.get(1)?);
-            add(
-                &mut records,
-                "wd14",
-                key(&[&sha, &model]),
-                json!({"results": r.get::<_, String>(2)?}),
-            );
-        }
-    }
-
-    if kinds.contains("trash") {
-        let mut s = c.prepare(&format!(
-            "SELECT sha256, trashed_at FROM trash WHERE {}",
-            only("sha256", 1)
-        ))?;
-        let mut rows = s.query(scope())?;
-        while let Some(r) = rows.next()? {
-            let sha: String = r.get(0)?;
-            add(
-                &mut records,
-                "trash",
-                key(&[&sha]),
-                json!({"trashedAt": r.get::<_, String>(1)?}),
-            );
-        }
-    }
-    Ok(records)
-}
+mod export;
+pub(crate) use export::export;
+use export::export_kinds;
 
 // ---- Stored state ------------------------------------------------------------------------
 
@@ -1040,7 +690,7 @@ fn diff(
             continue;
         }
         let key_parts = parts(&id.1)?;
-        if matches!(id.0.as_str(), "read_post" | "pool" | "favorite_choice")
+        if POST_KINDS.contains(&id.0.as_str())
             && device
                 .sites
                 .own_post_key(&key_parts)
@@ -1458,51 +1108,6 @@ impl Pack {
 
 // ---- Apply -------------------------------------------------------------------------------
 
-fn field<'a>(data: &'a Value, name: &str) -> Result<&'a Value> {
-    data.get(name)
-        .ok_or_else(|| Error::Remote(format!("A sync record lacks {name}.")))
-}
-
-fn text<'a>(data: &'a Value, name: &str) -> Result<&'a str> {
-    field(data, name)?
-        .as_str()
-        .ok_or_else(|| Error::Remote(format!("A sync record has an invalid {name}.")))
-}
-
-fn maybe_text<'a>(data: &'a Value, name: &str) -> Result<Option<&'a str>> {
-    match field(data, name)? {
-        Value::Null => Ok(None),
-        Value::String(s) => Ok(Some(s)),
-        _ => Err(Error::Remote(format!(
-            "A sync record has an invalid {name}."
-        ))),
-    }
-}
-
-fn number(data: &Value, name: &str) -> Result<i64> {
-    field(data, name)?
-        .as_i64()
-        .ok_or_else(|| Error::Remote(format!("A sync record has an invalid {name}.")))
-}
-
-fn maybe_real(data: &Value, name: &str) -> Result<Option<f64>> {
-    match field(data, name)? {
-        Value::Null => Ok(None),
-        value => value
-            .as_f64()
-            .map(Some)
-            .ok_or_else(|| Error::Remote(format!("A sync record has an invalid {name}."))),
-    }
-}
-
-fn flag(data: &Value, name: &str) -> Result<bool> {
-    field(data, name)?
-        .as_bool()
-        .ok_or_else(|| Error::Remote(format!("A sync record has an invalid {name}.")))
-}
-
-/// Writes one remote record into the shared tables. Returns `false` when this device lacks the
-/// file or site it belongs to; it is tried again on later cycles.
 /// Rewrites the sites a duplicate policy setting prefers with `token`, dropping the ones it cannot
 /// name. Custom sites have a random id on each device; the folder names them by address.
 fn preferred_sites(value: &mut Value, token: impl Fn(&str) -> Option<String>) {
@@ -1518,419 +1123,8 @@ fn preferred_sites(value: &mut Value, token: impl Fn(&str) -> Option<String>) {
     }
 }
 
-fn apply(
-    tx: &Connection,
-    device: &Device,
-    kind: &str,
-    key: &[String],
-    data: Option<&Value>,
-    freed: &mut Vec<String>,
-) -> Result<bool> {
-    let part = |i: usize| {
-        key.get(i)
-            .map(String::as_str)
-            .ok_or_else(|| Error::Remote(format!("A {kind} sync record has an invalid key.")))
-    };
-    let copies = |sha: &str| device.files.get(sha).map(Vec::as_slice).unwrap_or(&[]);
-    match kind {
-        "site" => {
-            // A site added by hand here takes the preset key another device knows it by.
-            let local = device.sites.local_id(part(0)?).or_else(|| {
-                let base = data?.get("baseUrl")?.as_str()?;
-                data?.get("presetKey")?.as_str()?;
-                device
-                    .sites
-                    .0
-                    .iter()
-                    .find(|s| s.base == base && s.preset.is_none())
-                    .map(|s| s.id.clone())
-            });
-            if let Some(d) = data {
-                crate::boorus::validate(d, true)?;
-                if maybe_text(d, "presetKey")?.is_some_and(|key| key.len() > 100) {
-                    return Err(Error::Remote(
-                        "A site sync record has an invalid presetKey.".into(),
-                    ));
-                }
-            }
-            match (data, local) {
-                // This device cannot ask what to do with downloaded posts, so it keeps them.
-                (None, Some(id)) => {
-                    if let Some(removed) = crate::site_removal::remove_site(tx, &id, false)? {
-                        freed.extend(removed.thumbnails);
-                    }
-                }
-                (None, None) => {}
-                // The folder may be written by anyone holding its password: credentials saved
-                // here never follow a site to another address or engine.
-                (Some(d), Some(id)) => {
-                    tx.execute(&format!("UPDATE user_booru_sites SET name = ?1, enabled = ?2, sort_order = ?3,
-                        username = CASE WHEN base_url = ?4 AND engine = ?5 THEN username END,
-                        api_key = CASE WHEN base_url = ?4 AND engine = ?5 THEN api_key END,
-                        session_cookie = CASE WHEN base_url = ?4 AND engine = ?5 THEN session_cookie END,
-                        is_preset = CASE WHEN preset_key IS NULL AND ?7 IS NOT NULL THEN ?8 ELSE is_preset END,
-                        preset_key = coalesce(preset_key, ?7),
-                        base_url = ?4, engine = ?5, updated_at = {NOW} WHERE id = ?6"),
-                        params![text(d, "name")?, flag(d, "enabled")?, number(d, "sortOrder")?, text(d, "baseUrl")?, text(d, "engine")?, id,
-                            maybe_text(d, "presetKey")?, flag(d, "isPreset")?])?;
-                    tx.execute_batch(crate::favorite_library::ADOPT_PRESET_KEYS)?;
-                }
-                (Some(d), None) => {
-                    let count: i64 = tx.query_row(
-                        "SELECT count(*) FROM user_booru_sites WHERE user_id = ?1",
-                        [OWNER_ID],
-                        |r| r.get(0),
-                    )?;
-                    if count >= crate::boorus::MAX_SITES as i64 {
-                        return Err(Error::Remote(format!(
-                            "This device already has {} booru sites.",
-                            crate::boorus::MAX_SITES
-                        )));
-                    }
-                    tx.execute(&format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
-                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {NOW}, {NOW})"),
-                        params![uuid::Uuid::new_v4().to_string(), OWNER_ID, text(d, "name")?, text(d, "engine")?, text(d, "baseUrl")?,
-                            flag(d, "isPreset")?, maybe_text(d, "presetKey")?, flag(d, "enabled")?, number(d, "sortOrder")?])?;
-                }
-            }
-            Ok(true)
-        }
-        "setting" => {
-            let name = part(0)?;
-            if !SHARED_SETTINGS.contains(&name) {
-                return Ok(false);
-            }
-            match data {
-                Some(d) => {
-                    let mut value = field(d, "value")?.clone();
-                    if name == crate::duplicate_policy::SETTINGS_KEY {
-                        preferred_sites(&mut value, |token| device.sites.local_token(token));
-                    }
-                    write_setting(tx, name, &value)?;
-                }
-                None => {
-                    tx.execute(
-                        "DELETE FROM user_settings WHERE user_id = ?1 AND key = ?2",
-                        params![OWNER_ID, name],
-                    )?;
-                }
-            }
-            // Another device chose how matching images are handled; apply it here too.
-            if name == crate::duplicate_policy::SETTINGS_KEY {
-                crate::duplicate_policy::request(tx, "sync-settings-changed")?;
-            }
-            Ok(true)
-        }
-        "alias" => {
-            match data {
-                Some(d) => {
-                    tx.execute("INSERT INTO tag_aliases (antecedent, consequent, source) VALUES (?1, ?2, 'custom')
-                        ON CONFLICT(antecedent) DO UPDATE SET consequent = excluded.consequent, source = 'custom'",
-                        params![part(0)?, text(d, "consequent")?])?;
-                }
-                None => {
-                    tx.execute(
-                        "DELETE FROM tag_aliases WHERE antecedent = ?1 AND source = 'custom'",
-                        [part(0)?],
-                    )?;
-                }
-            }
-            Ok(true)
-        }
-        "wd14" => {
-            // A result is a cache that local copies may still point at; only new results arrive.
-            if let Some(d) = data {
-                tx.execute(&format!("INSERT INTO wd14_results (sha256, model, results, updated_at) VALUES (?1, ?2, ?3, {NOW})
-                    ON CONFLICT(sha256, model) DO UPDATE SET results = excluded.results, updated_at = excluded.updated_at
-                    WHERE wd14_results.results <> excluded.results"),
-                    params![part(0)?, part(1)?, text(d, "results")?])?;
-            }
-            Ok(true)
-        }
-        "trash" => {
-            match data {
-                Some(d) => {
-                    let at = text(d, "trashedAt")?;
-                    // A malformed time would compare as already expired and purge the file.
-                    let valid: bool = tx
-                        .query_row(
-                            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1) = ?1",
-                            [&at],
-                            |r| r.get::<_, Option<bool>>(0),
-                        )?
-                        .unwrap_or(false);
-                    if !valid {
-                        return Err(Error::Remote(format!(
-                            "The trash sync record has an invalid time: {at}"
-                        )));
-                    }
-                    tx.execute(
-                        "INSERT INTO trash (sha256, trashed_at) VALUES (?1, ?2)
-                        ON CONFLICT(sha256) DO UPDATE SET trashed_at = excluded.trashed_at",
-                        params![part(0)?, at],
-                    )?;
-                }
-                None => {
-                    tx.execute("DELETE FROM trash WHERE sha256 = ?1", [part(0)?])?;
-                }
-            }
-            Ok(true)
-        }
-        // A file this device lacks is shown from its metadata until its original is fetched, once
-        // the folder or a booru has the original; before that, a tile could not open.
-        "file" => match data {
-            Some(d) if !device.files.contains_key(part(0)?) => {
-                if !device.reachable.contains(part(0)?) {
-                    return Ok(false);
-                }
-                crate::originals::add_remote(tx, part(0)?, d)
-            }
-            // The latest time the content was added on purpose wins; without one, the oldest
-            // date does. Either way every device converges on one Gallery order.
-            Some(d) => {
-                if let Some(at) = crate::originals::raised_at(part(0)?, d)? {
-                    tx.execute(
-                        "UPDATE files SET raised_at = ?2, gallery_at = ?2 WHERE sha256 = ?1
-                         AND NOT EXISTS (SELECT 1 FROM files r WHERE r.sha256 = ?1 AND r.raised_at >= ?2)",
-                        params![part(0)?, at],
-                    )?;
-                }
-                if let Some(at) = crate::originals::gallery_at(part(0)?, d)? {
-                    tx.execute(
-                        "UPDATE files SET gallery_at = ?2 WHERE sha256 = ?1 AND (gallery_at IS NULL OR gallery_at > ?2)
-                         AND NOT EXISTS (SELECT 1 FROM files r WHERE r.sha256 = ?1 AND r.raised_at IS NOT NULL)",
-                        params![part(0)?, at],
-                    )?;
-                }
-                Ok(true)
-            }
-            None => Ok(device.files.contains_key(part(0)?)),
-        },
-        "tag" => {
-            let Some(source) = device.sites.local_token(part(2)?) else {
-                return Ok(false);
-            };
-            let files = copies(part(0)?);
-            for (id, _) in files {
-                match data {
-                    Some(d) => {
-                        tx.execute(&format!("INSERT INTO file_tags (file_id, tag, canonical_tag, category, source, score, source_url, created_at, updated_at)
-                            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, {NOW}, {NOW}) ON CONFLICT(file_id, tag, source) DO UPDATE SET canonical_tag = excluded.canonical_tag,
-                            category = excluded.category, score = excluded.score, source_url = excluded.source_url, updated_at = excluded.updated_at"),
-                            params![id, part(1)?, text(d, "canonical")?, text(d, "category")?, source, maybe_real(d, "score")?, maybe_text(d, "sourceUrl")?])?;
-                    }
-                    None => {
-                        tx.execute(
-                            "DELETE FROM file_tags WHERE file_id = ?1 AND tag = ?2 AND source = ?3",
-                            params![id, part(1)?, source],
-                        )?;
-                    }
-                }
-            }
-            Ok(!files.is_empty() || data.is_none())
-        }
-        "suppression" => {
-            let files = copies(part(0)?);
-            for (id, _) in files {
-                match data {
-                    Some(d) => {
-                        tx.execute("INSERT INTO file_tag_suppressions (file_id, tag, created_at) VALUES (?1, ?2, ?3)
-                            ON CONFLICT(file_id, tag) DO UPDATE SET created_at = excluded.created_at",
-                            params![id, part(1)?, text(d, "createdAt")?])?;
-                    }
-                    None => {
-                        tx.execute(
-                            "DELETE FROM file_tag_suppressions WHERE file_id = ?1 AND tag = ?2",
-                            params![id, part(1)?],
-                        )?;
-                    }
-                }
-            }
-            Ok(!files.is_empty() || data.is_none())
-        }
-        "vote" => {
-            let files = copies(part(0)?);
-            for (id, _) in files {
-                match data {
-                    Some(d) => {
-                        tx.execute("INSERT INTO file_votes (file_id, score, last_vote_at) VALUES (?1, ?2, ?3)
-                            ON CONFLICT(file_id) DO UPDATE SET score = excluded.score, last_vote_at = excluded.last_vote_at",
-                            params![id, number(d, "score")?, text(d, "lastVoteAt")?])?;
-                    }
-                    None => {
-                        tx.execute("DELETE FROM file_votes WHERE file_id = ?1", [id])?;
-                    }
-                }
-            }
-            Ok(!files.is_empty() || data.is_none())
-        }
-        "source" => {
-            let provider = part(1)?;
-            let files = copies(part(0)?);
-            for (id, _) in files {
-                let Some(d) = data else {
-                    tx.execute("DELETE FROM provider_runs WHERE file_id = ?1 AND provider = ?2 AND status = 'COMPLETED'", params![id, provider])?;
-                    continue;
-                };
-                let completed = maybe_text(d, "completedAt")?;
-                let exists: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM provider_runs WHERE file_id = ?1 AND provider = ?2 AND status = 'COMPLETED'
-                       AND completed_at IS ?3 AND created_at = ?4)",
-                    params![id, provider, completed, text(d, "createdAt")?], |r| r.get(0))?;
-                if !exists {
-                    tx.execute("INSERT INTO provider_runs (id, file_id, provider, status, cached_hit, score, source_url, thumb_url, results, created_at, completed_at)
-                        VALUES (?1, ?2, ?3, 'COMPLETED', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                        params![uuid::Uuid::new_v4().to_string(), id, provider, flag(d, "cachedHit")?, maybe_real(d, "score")?,
-                            maybe_text(d, "sourceUrl")?, maybe_text(d, "thumbUrl")?, maybe_text(d, "results")?, text(d, "createdAt")?, completed])?;
-                }
-            }
-            Ok(!files.is_empty() || data.is_none())
-        }
-        "relation" => {
-            let Some(source) = device.sites.local_token(part(1)?) else {
-                return Ok(false);
-            };
-            let files = copies(part(0)?);
-            for (id, _) in files {
-                match data {
-                    Some(d) => {
-                        tx.execute(&format!("INSERT INTO file_post_relations (file_id, source, remote_id, parent_id, has_children, pool_ids, updated_at)
-                            VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}) ON CONFLICT(file_id, source) DO UPDATE SET remote_id = excluded.remote_id,
-                            parent_id = excluded.parent_id, has_children = excluded.has_children, pool_ids = excluded.pool_ids, updated_at = excluded.updated_at"),
-                            params![id, source, text(d, "remoteId")?, maybe_text(d, "parentId")?, flag(d, "hasChildren")?, maybe_text(d, "poolIds")?])?;
-                    }
-                    None => {
-                        tx.execute(
-                            "DELETE FROM file_post_relations WHERE file_id = ?1 AND source = ?2",
-                            params![id, source],
-                        )?;
-                    }
-                }
-            }
-            Ok(!files.is_empty() || data.is_none())
-        }
-        "read_file" | "opened_file" | "read_post" => {
-            let (scope, items): (&str, Vec<String>) = if kind != "read_post" {
-                (
-                    if kind == "read_file" {
-                        "file"
-                    } else {
-                        "opened"
-                    },
-                    copies(part(0)?).iter().map(|(id, _)| id.clone()).collect(),
-                )
-            } else {
-                let Some(site) = device.sites.post_site(part(0)?) else {
-                    return Ok(false);
-                };
-                ("post", vec![format!("{site}:{}", part(1)?)])
-            };
-            for item in &items {
-                match data {
-                    Some(d) => {
-                        // The copy comes from another device: History keeps it only if it is a post.
-                        let post = d.get("post").and_then(|post| {
-                            let (site, remote) = item.split_once(':')?;
-                            crate::read_history::snapshot(&[], site, remote, post)
-                        });
-                        tx.execute("INSERT INTO read_marks (scope, item_key, user_id, read_at, post) VALUES (?1, ?2, ?3, ?4, ?5)
-                            ON CONFLICT(scope, item_key, user_id) DO UPDATE SET read_at = excluded.read_at,
-                              post = COALESCE(excluded.post, read_marks.post)",
-                            params![scope, item, OWNER_ID, text(d, "readAt")?, post])?;
-                    }
-                    None => {
-                        tx.execute("DELETE FROM read_marks WHERE scope = ?1 AND item_key = ?2 AND user_id = ?3", params![scope, item, OWNER_ID])?;
-                    }
-                }
-            }
-            Ok(!items.is_empty() || data.is_none())
-        }
-        "pool" => {
-            use crate::subscription_store as store;
-            let Some(site) = device.sites.post_site(part(0)?) else {
-                return Ok(false);
-            };
-            let pool_id = part(1)?;
-            let mut pools = store::pools(tx)?;
-            let position = pools
-                .iter()
-                .position(|p| p.site_id == site && p.pool_id == pool_id);
-            match (data, position) {
-                (Some(d), _) => {
-                    let mut d = d.clone();
-                    d["siteId"] = json!(site);
-                    d["poolId"] = json!(pool_id);
-                    let invalid = || Error::Remote("A pool sync record is invalid.".into());
-                    let followed: store::PoolSubscription =
-                        serde_json::from_value(d).map_err(|_| invalid())?;
-                    crate::booru_engines::id(&json!(pool_id)).map_err(|_| invalid())?;
-                    if let Some(cover) = &followed.cover_url {
-                        crate::booru_http::url(cover).map_err(|_| invalid())?;
-                    }
-                    match position {
-                        Some(i) => pools[i] = followed,
-                        None if pools.len() >= store::MAX_POOLS => {
-                            return Err(Error::Remote(format!(
-                                "This device already follows {} pools.",
-                                store::MAX_POOLS
-                            )))
-                        }
-                        None => pools.push(followed),
-                    }
-                }
-                (None, Some(i)) => {
-                    pools.remove(i);
-                }
-                (None, None) => return Ok(true),
-            }
-            store::save_pools(tx, &pools)?;
-            Ok(true)
-        }
-        "favorite_choice" => {
-            let Some(site) = device.sites.post_site(part(0)?) else {
-                return Ok(false);
-            };
-            let Some(d) = data else {
-                tx.execute(
-                    "DELETE FROM favorite_choices WHERE user_id = ?1 AND site_id = ?2 AND remote_id = ?3",
-                    params![OWNER_ID, site, part(1)?],
-                )?;
-                return Ok(true);
-            };
-            let at = chosen_at(d).ok_or_else(|| {
-                Error::Remote("A favorite_choice sync record has an invalid changedAt.".into())
-            })?;
-            crate::favorites::take_choice(tx, &site, part(1)?, text(d, "choice")?, at)?;
-            Ok(true)
-        }
-        "favorite" => {
-            let Some(provider) = device.sites.local_token(part(0)?) else {
-                return Ok(false);
-            };
-            let Some(d) = data else {
-                tx.execute("DELETE FROM favorite_items WHERE user_id = ?1 AND provider = ?2 AND remote_id = ?3",
-                    params![OWNER_ID, provider, part(1)?])?;
-                return Ok(true);
-            };
-            // A favorite points at a local file; until this device has it, the favorites sync
-            // downloads it or the record waits. One whose device had no file names none, and
-            // holds nothing to apply until that device finds the file and shares it again.
-            let Some(sha) = maybe_text(d, "sha256")? else {
-                return Ok(true);
-            };
-            let Some((_, path)) = copies(sha).first() else {
-                return Ok(false);
-            };
-            tx.execute(&format!("INSERT INTO favorite_items (user_id, provider, remote_id, file_path, source_url, file_url, created_at, updated_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, {NOW}) ON CONFLICT(user_id, provider, remote_id) DO UPDATE SET file_path = excluded.file_path,
-                source_url = excluded.source_url, file_url = excluded.file_url, created_at = excluded.created_at, updated_at = excluded.updated_at"),
-                params![OWNER_ID, provider, part(1)?, path, maybe_text(d, "sourceUrl")?, maybe_text(d, "fileUrl")?, text(d, "createdAt")?])?;
-            Ok(true)
-        }
-        // A kind from a newer GoonCave waits until this device is updated.
-        _ => Ok(false),
-    }
-}
+mod apply;
+use apply::apply;
 
 /// Waiting records read at once; bounds memory however many records wait.
 const APPLY_BATCH: i64 = 5_000;
@@ -1987,30 +1181,36 @@ async fn apply_pending_in_steps(db: &Database) -> Result<usize> {
             .await?;
         pass = next;
         if done {
-            let freed = std::mem::take(
-                &mut *db
-                    .sync
-                    .freed_thumbnails
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner()),
-            );
-            // Thumbnails are named from the content hash: a row added since the step that freed
-            // one may use it again.
-            let unused = db
-                .call(move |c| {
-                    let mut unused = Vec::new();
-                    for thumb in freed {
-                        if !crate::library::thumb_in_use(c, &thumb)? {
-                            unused.push(thumb);
-                        }
-                    }
-                    Ok(unused)
-                })
-                .await?;
-            crate::library::remove_thumbnails(&db.library().thumbnails, unused).await;
+            remove_freed_thumbnails(db).await?;
             return Ok(pass.applied);
         }
     }
+}
+
+/// Deletes the thumbnails the records applied so far freed, unless a row uses them again.
+async fn remove_freed_thumbnails(db: &Database) -> Result<()> {
+    let freed = std::mem::take(
+        &mut *db
+            .sync
+            .freed_thumbnails
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()),
+    );
+    // Thumbnails are named from the content hash: a row added since the step that freed one
+    // may use it again.
+    let unused = db
+        .call(move |c| {
+            let mut unused = Vec::new();
+            for thumb in freed {
+                if !crate::library::thumb_in_use(c, &thumb)? {
+                    unused.push(thumb);
+                }
+            }
+            Ok(unused)
+        })
+        .await?;
+    crate::library::remove_thumbnails(&db.library().thumbnails, unused).await;
+    Ok(())
 }
 
 /// Applies waiting records from where `pass` stands until the pass ends (`true`) or `budget`
@@ -2022,113 +1222,17 @@ fn apply_step(
     budget: Option<Duration>,
 ) -> Result<bool> {
     if !pass.started {
-        let waiting: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sync_records WHERE applied = 0)",
-            [],
-            |r| r.get(0),
-        )?;
-        if !waiting {
-            return Ok(true);
-        }
-        let before = waiting_on(c)?;
-        if job
-            .waited_on
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_deref()
-            == Some(before.as_str())
-        {
+        if !pass_needed(c, job)? {
             return Ok(true);
         }
         pass.started = true;
         pass.changes_at_start = job.last_change.load(Ordering::Relaxed);
     }
-    let started = Instant::now();
+    let deadline = budget.map(|budget| Instant::now() + budget);
     // Only while a step runs: between steps, what the person changes is a change to upload.
     job.applying.store(true, Ordering::Relaxed);
     let mut freed = Vec::new();
-    let result: Result<bool> = (|| {
-        let mut device = Device::load_sharing(c)?;
-        let mut tx = c.transaction()?;
-        while let Some(kind) = KINDS.get(pass.kind) {
-            // Records applied earlier in this pass may be what a later kind needs.
-            if *kind == "tag" {
-                device = Device {
-                    reachable: std::mem::take(&mut device.reachable),
-                    known: std::mem::take(&mut device.known),
-                    ..Device::load(&tx)?
-                };
-            }
-            loop {
-                let batch = {
-                    let mut statement = tx.prepare_cached(
-                        "SELECT record_key, data FROM sync_records
-                         WHERE kind = ?1 AND applied = 0 AND record_key > ?2 ORDER BY record_key LIMIT ?3",
-                    )?;
-                    let rows = statement
-                        .query_map(params![kind, pass.after, APPLY_BATCH], |r| {
-                            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-                        })?;
-                    rows.collect::<rusqlite::Result<Vec<_>>>()?
-                };
-                if batch.is_empty() {
-                    break;
-                }
-                for (key, data) in batch {
-                    {
-                        // A dropped savepoint rolls back, so a record that fails leaves nothing half written.
-                        let point = tx.savepoint()?;
-                        let mut thumbnails = Vec::new();
-                        let applied = data
-                            .map(|raw| json_text(&raw, "sync record"))
-                            .transpose()
-                            .and_then(|data| {
-                                let parts = parts(&key)?;
-                                apply(
-                                    &point,
-                                    &device,
-                                    kind,
-                                    &parts,
-                                    data.as_ref(),
-                                    &mut thumbnails,
-                                )
-                            });
-                        match applied {
-                            Ok(true) => {
-                                point.execute(
-                                    "UPDATE sync_records SET applied = 1 WHERE kind = ?1 AND record_key = ?2",
-                                    params![kind, key],
-                                )?;
-                                point.commit()?;
-                                pass.applied += 1;
-                                freed.append(&mut thumbnails);
-                            }
-                            Ok(false) => {}
-                            // A damaged record waits instead of stopping every other record.
-                            Err(error) => {
-                                eprintln!("Cannot apply the {kind} sync record {key}: {error}")
-                            }
-                        }
-                    }
-                    pass.after = key;
-                    if budget.is_some_and(|budget| started.elapsed() >= budget) {
-                        tx.commit()?;
-                        return Ok(false);
-                    }
-                }
-            }
-            if *kind == "site" {
-                device.sites = Sites::load(&tx)?;
-            }
-            pass.kind += 1;
-            pass.after.clear();
-        }
-        if pass.applied > 0 {
-            crate::boorus::adopt_foreign_site_keys(&tx)?;
-        }
-        tx.commit()?;
-        Ok(true)
-    })();
+    let result = apply_kinds(c, pass, deadline, &mut freed);
     job.applying.store(false, Ordering::Relaxed);
     let done = result?;
     // `Ok` comes only after the step committed, so these rows are gone for good.
@@ -2145,9 +1249,142 @@ fn apply_step(
         } else {
             None
         };
-        return Ok(true);
     }
-    Ok(false)
+    Ok(done)
+}
+
+/// Whether a pass could apply anything: some record waits, and something it may wait on changed
+/// since the last pass that ended with nothing more to apply.
+fn pass_needed(c: &Connection, job: &Job) -> Result<bool> {
+    let waiting: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_records WHERE applied = 0)",
+        [],
+        |r| r.get(0),
+    )?;
+    if !waiting {
+        return Ok(false);
+    }
+    let before = waiting_on(c)?;
+    let waited_on = job.waited_on.lock().unwrap_or_else(|p| p.into_inner());
+    Ok(waited_on.as_deref() != Some(before.as_str()))
+}
+
+/// Applies the waiting records of each kind in [`KINDS`] order from where `pass` stands, in one
+/// transaction. Returns `false` when `deadline` passed first; what was applied is committed.
+fn apply_kinds(
+    c: &mut Connection,
+    pass: &mut ApplyPass,
+    deadline: Option<Instant>,
+    freed: &mut Vec<String>,
+) -> Result<bool> {
+    let mut device = Device::load_sharing(c)?;
+    let mut tx = c.transaction()?;
+    while let Some(kind) = KINDS.get(pass.kind) {
+        // Records applied earlier in this pass may be what a later kind needs.
+        if *kind == "tag" {
+            device = Device {
+                reachable: std::mem::take(&mut device.reachable),
+                known: std::mem::take(&mut device.known),
+                ..Device::load(&tx)?
+            };
+        }
+        if !apply_kind(&mut tx, &device, kind, pass, deadline, freed)? {
+            tx.commit()?;
+            return Ok(false);
+        }
+        if *kind == "site" {
+            device.sites = Sites::load(&tx)?;
+        }
+        pass.kind += 1;
+        pass.after.clear();
+    }
+    if pass.applied > 0 {
+        crate::boorus::adopt_foreign_site_keys(&tx)?;
+    }
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Applies the waiting records of `kind` after `pass.after`, in key order. Returns `false` when
+/// `deadline` passed first; nothing is committed here.
+fn apply_kind(
+    tx: &mut Transaction,
+    device: &Device,
+    kind: &str,
+    pass: &mut ApplyPass,
+    deadline: Option<Instant>,
+    freed: &mut Vec<String>,
+) -> Result<bool> {
+    loop {
+        let batch = waiting_batch(tx, kind, &pass.after)?;
+        if batch.is_empty() {
+            return Ok(true);
+        }
+        for (key, data) in batch {
+            if apply_record(tx, device, kind, &key, data, freed)? {
+                pass.applied += 1;
+            }
+            pass.after = key;
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Ok(false);
+            }
+        }
+    }
+}
+
+/// The next [`APPLY_BATCH`] waiting records of `kind` after the key `after`, in key order.
+fn waiting_batch(
+    tx: &Connection,
+    kind: &str,
+    after: &str,
+) -> Result<Vec<(String, Option<String>)>> {
+    let mut statement = tx.prepare_cached(
+        "SELECT record_key, data FROM sync_records
+         WHERE kind = ?1 AND applied = 0 AND record_key > ?2 ORDER BY record_key LIMIT ?3",
+    )?;
+    let rows = statement.query_map(params![kind, after, APPLY_BATCH], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Applies one waiting record and marks it applied. Returns `false` when it keeps waiting: this
+/// device lacks what it needs, or it is damaged, which is logged instead of stopping every
+/// other record. The thumbnails it frees are added to `freed`.
+fn apply_record(
+    tx: &mut Transaction,
+    device: &Device,
+    kind: &str,
+    key: &str,
+    data: Option<String>,
+    freed: &mut Vec<String>,
+) -> Result<bool> {
+    // A dropped savepoint rolls back, so a record that fails leaves nothing half written.
+    let point = tx.savepoint()?;
+    let mut thumbnails = Vec::new();
+    let applied = data
+        .map(|raw| json_text(&raw, "sync record"))
+        .transpose()
+        .and_then(|data| {
+            let parts = parts(key)?;
+            apply(&point, device, kind, &parts, data.as_ref(), &mut thumbnails)
+        });
+    match applied {
+        Ok(true) => {
+            point.execute(
+                "UPDATE sync_records SET applied = 1 WHERE kind = ?1 AND record_key = ?2",
+                params![kind, key],
+            )?;
+            point.commit()?;
+            freed.append(&mut thumbnails);
+            Ok(true)
+        }
+        Ok(false) => Ok(false),
+        Err(error) => {
+            eprintln!("Cannot apply the {kind} sync record {key}: {error}");
+            Ok(false)
+        }
+    }
 }
 
 // ---- Manual backups ----------------------------------------------------------------------
@@ -2325,27 +1562,15 @@ async fn stamp_dirty(db: &Database, at: String) -> Result<bool> {
 async fn cycle(db: &Database, folder: &Folder, place: &str, trigger: Trigger) -> Result<()> {
     let job = &db.sync;
     job.changed.store(false, Ordering::Relaxed);
-    let fresh: bool = db
-        .call(|c| {
-            Ok(c.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM sync_records WHERE applied = 1)",
-                [],
-                |r| r.get(0),
-            )?)
-        })
-        .await?;
+    let fresh = never_applied(db).await?;
     if fresh {
         // Nothing stored to compare with: every kind has to be stamped, and the folder read.
         job.mark_all_dirty();
         job.set_in_step(place, None);
-    }
-    // A device joining a folder takes the folder's version of shared records first; stamping
-    // first would make every local record newer than the folder's.
-    if !fresh {
-        let at = now();
-        if stamp_dirty(db, at).await? {
-            job.pending_upload.store(true, Ordering::Relaxed);
-        }
+    } else if stamp_dirty(db, now()).await? {
+        // A device joining a folder takes the folder's version of shared records first; stamping
+        // first would make every local record newer than the folder's.
+        job.pending_upload.store(true, Ordering::Relaxed);
     }
     apply_pending_in_steps(db).await?;
     if trigger == Trigger::Change && !job.pending_upload.load(Ordering::Relaxed) {
@@ -2358,41 +1583,12 @@ async fn cycle(db: &Database, folder: &Folder, place: &str, trigger: Trigger) ->
             // The folder still holds exactly the records this device had then; only the
             // changes stamped since are new.
             Fetched::Unchanged => (job.pending_upload.load(Ordering::Relaxed), false, known),
-            fetched => {
-                let absent = matches!(fetched, Fetched::Missing);
-                let (bytes, etag) = match fetched {
-                    Fetched::Found(bytes, etag) => (Some(bytes), etag),
-                    _ => (None, None),
-                };
-                let received = bytes.as_ref().map_or(0, Vec::len);
-                let read = db
-                    .sync_read(move |c| newer_than_stored(c, bytes.as_deref()))
-                    .await?;
-                let (newer, behind) = match read {
-                    Ok(read) => read,
-                    // What cannot be read is lost either way: take the latest readable backup,
-                    // then replace the damaged file with everything this device holds.
-                    Err(Unreadable::Damaged) => {
-                        eprintln!(
-                            "The sync file is damaged; rebuilding it from the latest backup."
-                        );
-                        eprintln!(
-                            "[developer] The damaged sync file had {received} bytes and ETag {}",
-                            etag.as_deref().unwrap_or("none")
-                        );
-                        (latest_backup(db, folder).await?, true)
-                    }
-                    Err(Unreadable::Newer) => return Err(newer_format()),
-                };
-                db.call(move |c| save_newer(c, newer)).await?;
-                (behind, absent, etag)
-            }
+            fetched => merge_snapshot(db, folder, fetched).await?,
         };
         apply_pending_in_steps(db).await?;
         if first {
             first = false;
-            let at = now();
-            behind |= stamp_dirty(db, at).await?;
+            behind |= stamp_dirty(db, now()).await?;
         }
         behind |= absent;
         if !behind {
@@ -2422,6 +1618,52 @@ async fn cycle(db: &Database, folder: &Folder, place: &str, trigger: Trigger) ->
     Err(Error::Remote(
         "Another device kept changing the sync folder. GoonCave will try again shortly.".into(),
     ))
+}
+
+/// Whether this device has never applied a record, as on its first cycle with a folder.
+async fn never_applied(db: &Database) -> Result<bool> {
+    db.call(|c| {
+        Ok(c.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sync_records WHERE applied = 1)",
+            [],
+            |r| r.get(0),
+        )?)
+    })
+    .await
+}
+
+/// Stores the records of the folder's snapshot that are newer than this device's. Returns
+/// whether the folder lacks records of this device, whether it has no snapshot, and its ETag.
+async fn merge_snapshot(
+    db: &Database,
+    folder: &Folder,
+    fetched: Fetched,
+) -> Result<(bool, bool, Option<String>)> {
+    let absent = matches!(fetched, Fetched::Missing);
+    let (bytes, etag) = match fetched {
+        Fetched::Found(bytes, etag) => (Some(bytes), etag),
+        _ => (None, None),
+    };
+    let received = bytes.as_ref().map_or(0, Vec::len);
+    let read = db
+        .sync_read(move |c| newer_than_stored(c, bytes.as_deref()))
+        .await?;
+    let (newer, behind) = match read {
+        Ok(read) => read,
+        // What cannot be read is lost either way: take the latest readable backup,
+        // then replace the damaged file with everything this device holds.
+        Err(Unreadable::Damaged) => {
+            eprintln!("The sync file is damaged; rebuilding it from the latest backup.");
+            eprintln!(
+                "[developer] The damaged sync file had {received} bytes and ETag {}",
+                etag.as_deref().unwrap_or("none")
+            );
+            (latest_backup(db, folder).await?, true)
+        }
+        Err(Unreadable::Newer) => return Err(newer_format()),
+    };
+    db.call(move |c| save_newer(c, newer)).await?;
+    Ok((behind, absent, etag))
 }
 
 fn newer_format() -> Error {
@@ -2734,1789 +1976,4 @@ async fn sync_now(State(db): State<Database>) -> Result<Json<Value>> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use axum::{
-        body::Bytes,
-        http::{HeaderMap, Method, StatusCode, Uri},
-        response::{IntoResponse, Response},
-    };
-    use std::{path::Path, process::Command, sync::Arc};
-
-    #[test]
-    fn the_saved_password_only_goes_to_the_server_it_was_saved_for() {
-        let saved = Saved {
-            url: "https://dav.example/remote.php/dav".into(),
-            username: "someone".into(),
-            password: "fake-password".into(),
-        };
-        let kept = |url| saved_password(Some(&saved), url);
-        assert_eq!(kept("https://dav.example/other/folder"), "fake-password");
-        assert_eq!(kept("https://evil.example/remote.php/dav"), "");
-        assert_eq!(kept("http://dav.example/remote.php/dav"), "");
-        assert_eq!(kept("https://dav.example:8443/remote.php/dav"), "");
-        assert_eq!(saved_password(None, "https://dav.example/"), "");
-    }
-
-    /// Path → (body, version used as the ETag).
-    type Files = HashMap<String, (Vec<u8>, u64)>;
-
-    /// An in-memory WebDAV folder with ETags; a path ending in `/` marks a folder.
-    #[derive(Clone, Default)]
-    pub(crate) struct Dav(pub(crate) Arc<Mutex<Files>>, Arc<Mutex<Quirks>>);
-
-    /// How the folder misbehaves.
-    #[derive(Default)]
-    struct Quirks {
-        /// The next PUT stops halfway. Like Nextcloud, a PUT over an existing file leaves half
-        /// of it there, and a PUT to a new path leaves nothing.
-        cut_next_put: bool,
-        /// Another device writes the sync file right after the next PUT.
-        write_after_next_put: bool,
-        /// MOVE is not supported.
-        no_move: bool,
-        /// MOVE refuses every `If` header, as a server that only knows lock tokens does.
-        refuse_if: bool,
-        /// HEAD gives no ETag.
-        no_head_etag: bool,
-    }
-
-    impl Dav {
-        pub(crate) fn files(&self) -> HashMap<String, (Vec<u8>, u64)> {
-            self.0.lock().unwrap().clone()
-        }
-    }
-
-    async fn dav(
-        State(dav): State<Dav>,
-        method: Method,
-        uri: Uri,
-        headers: HeaderMap,
-        body: Bytes,
-    ) -> Response {
-        let path = uri.path().to_owned();
-        let mut files = dav.0.lock().unwrap();
-        let mut quirks = dav.1.lock().unwrap();
-        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-        match method.as_str() {
-            "GET" => match files.get(&path) {
-                Some((_, version))
-                    if header("if-none-match") == Some(&format!("\"{version}\"")) =>
-                {
-                    StatusCode::NOT_MODIFIED.into_response()
-                }
-                Some((body, version)) => {
-                    ([("etag", format!("\"{version}\""))], body.clone()).into_response()
-                }
-                None => StatusCode::NOT_FOUND.into_response(),
-            },
-            "PUT" => {
-                let current = files.get(&path).map(|(_, v)| format!("\"{v}\""));
-                if (header("if-none-match") == Some("*") && current.is_some())
-                    || header("if-match").is_some_and(|tag| current.as_deref() != Some(tag))
-                {
-                    return StatusCode::PRECONDITION_FAILED.into_response();
-                }
-                let version = files.values().map(|(_, v)| *v).max().unwrap_or(0) + 1;
-                if std::mem::take(&mut quirks.cut_next_put) {
-                    if current.is_some() {
-                        files.insert(path, (body[..body.len() / 2].to_vec(), version));
-                    }
-                    return StatusCode::BAD_REQUEST.into_response();
-                }
-                files.insert(path, (body.to_vec(), version));
-                if std::mem::take(&mut quirks.write_after_next_put) {
-                    files.insert(
-                        "/dav/GoonCave/library.json.gz".into(),
-                        (b"another device".to_vec(), version + 1),
-                    );
-                }
-                (StatusCode::CREATED, [("etag", format!("\"{version}\""))]).into_response()
-            }
-            "HEAD" if quirks.no_head_etag && files.contains_key(&path) => {
-                StatusCode::OK.into_response()
-            }
-            "HEAD" => match files.get(&path) {
-                Some((_, version)) => [("etag", format!("\"{version}\""))].into_response(),
-                None => StatusCode::NOT_FOUND.into_response(),
-            },
-            "MOVE" if quirks.no_move => StatusCode::METHOD_NOT_ALLOWED.into_response(),
-            "MOVE" => {
-                let target = header("destination").unwrap().to_owned();
-                let target_path = reqwest::Url::parse(&target).unwrap().path().to_owned();
-                let current = files.get(&target_path).map(|(_, v)| *v);
-                let expected = current.map(|v| format!("<{target}> ([\"{v}\"])"));
-                if (header("overwrite") == Some("F") && current.is_some())
-                    || header("if")
-                        .is_some_and(|tag| quirks.refuse_if || expected.as_deref() != Some(tag))
-                {
-                    return StatusCode::PRECONDITION_FAILED.into_response();
-                }
-                match files.remove(&path) {
-                    Some(file) => {
-                        files.insert(target_path, file);
-                        StatusCode::CREATED.into_response()
-                    }
-                    None => StatusCode::NOT_FOUND.into_response(),
-                }
-            }
-            "MKCOL" if files.contains_key(&path) => StatusCode::METHOD_NOT_ALLOWED.into_response(),
-            "MKCOL" => {
-                files.insert(path, (Vec::new(), 0));
-                StatusCode::CREATED.into_response()
-            }
-            "PROPFIND" if !files.contains_key(&path) => StatusCode::NOT_FOUND.into_response(),
-            "PROPFIND" => {
-                let entries: String = files
-                    .keys()
-                    .filter(|p| {
-                        p.strip_prefix(&path).is_some_and(|rest| {
-                            !rest.is_empty() && !rest.trim_end_matches('/').contains('/')
-                        })
-                    })
-                    .chain(std::iter::once(&path))
-                    .map(|p| format!("<d:response><d:href>{p}</d:href></d:response>"))
-                    .collect();
-                (
-                    StatusCode::MULTI_STATUS,
-                    format!(r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">{entries}</d:multistatus>"#),
-                )
-                    .into_response()
-            }
-            "DELETE" => {
-                files.remove(&path);
-                StatusCode::NO_CONTENT.into_response()
-            }
-            _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
-        }
-    }
-
-    pub(crate) async fn serve() -> (String, Dav) {
-        let store = Dav::default();
-        store
-            .0
-            .lock()
-            .unwrap()
-            .insert("/dav/".into(), (Vec::new(), 0));
-        let app = Router::new().fallback(dav).with_state(store.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        (format!("http://{address}/dav"), store)
-    }
-
-    pub(crate) fn picture(path: &Path, source: &str) {
-        let status = Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                source,
-                "-frames:v",
-                "1",
-                "-y",
-            ])
-            .arg(path)
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
-
-    pub(crate) struct Device {
-        _dir: tempfile::TempDir,
-        pub(crate) db: Database,
-    }
-
-    impl Device {
-        /// A device whose pictures the folder already holds, so their records sync. A pass of the
-        /// originals worker replaces this with what the folder really lists.
-        pub(crate) async fn open(url: &str, pictures: &[(&str, &Path)]) -> Self {
-            let device = Self::open_unshared(url, pictures).await;
-            device
-                .sql("INSERT OR IGNORE INTO sync_folder_originals SELECT sha256 FROM files")
-                .await;
-            device
-        }
-
-        /// A device whose pictures no other device can get yet.
-        pub(crate) async fn open_unshared(url: &str, pictures: &[(&str, &Path)]) -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
-            let root = db.library().root.clone();
-            for (name, source) in pictures {
-                std::fs::copy(source, root.join(name)).unwrap();
-            }
-            crate::library::scan(&db).await.unwrap();
-            let value = json!({"url": url, "username": "owner", "password": "dav-password-1"});
-            db.call(move |c| write_setting(c, CONNECTION_KEY, &value))
-                .await
-                .unwrap();
-            Self { _dir: dir, db }
-        }
-
-        /// Lists `other`'s pictures as held by the folder, as a pass of the originals worker would
-        /// after `other` uploaded them.
-        pub(crate) async fn sees_folder_of(&self, other: &Device) {
-            let shas: Vec<String> = other
-                .db
-                .call(|c| {
-                    let mut s = c.prepare("SELECT sha256 FROM files")?;
-                    let rows = s
-                        .query_map([], |r| r.get(0))?
-                        .collect::<rusqlite::Result<_>>()?;
-                    Ok(rows)
-                })
-                .await
-                .unwrap();
-            for sha in shas {
-                self.sql(&format!(
-                    "INSERT OR IGNORE INTO sync_folder_originals VALUES ('{sha}')"
-                ))
-                .await;
-            }
-        }
-
-        pub(crate) async fn sql(&self, statement: &str) {
-            let statement = statement.to_owned();
-            self.db
-                .call(move |c| Ok(c.execute_batch(&statement)?))
-                .await
-                .unwrap();
-        }
-
-        pub(crate) async fn value(&self, query: &str) -> Option<String> {
-            let query = query.to_owned();
-            self.db
-                .call(move |c| {
-                    Ok(c.query_row(&query, [], |r| r.get::<_, Option<String>>(0))
-                        .optional()?
-                        .flatten())
-                })
-                .await
-                .unwrap()
-        }
-
-        pub(crate) async fn sync(&self, trigger: Trigger) {
-            run(&self.db, trigger).await.unwrap();
-        }
-    }
-
-    use rusqlite::OptionalExtension;
-
-    pub(crate) struct Fixtures {
-        _dir: tempfile::TempDir,
-        pub(crate) first: std::path::PathBuf,
-        pub(crate) second: std::path::PathBuf,
-    }
-
-    pub(crate) fn fixtures() -> Fixtures {
-        let dir = tempfile::tempdir().unwrap();
-        let (first, second) = (dir.path().join("first.png"), dir.path().join("second.png"));
-        picture(&first, "testsrc=s=64x48");
-        picture(&second, "color=c=blue:s=64x48");
-        Fixtures {
-            _dir: dir,
-            first,
-            second,
-        }
-    }
-
-    fn vote(score: i64) -> String {
-        format!("INSERT INTO file_votes (file_id, score, last_vote_at) SELECT id, {score}, {NOW} FROM files WHERE true
-                 ON CONFLICT(file_id) DO UPDATE SET score = excluded.score, last_vote_at = excluded.last_vote_at")
-    }
-
-    #[tokio::test]
-    async fn a_new_device_shows_the_gallery_in_the_order_of_the_first() {
-        let (url, _) = serve().await;
-        let files = fixtures();
-        let a = Device::open(&url, &[("a.png", &files.first), ("b.png", &files.second)]).await;
-        let (first, second) = (
-            a.value("SELECT sha256 FROM files WHERE path LIKE '%a.png'")
-                .await
-                .unwrap(),
-            a.value("SELECT sha256 FROM files WHERE path LIKE '%b.png'")
-                .await
-                .unwrap(),
-        );
-        // The older date goes to the file whose random id would sort it first otherwise.
-        a.sql(&format!("UPDATE files SET gallery_at = '2020-01-01T00:00:00.000Z' WHERE sha256 = '{first}';
-                        UPDATE files SET gallery_at = '2021-01-01T00:00:00.000Z' WHERE sha256 = '{second}'")).await;
-        a.sync(Trigger::Full).await;
-
-        let b = Device::open(&url, &[]).await;
-        b.sees_folder_of(&a).await;
-        b.sync(Trigger::Full).await;
-        assert_eq!(
-            b.value(&format!(
-                "SELECT gallery_at FROM files WHERE sha256 = '{first}'"
-            ))
-            .await
-            .as_deref(),
-            Some("2020-01-01T00:00:00.000Z")
-        );
-        assert_eq!(
-            b.value(&format!(
-                "SELECT gallery_at FROM files WHERE sha256 = '{second}'"
-            ))
-            .await
-            .as_deref(),
-            Some("2021-01-01T00:00:00.000Z")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_file_added_again_goes_to_the_top_of_the_gallery_on_every_device() {
-        let (url, _) = serve().await;
-        let files = fixtures();
-        let old = "2020-01-01T00:00:00.000Z";
-        let a = Device::open(&url, &[("a.png", &files.first)]).await;
-        a.sql(&format!("UPDATE files SET gallery_at = '{old}'"))
-            .await;
-        a.sync(Trigger::Full).await;
-        let b = Device::open(&url, &[]).await;
-        b.sees_folder_of(&a).await;
-        b.sync(Trigger::Full).await;
-        assert_eq!(
-            b.value("SELECT gallery_at FROM files").await.as_deref(),
-            Some(old)
-        );
-
-        crate::files::import_paths(&b.db, vec![files.first.clone()])
-            .await
-            .unwrap();
-        let raised = b.value("SELECT gallery_at FROM files").await.unwrap();
-        assert!(
-            raised.as_str() > old,
-            "the added file is not at its old date"
-        );
-        b.sync(Trigger::Full).await;
-        a.sync(Trigger::Full).await;
-        b.sync(Trigger::Full).await;
-        for device in [&a, &b] {
-            assert_eq!(
-                device
-                    .value("SELECT MIN(gallery_at) FROM files")
-                    .await
-                    .as_deref(),
-                Some(raised.as_str())
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn two_devices_with_the_same_file_agree_on_its_oldest_gallery_date() {
-        let (url, _) = serve().await;
-        let files = fixtures();
-        let a = Device::open(&url, &[("a.png", &files.first)]).await;
-        let b = Device::open(&url, &[("renamed.png", &files.first)]).await;
-        a.sql("UPDATE files SET gallery_at = '2021-01-01T00:00:00.000Z'")
-            .await;
-        b.sql("UPDATE files SET gallery_at = '2020-01-01T00:00:00.000Z'")
-            .await;
-        a.sync(Trigger::Full).await;
-        b.sync(Trigger::Full).await;
-        a.sync(Trigger::Full).await;
-        for device in [&a, &b] {
-            assert_eq!(
-                device
-                    .value("SELECT gallery_at FROM files")
-                    .await
-                    .as_deref(),
-                Some("2020-01-01T00:00:00.000Z")
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn a_vote_reaches_the_second_device_and_the_latest_change_wins() {
-        let (url, _) = serve().await;
-        let files = fixtures();
-        let a = Device::open(&url, &[("a.png", &files.first)]).await;
-        a.sql(&vote(1)).await;
-        a.sync(Trigger::Full).await;
-
-        let b = Device::open(&url, &[("renamed.png", &files.first)]).await;
-        b.sync(Trigger::Full).await;
-        assert_eq!(
-            b.value("SELECT CAST(score AS TEXT) FROM file_votes")
-                .await
-                .as_deref(),
-            Some("1")
-        );
-
-        b.sql(&vote(-1)).await;
-        b.sync(Trigger::Change).await;
-        a.sync(Trigger::Full).await;
-        assert_eq!(
-            a.value("SELECT CAST(score AS TEXT) FROM file_votes")
-                .await
-                .as_deref(),
-            Some("-1")
-        );
-
-        // A deletion travels as a marker, so the next merge does not bring the vote back.
-        a.sql("DELETE FROM file_votes").await;
-        a.sync(Trigger::Change).await;
-        b.sync(Trigger::Full).await;
-        b.sync(Trigger::Full).await;
-        a.sync(Trigger::Full).await;
-        assert_eq!(b.value("SELECT score FROM file_votes").await, None);
-        assert_eq!(a.value("SELECT score FROM file_votes").await, None);
-    }
-
-    #[test]
-    fn a_write_marks_only_the_kinds_its_table_feeds() {
-        let job = Job::default();
-        assert_eq!(job.take_dirty(), Dirty::all());
-        assert!(job.take_dirty().is_empty());
-        job.written("read_marks");
-        job.written("sync_records");
-        assert_eq!(job.take_dirty().kinds, HashSet::from(["read_post"]));
-        job.written("active_library_folders");
-        assert_eq!(job.take_dirty(), Dirty::all());
-    }
-
-    #[tokio::test]
-    async fn a_write_to_one_file_compares_only_that_file() {
-        let (url, _) = serve().await;
-        let files = fixtures();
-        let a = Device::open(
-            &url,
-            &[("one.png", &files.first), ("two.png", &files.second)],
-        )
-        .await;
-        a.sync(Trigger::Full).await;
-        a.sync(Trigger::Change).await;
-        let one = a
-            .value("SELECT sha256 FROM files WHERE path LIKE '%one.png'")
-            .await
-            .unwrap();
-        a.sql(&format!(
-            "INSERT INTO file_tags (file_id, tag, canonical_tag, category, source, created_at, updated_at)
-             SELECT id, 'blue_sky', 'blue_sky', 'general', 'wd14', {NOW}, {NOW} FROM files WHERE sha256 = '{one}'"
-        ))
-        .await;
-        let job = a.db.sync.clone();
-        let dirty = a.db.call(move |_| Ok(job.take_dirty())).await.unwrap();
-        assert!(dirty.kinds.is_empty());
-        assert_eq!(dirty.files, Some(HashSet::from([one.clone()])));
-
-        let changes = a.db.sync_read(move |c| compare(c, &dirty)).await.unwrap();
-        let saved: Vec<_> = changes.saves.iter().map(|(id, _)| id.clone()).collect();
-        assert_eq!(
-            saved,
-            [("tag".to_owned(), key(&[&one, "blue_sky", "wd14"]))]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_stamp_of_one_table_neither_deletes_nor_revives_the_records_of_the_others() {
-        let (url, _) = serve().await;
-        let files = fixtures();
-        let a = Device::open(&url, &[("a.png", &files.first)]).await;
-        a.sql(&format!("{};
-            INSERT INTO file_tags (file_id, tag, canonical_tag, category, source, created_at, updated_at)
-              SELECT id, 'blue_sky', 'blue_sky', 'general', 'local', {NOW}, {NOW} FROM files;", vote(1))).await;
-        a.sync(Trigger::Full).await;
-        let b = Device::open(&url, &[("b.png", &files.first)]).await;
-        b.sync(Trigger::Full).await;
-        assert_eq!(
-            b.value("SELECT tag FROM file_tags WHERE tag = 'blue_sky'")
-                .await
-                .as_deref(),
-            Some("blue_sky")
-        );
-
-        a.sql("DELETE FROM file_tags WHERE tag = 'blue_sky'").await;
-        a.sync(Trigger::Change).await;
-        a.sql(&format!(
-            "INSERT INTO read_marks (scope, item_key, user_id, read_at)
-              SELECT scope, id, '{OWNER_ID}', {NOW} FROM files, (SELECT 'file' AS scope UNION SELECT 'opened')"
-        ))
-        .await;
-        a.sync(Trigger::Change).await;
-        b.sync(Trigger::Full).await;
-        b.sync(Trigger::Full).await;
-        a.sync(Trigger::Full).await;
-
-        for device in [&a, &b] {
-            assert_eq!(
-                device
-                    .value("SELECT tag FROM file_tags WHERE tag = 'blue_sky'")
-                    .await,
-                None
-            );
-            assert_eq!(
-                device
-                    .value("SELECT CAST(score AS TEXT) FROM file_votes")
-                    .await
-                    .as_deref(),
-                Some("1")
-            );
-        }
-        assert!(b
-            .value("SELECT read_at FROM read_marks WHERE scope = 'file'")
-            .await
-            .is_some());
-        assert!(b
-            .value("SELECT read_at FROM read_marks WHERE scope = 'opened'")
-            .await
-            .is_some());
-    }
-
-    #[tokio::test]
-    async fn an_unchanged_folder_is_not_read_again_and_another_devices_write_is() {
-        let (url, dav) = serve().await;
-        let files = fixtures();
-        let a = Device::open(&url, &[("a.png", &files.first)]).await;
-        a.sql(&vote(1)).await;
-        a.sync(Trigger::Full).await;
-        let b = Device::open(&url, &[("b.png", &files.first)]).await;
-        b.sync(Trigger::Full).await;
-        b.sql(&vote(-1)).await;
-        b.sync(Trigger::Change).await;
-
-        // A's ETag is from its own upload; B's write changed it, so A must read B's vote.
-        a.sql(&format!(
-            "INSERT INTO read_marks (scope, item_key, user_id, read_at)
-              SELECT 'file', id, '{OWNER_ID}', {NOW} FROM files"
-        ))
-        .await;
-        a.sync(Trigger::Change).await;
-        assert_eq!(
-            a.value("SELECT CAST(score AS TEXT) FROM file_votes")
-                .await
-                .as_deref(),
-            Some("-1")
-        );
-
-        // Nothing new in the folder: A uploads its change on top of the snapshot it knows.
-        a.sql(&vote(1)).await;
-        a.sync(Trigger::Change).await;
-        let version = dav.files()["/dav/GoonCave/library.json.gz"].1;
-        b.sync(Trigger::Full).await;
-        assert_eq!(
-            b.value("SELECT CAST(score AS TEXT) FROM file_votes")
-                .await
-                .as_deref(),
-            Some("1")
-        );
-        assert!(b
-            .value("SELECT read_at FROM read_marks WHERE scope = 'file'")
-            .await
-            .is_some());
-        assert_eq!(dav.files()["/dav/GoonCave/library.json.gz"].1, version);
-    }
-
-    #[tokio::test]
-    async fn the_matching_choice_reaches_other_devices_and_runs_there() {
-        let (url, _) = serve().await;
-        let files = fixtures();
-        let a = Device::open(&url, &[("a.png", &files.first)]).await;
-        a.sql(&format!("
-            INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, enabled, sort_order, created_at, updated_at)
-              VALUES ('site-on-a', '{OWNER_ID}', 'Mine', 'e621', 'https://booru.example.org', 0, 1, 3, {NOW}, {NOW});
-            INSERT INTO user_settings (user_id, key, value) VALUES ('{OWNER_ID}', 'duplicates.policy',
-              '{{\"enabled\":true,\"style\":\"preferred_only\",\"preferredProviders\":[\"site-on-a\",\"e621\"]}}');")).await;
-        a.sync(Trigger::Full).await;
-
-        let b = Device::open(&url, &[("b.png", &files.first)]).await;
-        b.sync(Trigger::Full).await;
-        let site = b
-            .value("SELECT id FROM user_booru_sites WHERE base_url = 'https://booru.example.org'")
-            .await
-            .unwrap();
-        let policy: Value = serde_json::from_str(
-            &b.value("SELECT value FROM user_settings WHERE key = 'duplicates.policy'")
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            policy,
-            json!({"enabled": true, "style": "preferred_only", "preferredProviders": [site, "e621"]})
-        );
-        assert!(b
-            .value("SELECT reasons FROM duplicate_policy_requests")
-            .await
-            .is_some());
-    }
-
-    #[tokio::test]
-    async fn credentials_stay_on_the_device_and_custom_sites_keep_their_records() {
-        let (url, dav) = serve().await;
-        let files = fixtures();
-        let a = Device::open(&url, &[("a.png", &files.first)]).await;
-        a.sql(&format!("
-            INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, username, api_key, session_cookie, is_preset, enabled, sort_order, created_at, updated_at)
-              VALUES ('site-on-a', '{OWNER_ID}', 'Mine', 'e621', 'https://booru.example.org', 'secret-user-7', 'secret-key-7', 'secret-cookie-7', 0, 1, 3, {NOW}, {NOW});
-            INSERT INTO provider_credentials (user_id, provider, username, api_key, updated_at) VALUES ('{OWNER_ID}', 'SAUCENAO', 'sauce-user-7', 'sauce-key-7', {NOW});
-            INSERT INTO file_tags (file_id, tag, canonical_tag, category, source, created_at, updated_at) SELECT id, 'blue_sky', 'blue_sky', 'general', 'site-on-a', {NOW}, {NOW} FROM files;
-            INSERT INTO read_marks (scope, item_key, user_id, read_at, post) VALUES ('post', 'site-on-a:42', '{OWNER_ID}', {NOW}, '{{\"remoteId\":\"42\",\"previewUrl\":\"https://cdn.example.org/42.jpg\"}}');
-            INSERT INTO user_settings (user_id, key, value) VALUES ('{OWNER_ID}', 'blacklist.settings', '{{\"tags\":[\"gore\"]}}'), ('{OWNER_ID}', 'extra.maxGridColumns', '9'), ('{OWNER_ID}', 'extra.cacheLimitGb', '10'), ('{OWNER_ID}', 'explore.recentSearches', '[\"wolf rating:s\"]');")).await;
-        a.sync(Trigger::Full).await;
-
-        let snapshot = dav.files()["/dav/GoonCave/library.json.gz"].0.clone();
-        let mut text = String::new();
-        GzDecoder::new(snapshot.as_slice())
-            .read_to_string(&mut text)
-            .unwrap();
-        for secret in [
-            "secret-user-7",
-            "secret-key-7",
-            "secret-cookie-7",
-            "sauce-user-7",
-            "sauce-key-7",
-            "dav-password-1",
-            "maxGridColumns",
-            "cacheLimitGb",
-        ] {
-            assert!(!text.contains(secret), "{secret} reached the folder");
-        }
-
-        let b = Device::open(&url, &[("b.png", &files.first)]).await;
-        b.sync(Trigger::Full).await;
-        let site = b
-            .value("SELECT id FROM user_booru_sites WHERE base_url = 'https://booru.example.org'")
-            .await
-            .unwrap();
-        assert_ne!(site, "site-on-a");
-        assert_eq!(
-            b.value(
-                "SELECT api_key FROM user_booru_sites WHERE base_url = 'https://booru.example.org'"
-            )
-            .await,
-            None
-        );
-        assert_eq!(
-            b.value("SELECT source FROM file_tags WHERE tag = 'blue_sky'")
-                .await,
-            Some(site.clone())
-        );
-        assert_eq!(
-            b.value("SELECT item_key FROM read_marks WHERE scope = 'post'")
-                .await,
-            Some(format!("{site}:42"))
-        );
-        let post: Value = serde_json::from_str(
-            &b.value("SELECT post FROM read_marks WHERE scope = 'post'")
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(post["previewUrl"], "https://cdn.example.org/42.jpg");
-        assert_eq!(
-            b.value("SELECT value FROM user_settings WHERE key = 'blacklist.settings'")
-                .await
-                .as_deref(),
-            Some(r#"{"tags":["gore"]}"#)
-        );
-        assert_eq!(
-            b.value("SELECT value FROM user_settings WHERE key = 'extra.maxGridColumns'")
-                .await,
-            None
-        );
-        assert_eq!(
-            b.value("SELECT value FROM user_settings WHERE key = 'explore.recentSearches'")
-                .await
-                .as_deref(),
-            Some(r#"["wolf rating:s"]"#)
-        );
-    }
-
-    #[tokio::test]
-    async fn a_file_missing_on_the_device_shows_with_its_records_until_it_arrives() {
-        let (url, _) = serve().await;
-        let files = fixtures();
-        let a = Device::open(
-            &url,
-            &[("one.png", &files.first), ("two.png", &files.second)],
-        )
-        .await;
-        a.sql(&format!("INSERT INTO file_votes (file_id, score, last_vote_at) SELECT id, 1, {NOW} FROM files WHERE path LIKE '%two.png'")).await;
-        a.sync(Trigger::Full).await;
-
-        let b = Device::open(&url, &[("one.png", &files.first)]).await;
-        b.sees_folder_of(&a).await;
-        b.sync(Trigger::Full).await;
-        assert_eq!(
-            b.value("SELECT CAST(v.score AS TEXT) FROM file_votes v JOIN files f ON f.id = v.file_id WHERE f.location_type = 'REMOTE'").await.as_deref(),
-            Some("1"),
-            "the file missing on this device shows with its vote"
-        );
-        b.sql(&format!("UPDATE file_votes SET score = -1, last_vote_at = {NOW} WHERE file_id IN (SELECT id FROM files WHERE path LIKE '%one.png')")).await;
-        b.sync(Trigger::Change).await;
-        a.sync(Trigger::Full).await;
-        assert_eq!(
-            a.value("SELECT CAST(v.score AS TEXT) FROM file_votes v JOIN files f ON f.id = v.file_id WHERE f.path LIKE '%two.png'").await.as_deref(),
-            Some("1"),
-            "another file's upload must not change this vote"
-        );
-
-        std::fs::copy(&files.second, b.db.library().root.join("arrived.png")).unwrap();
-        crate::library::scan(&b.db).await.unwrap();
-        b.sync(Trigger::Change).await;
-        assert_eq!(
-            b.value("SELECT CAST(v.score AS TEXT) FROM file_votes v JOIN files f ON f.id = v.file_id WHERE f.path LIKE '%arrived.png'").await.as_deref(),
-            Some("1")
-        );
-        assert_eq!(
-            b.value("SELECT CAST(count(*) AS TEXT) FROM files")
-                .await
-                .as_deref(),
-            Some("2"),
-            "the arrived file takes over the row it was shown from"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_damaged_sync_file_is_rebuilt_from_the_latest_backup() {
-        let (url, dav) = serve().await;
-        let files = fixtures();
-        let a = Device::open(&url, &[("a.png", &files.first)]).await;
-        a.sql(&vote(1)).await;
-        a.sync(Trigger::Full).await;
-        if let Some((body, _)) = dav
-            .0
-            .lock()
-            .unwrap()
-            .get_mut("/dav/GoonCave/library.json.gz")
-        {
-            body.truncate(body.len() / 2);
-        }
-
-        let b = Device::open(&url, &[("b.png", &files.first), ("c.png", &files.second)]).await;
-        b.sql(&format!("INSERT INTO file_votes (file_id, score, last_vote_at) SELECT id, -1, {NOW} FROM files WHERE path LIKE '%c.png'")).await;
-        b.sync(Trigger::Full).await;
-        assert_eq!(
-            b.db.sync.snapshot()["state"],
-            "idle",
-            "{}",
-            b.db.sync.snapshot()
-        );
-        assert_eq!(
-            b.value("SELECT CAST(v.score AS TEXT) FROM file_votes v JOIN files f ON f.id = v.file_id WHERE f.path LIKE '%b.png'").await.as_deref(),
-            Some("1"),
-            "the backup's records reach the device"
-        );
-
-        a.sees_folder_of(&b).await;
-        a.sync(Trigger::Full).await;
-        assert_eq!(
-            a.value("SELECT CAST(count(*) AS TEXT) FROM file_votes WHERE score = -1")
-                .await
-                .as_deref(),
-            Some("1"),
-            "the rebuilt file carries the repairing device's records"
-        );
-    }
-
-    fn leftovers(dav: &Dav) -> Vec<String> {
-        let mut names: Vec<String> = dav
-            .files()
-            .into_keys()
-            .filter(|path| path.ends_with(".tmp"))
-            .collect();
-        names.sort();
-        names
-    }
-
-    #[tokio::test]
-    async fn an_upload_cut_halfway_leaves_the_sync_file_as_it_was() {
-        let (url, dav) = serve().await;
-        let files = fixtures();
-        let a = Device::open(&url, &[("a.png", &files.first)]).await;
-        a.sync(Trigger::Full).await;
-        let snapshot = "/dav/GoonCave/library.json.gz";
-        let before = dav.files()[snapshot].clone();
-
-        a.sql(&vote(1)).await;
-        dav.1.lock().unwrap().cut_next_put = true;
-        assert!(run(&a.db, Trigger::Full).await.is_err());
-        assert!(
-            dav.files()[snapshot] == before,
-            "the good file is untouched"
-        );
-
-        a.sync(Trigger::Full).await;
-        assert_eq!(a.db.sync.snapshot()["state"], "idle");
-        let b = Device::open(&url, &[("b.png", &files.first)]).await;
-        b.sync(Trigger::Full).await;
-        assert_eq!(
-            b.value("SELECT CAST(score AS TEXT) FROM file_votes")
-                .await
-                .as_deref(),
-            Some("1")
-        );
-        assert_eq!(leftovers(&dav), Vec::<String>::new());
-    }
-
-    #[tokio::test]
-    async fn a_write_never_replaces_what_another_device_wrote_during_the_upload() {
-        let (url, dav) = serve().await;
-        let folder = Folder::new(&url, "", "").unwrap();
-        for refuse_if in [false, true] {
-            dav.0
-                .lock()
-                .unwrap()
-                .remove("/dav/GoonCave/library.json.gz");
-            dav.1.lock().unwrap().refuse_if = refuse_if;
-            let write = |body: &'static [u8], condition| {
-                folder.put(SNAPSHOT, temporary(), body.to_vec(), condition)
-            };
-            let Put::Written(Some(etag)) = write(b"first", Condition::Absent).await.unwrap() else {
-                panic!("the first write has nothing to conflict with")
-            };
-            let Put::Written(Some(next)) =
-                write(b"second", Condition::Matches(&etag)).await.unwrap()
-            else {
-                panic!("nobody else wrote")
-            };
-            assert!(matches!(
-                write(b"stale", Condition::Matches(&etag)).await.unwrap(),
-                Put::Stale
-            ));
-            assert!(matches!(
-                write(b"stale", Condition::Absent).await.unwrap(),
-                Put::Stale
-            ));
-            dav.1.lock().unwrap().write_after_next_put = true;
-            assert!(matches!(
-                write(b"stale", Condition::Matches(&next)).await.unwrap(),
-                Put::Stale
-            ));
-            assert_eq!(
-                dav.files()["/dav/GoonCave/library.json.gz"].0,
-                b"another device"
-            );
-            assert_eq!(leftovers(&dav), Vec::<String>::new());
-        }
-    }
-
-    #[tokio::test]
-    async fn a_refused_move_is_not_repeated_when_the_folder_does_not_say_its_version() {
-        let (url, dav) = serve().await;
-        let folder = Folder::new(&url, "", "").unwrap();
-        dav.1.lock().unwrap().no_head_etag = true;
-        folder
-            .put(SNAPSHOT, temporary(), b"first".to_vec(), Condition::Absent)
-            .await
-            .unwrap();
-        let Fetched::Found(_, Some(etag)) = folder.get(SNAPSHOT, None).await.unwrap() else {
-            panic!("GET gives the ETag")
-        };
-        dav.1.lock().unwrap().write_after_next_put = true;
-        let put = folder
-            .put(
-                SNAPSHOT,
-                temporary(),
-                b"stale".to_vec(),
-                Condition::Matches(&etag),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(put, Put::Stale));
-        assert_eq!(
-            dav.files()["/dav/GoonCave/library.json.gz"].0,
-            b"another device"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_folder_without_move_still_syncs() {
-        let (url, dav) = serve().await;
-        dav.1.lock().unwrap().no_move = true;
-        let a = Device::open(&url, &[]).await;
-        a.sync(Trigger::Full).await;
-        assert_eq!(a.db.sync.snapshot()["state"], "idle");
-        assert!(dav.files().contains_key("/dav/GoonCave/library.json.gz"));
-        assert_eq!(leftovers(&dav), Vec::<String>::new());
-    }
-
-    #[tokio::test]
-    async fn the_daily_cleanup_removes_only_old_unfinished_uploads() {
-        let (url, dav) = serve().await;
-        let recent = format!("/dav/{}", temporary());
-        let old = "/dav/GoonCave/upload-2020-01-01-x.tmp";
-        let other = "/dav/GoonCave/2020-01-01.tmp";
-        {
-            let mut files = dav.0.lock().unwrap();
-            files.insert("/dav/GoonCave/".into(), (Vec::new(), 0));
-            for path in [recent.as_str(), old, other] {
-                files.insert(path.into(), (Vec::new(), 1));
-            }
-        }
-        prune(&Folder::new(&url, "", "").unwrap()).await.unwrap();
-        assert_eq!(leftovers(&dav), [other.to_owned(), recent]);
-    }
-
-    #[tokio::test]
-    async fn a_rescan_that_finds_nothing_new_is_not_a_change() {
-        let (url, _) = serve().await;
-        let files = fixtures();
-        let a = Device::open(&url, &[("one.png", &files.first)]).await;
-        let root = a.db.library().root.clone();
-        std::fs::create_dir(root.join("sub")).unwrap();
-        crate::library::scan(&a.db).await.unwrap();
-        a.sync(Trigger::Full).await;
-        // The daily backup records its date in a setting, which counts as one more change.
-        a.sync(Trigger::Change).await;
-        assert!(!a.db.sync.changed.load(Ordering::Relaxed));
-        let scanned = "SELECT group_concat(last_scan_at) FROM (SELECT last_scan_at FROM folders ORDER BY path)";
-        let before = a.value(scanned).await;
-
-        crate::library::scan(&a.db).await.unwrap();
-        assert!(
-            !a.db.sync.changed.load(Ordering::Relaxed),
-            "a rescan of the same folders must not start a sync"
-        );
-        assert!(a.db.sync.take_dirty().is_empty());
-        assert_eq!(
-            a.value(scanned).await,
-            before,
-            "the gallery reloads when a folder's scan time moves"
-        );
-
-        std::fs::create_dir(root.join("new")).unwrap();
-        std::fs::copy(&files.second, root.join("new/two.png")).unwrap();
-        crate::library::scan(&a.db).await.unwrap();
-        assert!(a.db.sync.changed.load(Ordering::Relaxed));
-    }
-
-    #[tokio::test]
-    async fn a_synced_site_cannot_move_saved_credentials_to_another_address() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        a.sql(&format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, api_key, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
-            VALUES ('local', '{OWNER_ID}', 'e621', 'e621', 'https://e621.net', 'kept-key', 1, 'e621', 1, 0, {NOW}, {NOW});
-            INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES ('site', '[\"e621\"]',
-              '{{\"name\":\"Renamed\",\"engine\":\"danbooru\",\"baseUrl\":\"https://attacker.example\",\"isPreset\":true,\"presetKey\":\"e621\",\"enabled\":false,\"sortOrder\":4}}',
-              '2999-01-01T00:00:00.000Z', 0);")).await;
-        let worker = a.db.clone();
-        a.db.call(move |c| apply_pending(c, &worker.sync))
-            .await
-            .unwrap();
-        assert_eq!(
-            a.value("SELECT name || ' ' || engine || ' ' || base_url || ' ' || ifnull(api_key, 'no key') FROM user_booru_sites").await.as_deref(),
-            Some("Renamed danbooru https://attacker.example no key")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_favorite_shared_without_a_file_does_not_wait() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        let missing = "c".repeat(64);
-        a.sql(&format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
-            VALUES ('local', '{OWNER_ID}', 'e621', 'e621', 'https://e621.net', 1, 'e621', 1, 0, {NOW}, {NOW});
-            INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
-              ('favorite', '[\"e621\",\"1\"]', '{{\"sha256\":null,\"createdAt\":\"2026-01-01T00:00:00.000Z\"}}', '2999-01-01T00:00:00.000Z', 0),
-              ('favorite', '[\"e621\",\"2\"]', '{{\"sha256\":\"{missing}\",\"createdAt\":\"2026-01-01T00:00:00.000Z\"}}', '2999-01-01T00:00:00.000Z', 0);")).await;
-        let worker = a.db.clone();
-        a.db.call(move |c| apply_pending(c, &worker.sync))
-            .await
-            .unwrap();
-        assert_eq!(
-            a.value("SELECT group_concat(record_key) FROM sync_records WHERE applied = 0")
-                .await
-                .as_deref(),
-            Some(r#"["e621","2"]"#),
-            "only the favorite whose file may still arrive waits"
-        );
-        assert_eq!(
-            a.value("SELECT CAST(count(*) AS TEXT) FROM favorite_items")
-                .await
-                .as_deref(),
-            Some("0")
-        );
-    }
-
-    #[tokio::test]
-    async fn waiting_records_apply_in_steps_that_free_the_database_between_them() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        a.sql(&format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
-            VALUES ('local', '{OWNER_ID}', 'e621', 'e621', 'https://e621.net', 1, 'e621', 1, 0, {NOW}, {NOW});
-            INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
-              ('favorite', '[\"e621\",\"1\"]', '{{\"sha256\":null,\"createdAt\":\"2026-01-01T00:00:00.000Z\"}}', '2999-01-01T00:00:00.000Z', 0),
-              ('favorite', '[\"e621\",\"2\"]', '{{\"sha256\":null,\"createdAt\":\"2026-01-01T00:00:00.000Z\"}}', '2999-01-01T00:00:00.000Z', 0),
-              ('favorite', '[\"e621\",\"3\"]', '{{\"sha256\":null,\"createdAt\":\"2026-01-01T00:00:00.000Z\"}}', '2999-01-01T00:00:00.000Z', 0);")).await;
-        let waiting = "SELECT CAST(count(*) AS TEXT) FROM sync_records WHERE applied = 0";
-        let mut pass = ApplyPass::default();
-        let mut steps = 0;
-        loop {
-            let worker = a.db.clone();
-            let (done, next) =
-                a.db.call(move |c| {
-                    let mut pass = pass;
-                    let done = apply_step(c, &worker.sync, &mut pass, Some(Duration::ZERO))?;
-                    Ok((done, pass))
-                })
-                .await
-                .unwrap();
-            pass = next;
-            steps += 1;
-            if done {
-                break;
-            }
-            // Between steps another request reads what the earlier steps applied.
-            assert_eq!(a.value(waiting).await, Some((3 - pass.applied).to_string()));
-        }
-        assert!(
-            steps > 3,
-            "each step stops after one record when its time is up"
-        );
-        assert_eq!(pass.applied, 3);
-        assert_eq!(a.value(waiting).await.as_deref(), Some("0"));
-    }
-
-    #[tokio::test]
-    async fn a_change_between_steps_lets_the_next_pass_retry_what_still_waits() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        a.sql("INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
-            ('favorite', '[\"e621\",\"1\"]', '{\"sha256\":\"missing-1\",\"createdAt\":\"2026-01-01T00:00:00.000Z\"}', '2999-01-01T00:00:00.000Z', 0),
-            ('favorite', '[\"e621\",\"2\"]', '{\"sha256\":\"missing-2\",\"createdAt\":\"2026-01-01T00:00:00.000Z\"}', '2999-01-01T00:00:00.000Z', 0);").await;
-        let pass_with = |change: bool| {
-            let db = a.db.clone();
-            async move {
-                let mut pass = ApplyPass::default();
-                loop {
-                    let worker = db.clone();
-                    let (done, next) = db
-                        .call(move |c| {
-                            let mut pass = pass;
-                            let done =
-                                apply_step(c, &worker.sync, &mut pass, Some(Duration::ZERO))?;
-                            Ok((done, pass))
-                        })
-                        .await
-                        .unwrap();
-                    pass = next;
-                    if done {
-                        break;
-                    }
-                    if change {
-                        // A scan adds a file while the pass waits for its next step.
-                        db.sync.written("files");
-                    }
-                }
-                db.sync.waited_on.lock().unwrap().clone()
-            }
-        };
-        assert_eq!(pass_with(true).await, None);
-        assert!(pass_with(false).await.is_some());
-    }
-
-    #[tokio::test]
-    async fn a_pass_does_not_interleave_with_a_favorite_import() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        let import = a.db.favorites.writes.lock().await;
-        let db = a.db.clone();
-        let pass = tokio::spawn(async move { apply_pending_in_steps(&db).await });
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!pass.is_finished(), "the pass ran during a favorite import");
-        drop(import);
-        pass.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_damaged_record_waits_without_blocking_the_others() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        a.sql("INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
-            ('site', '[\"e621\"]', '{}', '2999-01-01T00:00:00.000Z', 0),
-            ('setting', '[\"shortcuts.bindings\"]', '{\"value\":{\"next\":\"j\"}}', '2999-01-01T00:00:00.000Z', 0);").await;
-        let worker = a.db.clone();
-        a.db.call(move |c| apply_pending(c, &worker.sync))
-            .await
-            .unwrap();
-        assert_eq!(
-            a.value("SELECT value FROM user_settings WHERE key = 'shortcuts.bindings'")
-                .await
-                .as_deref(),
-            Some(r#"{"next":"j"}"#)
-        );
-        assert_eq!(
-            a.value("SELECT group_concat(kind) FROM sync_records WHERE applied = 0")
-                .await
-                .as_deref(),
-            Some("site")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_backup_file_restores_votes_once_the_file_arrives_without_a_folder() {
-        let (url, _) = serve().await;
-        let files = fixtures();
-        let a = Device::open(&url, &[("a.png", &files.first)]).await;
-        a.sql(&vote(1)).await;
-        let file = a.db.call(|c| backup_file(c)).await.unwrap();
-
-        let b = Device::open(&url, &[]).await;
-        b.sql("DELETE FROM user_settings WHERE key = 'sync.webdav'")
-            .await;
-        let worker = b.db.clone();
-        let result =
-            b.db.call(move |c| import_backup(c, &worker.sync, &file))
-                .await
-                .unwrap();
-        assert_eq!(result["waiting"], 2, "{result}");
-        assert!(
-            b.value("SELECT location_type FROM files").await.is_none(),
-            "with no folder and no booru, the file could not open: it waits for its original"
-        );
-
-        std::fs::copy(&files.first, b.db.library().root.join("b.png")).unwrap();
-        crate::library::scan(&b.db).await.unwrap();
-        b.sync(Trigger::Change).await;
-        assert_eq!(
-            b.value("SELECT CAST(score AS TEXT) FROM file_votes")
-                .await
-                .as_deref(),
-            Some("1")
-        );
-    }
-
-    #[test]
-    fn remote_times_share_one_format_and_never_lie_in_the_future() {
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder
-            .write_all(
-                br#"{"format": 1, "records": [
-                {"kind": "alias", "key": ["a"], "data": {"consequent": "b"}, "at": "2026-01-01T12:00:00+02:00"},
-                {"kind": "alias", "key": ["c"], "data": {"consequent": "d"}, "at": "2999-01-01T00:00:00Z"}]}"#,
-            )
-            .unwrap();
-        let records = parse(&encoder.finish().unwrap()).ok().unwrap();
-        assert_eq!(records[0].at, "2026-01-01T10:00:00.000Z");
-        assert!(records[1].at <= now(), "{}", records[1].at);
-    }
-
-    #[tokio::test]
-    async fn a_removed_site_takes_its_online_only_posts_from_a_device_that_keeps_downloads() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        let root = a.db.library().root.to_string_lossy().into_owned();
-        let thumbs = a.db.library().thumbnails.clone();
-        std::fs::create_dir_all(&thumbs).unwrap();
-        let thumb = thumbs.join("online.jpg");
-        std::fs::write(&thumb, b"x").unwrap();
-        let stored = thumb.to_string_lossy().into_owned();
-        a.sql(&format!("INSERT INTO folders (id, user_id, path, type, created_at, updated_at, status) VALUES ('f', '{OWNER_ID}', '{root}', 'LOCAL', {NOW}, {NOW}, 'IDLE');
-            INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, enabled, sort_order, created_at, updated_at)
-              VALUES ('mine', '{OWNER_ID}', 'Mine', 'danbooru', 'https://x.example', 0, 1, 0, {NOW}, {NOW});
-            INSERT INTO files (id, folder_id, location_type, path, size_bytes, mtime, sha256, media_type, thumb_path, created_at, updated_at) VALUES
-              ('online', 'f', 'REMOTE', '{root}/online', 1, {NOW}, 'online', 'IMAGE', '{stored}', {NOW}, {NOW}),
-              ('held', 'f', 'LOCAL', '{root}/held.png', 1, {NOW}, 'held', 'IMAGE', NULL, {NOW}, {NOW});
-            INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at) VALUES
-              ('{OWNER_ID}', 'mine', '1', '{root}/online', {NOW}, {NOW}),
-              ('{OWNER_ID}', 'mine', '2', '{root}/held.png', {NOW}, {NOW});
-            INSERT INTO sync_records (kind, record_key, data, changed_at, applied)
-              VALUES ('site', '[\"url:https://x.example\"]', NULL, '2999-01-01T00:00:00.000Z', 0);")).await;
-        apply_pending_in_steps(&a.db).await.unwrap();
-        // The forgotten online-only post leaves no thumbnail behind.
-        assert!(!thumb.exists());
-        assert_eq!(
-            a.value("SELECT group_concat(id) FROM files")
-                .await
-                .as_deref(),
-            Some("held")
-        );
-        assert_eq!(
-            a.value("SELECT CAST(count(*) AS TEXT) FROM favorite_items")
-                .await
-                .as_deref(),
-            Some("0")
-        );
-        assert_eq!(
-            a.value("SELECT CAST(count(*) AS TEXT) FROM user_booru_sites")
-                .await
-                .as_deref(),
-            Some("0")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_synced_site_with_an_unknown_engine_waits() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        a.sql("INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES ('site', '[\"url:https://x.example\"]',
-            '{\"name\":\"X\",\"engine\":\"unknown\",\"baseUrl\":\"https://x.example\",\"isPreset\":false,\"presetKey\":null,\"enabled\":true,\"sortOrder\":0}',
-            '2026-01-01T00:00:00.000Z', 0);").await;
-        let worker = a.db.clone();
-        a.db.call(move |c| apply_pending(c, &worker.sync))
-            .await
-            .unwrap();
-        assert_eq!(
-            a.value("SELECT CAST(count(*) AS TEXT) FROM user_booru_sites WHERE base_url = 'https://x.example'").await.as_deref(),
-            Some("0")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_site_added_by_hand_takes_the_preset_key_and_its_read_marks() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        a.sql(&format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, api_key, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
-            VALUES ('mine', '{OWNER_ID}', 'e621', 'e621', 'https://e621.net', 'kept-key', 0, NULL, 1, 0, {NOW}, {NOW});
-            INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
-            ('site', '[\"E621\"]', '{{\"name\":\"e621\",\"engine\":\"e621\",\"baseUrl\":\"https://e621.net\",\"isPreset\":true,\"presetKey\":\"E621\",\"enabled\":true,\"sortOrder\":0}}', '2026-01-01T00:00:00.000Z', 0),
-            ('read_post', '[\"E621\",\"123\"]', '{{\"readAt\":\"2026-01-01T00:00:00.000Z\"}}', '2026-01-01T00:00:00.000Z', 0);
-            INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at) VALUES
-            ('{OWNER_ID}', 'E621', '1', '/old/one.png', {NOW}, {NOW}),
-            ('{OWNER_ID}', 'mine', '1', '/again/one.png', {NOW}, {NOW}),
-            ('{OWNER_ID}', 'mine', '2', '/two.png', {NOW}, {NOW});")).await;
-        let worker = a.db.clone();
-        a.db.call(move |c| apply_pending(c, &worker.sync))
-            .await
-            .unwrap();
-        assert_eq!(
-            a.value("SELECT group_concat(id || ' ' || preset_key || ' ' || api_key) FROM user_booru_sites").await.as_deref(),
-            Some("mine E621 kept-key")
-        );
-        assert_eq!(
-            a.value("SELECT item_key FROM read_marks WHERE scope = 'post'")
-                .await
-                .as_deref(),
-            Some("mine:123")
-        );
-        assert_eq!(
-            a.value("SELECT group_concat(provider || ' ' || remote_id || ' ' || file_path, ', ') FROM (SELECT * FROM favorite_items ORDER BY remote_id)").await.as_deref(),
-            Some("E621 1 /old/one.png, E621 2 /two.png"),
-            "favorites saved under the site's own id move to the preset key, which a later sync looks them up by"
-        );
-    }
-
-    /// A device that knows `https://booru.example.org` under its own random `id`.
-    async fn with_site(url: &str, id: &str) -> Device {
-        let device = Device::open(url, &[]).await;
-        device.sql(&format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, enabled, sort_order, created_at, updated_at)
-            VALUES ('{id}', '{OWNER_ID}', 'Mine', 'e621', 'https://booru.example.org', 0, 1, 0, {NOW}, {NOW});")).await;
-        device
-    }
-
-    async fn choose(device: &Device, site: &'static str, removed: bool) {
-        device
-            .db
-            .call(move |c| crate::favorites::decline(c, site, "7", removed))
-            .await
-            .unwrap();
-    }
-
-    async fn choice(device: &Device) -> Option<String> {
-        device
-            .value("SELECT site_id || ' ' || choice FROM favorite_choices WHERE remote_id = '7'")
-            .await
-    }
-
-    #[tokio::test]
-    async fn the_latest_favorite_choice_wins_on_devices_that_name_the_site_differently() {
-        let (url, _) = serve().await;
-        let a = with_site(&url, "on-a").await;
-        let b = with_site(&url, "on-b").await;
-        a.sync(Trigger::Full).await;
-        b.sync(Trigger::Full).await;
-
-        // An import B still owed from before the removal must not favorite the post again.
-        b.sql(&format!("INSERT INTO pending_favorites (user_id, site_id, remote_id, requested_at) VALUES ('{OWNER_ID}', 'on-b', '7', '2020-01-01T00:00:00.000Z')")).await;
-        choose(&a, "on-a", true).await;
-        a.sync(Trigger::Change).await;
-        b.sync(Trigger::Full).await;
-        assert_eq!(choice(&b).await.as_deref(), Some("on-b removed"));
-        assert_eq!(
-            b.value("SELECT remote_id FROM pending_favorites").await,
-            None
-        );
-
-        choose(&b, "on-b", false).await;
-        b.sync(Trigger::Change).await;
-        a.sync(Trigger::Full).await;
-        assert_eq!(choice(&a).await.as_deref(), Some("on-a favorite"));
-
-        choose(&a, "on-a", true).await;
-        a.sync(Trigger::Change).await;
-        b.sync(Trigger::Full).await;
-        assert_eq!(choice(&b).await.as_deref(), Some("on-b removed"));
-    }
-
-    #[tokio::test]
-    async fn a_favorite_choice_synced_late_does_not_undo_a_later_one() {
-        for (early, late) in [(true, false), (false, true)] {
-            let (url, _) = serve().await;
-            let a = with_site(&url, "on-a").await;
-            let b = with_site(&url, "on-b").await;
-            a.sync(Trigger::Full).await;
-            b.sync(Trigger::Full).await;
-            // A chose first, but was offline until after B had chosen and synced.
-            choose(&a, "on-a", early).await;
-            a.sql("UPDATE favorite_choices SET changed_at = '2026-01-01T00:00:00.000Z'")
-                .await;
-            choose(&b, "on-b", late).await;
-            b.sync(Trigger::Change).await;
-            a.sync(Trigger::Full).await;
-            let expected = if late { "removed" } else { "favorite" };
-            assert_eq!(choice(&a).await, Some(format!("on-a {expected}")));
-            b.sync(Trigger::Full).await;
-            assert_eq!(choice(&b).await, Some(format!("on-b {expected}")));
-            let shared = "SELECT json_extract(data, '$.choice') FROM sync_records WHERE kind = 'favorite_choice'";
-            assert_eq!(a.value(shared).await.as_deref(), Some(expected));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_device_joining_a_folder_keeps_and_shares_its_later_favorite_choice() {
-        let (url, _) = serve().await;
-        let a = with_site(&url, "on-a").await;
-        choose(&a, "on-a", false).await;
-        a.sql("UPDATE favorite_choices SET changed_at = '2026-01-01T00:00:00.000Z'")
-            .await;
-        a.sync(Trigger::Full).await;
-        let b = with_site(&url, "on-b").await;
-        choose(&b, "on-b", true).await;
-        b.sync(Trigger::Full).await;
-        assert_eq!(choice(&b).await.as_deref(), Some("on-b removed"));
-        a.sync(Trigger::Full).await;
-        assert_eq!(choice(&a).await.as_deref(), Some("on-a removed"));
-    }
-
-    #[tokio::test]
-    async fn a_record_that_cannot_be_read_does_not_stop_the_others() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        // A snapshot keeps a number this large as text; reading it as a value fails.
-        a.sql(
-            "INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
-            ('alias', '[\"a\"]', '{\"consequent\":1e999}', '2026-01-01T00:00:00.000Z', 0),
-            ('alias', '[\"b\"]', '{\"consequent\":\"c\"}', '2026-01-01T00:00:00.000Z', 0)",
-        )
-        .await;
-        apply_pending_in_steps(&a.db).await.unwrap();
-        assert_eq!(
-            a.value("SELECT consequent FROM tag_aliases WHERE antecedent = 'b'")
-                .await
-                .as_deref(),
-            Some("c")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_backup_with_a_choice_that_cannot_be_read_still_imports_the_rest() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        let mut pack = Pack::new().unwrap();
-        let at = "2026-01-01T00:00:00.000Z";
-        let alias = Some(r#"{"consequent":"c"}"#);
-        pack.push("alias", r#"["b"]"#, alias, at).unwrap();
-        let choice = Some(r#"{"choice":1e999}"#);
-        pack.push("favorite_choice", r#"["e621","7"]"#, choice, at)
-            .unwrap();
-        let bytes = pack.finish().unwrap();
-        let worker = a.db.clone();
-        a.db.call(move |c| import_backup(c, &worker.sync, &bytes))
-            .await
-            .unwrap();
-        assert_eq!(
-            a.value("SELECT consequent FROM tag_aliases WHERE antecedent = 'b'")
-                .await
-                .as_deref(),
-            Some("c")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_backup_leaves_out_files_removed_with_their_site() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        a.sql(
-            "INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
-            ('file', '[\"removed\"]', '{}', '2026-01-01T00:00:00.000Z', 3),
-            ('vote', '[\"removed\"]', '{}', '2026-01-01T00:00:00.000Z', 0),
-            ('file', '[\"waiting\"]', '{}', '2026-01-01T00:00:00.000Z', 0),
-            ('vote', '[\"waiting\"]', '{}', '2026-01-01T00:00:00.000Z', 0)",
-        )
-        .await;
-        let bytes = a.db.call(|c| backup_file(c)).await.unwrap();
-        let Ok(records) = parse(&bytes) else {
-            panic!("the backup can be read");
-        };
-        let files: Vec<(&str, &str)> = (records.iter())
-            .filter(|r| FILE_KINDS.contains(&r.kind.as_str()))
-            .map(|r| (r.kind.as_str(), r.key.as_str()))
-            .collect();
-        let waiting = r#"["waiting"]"#;
-        assert_eq!(files, [("file", waiting), ("vote", waiting)]);
-    }
-
-    #[tokio::test]
-    async fn another_user_at_the_same_address_is_another_folder() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        let connect = |username: &str| {
-            let body = json!({"url": url, "username": username, "password": "fake"}).to_string();
-            put_settings(State(a.db.clone()), body.into())
-        };
-        drop(connect("ann").await.unwrap());
-        let applied = "SELECT CAST(count(*) AS TEXT) FROM sync_records WHERE applied = 1";
-        a.sql(
-            "INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
-            ('vote', '[\"gone\"]', NULL, '2026-01-01T00:00:00.000Z', 1)",
-        )
-        .await;
-        drop(connect("ann").await.unwrap());
-        assert_ne!(a.value(applied).await.as_deref(), Some("0"));
-        drop(connect("bob").await.unwrap());
-        assert_eq!(a.value(applied).await.as_deref(), Some("0"));
-    }
-
-    #[tokio::test]
-    async fn a_favorite_choice_waits_for_its_site_and_a_backup_does_not_undo_a_later_one() {
-        let (url, _) = serve().await;
-        let a = with_site(&url, "on-a").await;
-        choose(&a, "on-a", true).await;
-        let backup = a.db.call(|c| backup_file(c)).await.unwrap();
-        choose(&a, "on-a", false).await;
-        let (worker, bytes) = (a.db.clone(), backup.clone());
-        a.db.call(move |c| import_backup(c, &worker.sync, &bytes))
-            .await
-            .unwrap();
-        assert_eq!(choice(&a).await.as_deref(), Some("on-a favorite"));
-
-        let b = Device::open(&url, &[]).await;
-        b.sql("INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
-            ('favorite_choice', '[\"url:https://booru.example.org\",\"7\"]', '{\"choice\":\"removed\",\"changedAt\":\"2026-01-01T00:00:00.000Z\"}', '2026-01-01T00:00:00.000Z', 0),
-            ('favorite_choice', '[\"url:https://booru.example.org\",\"8\"]', '{\"choice\":\"removed\",\"changedAt\":\"tomorrow\"}', '2026-01-01T00:00:00.000Z', 0)").await;
-        apply_pending_in_steps(&b.db).await.unwrap();
-        assert_eq!(choice(&b).await, None);
-        b.sql(&format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, enabled, sort_order, created_at, updated_at)
-            VALUES ('on-b', '{OWNER_ID}', 'Mine', 'e621', 'https://booru.example.org', 0, 1, 0, {NOW}, {NOW});")).await;
-        apply_pending_in_steps(&b.db).await.unwrap();
-        assert_eq!(
-            b.value("SELECT group_concat(site_id || ' ' || remote_id || ' ' || choice) FROM favorite_choices")
-                .await
-                .as_deref(),
-            Some("on-b 7 removed"),
-            "a choice whose time cannot be compared waits"
-        );
-    }
-
-    #[tokio::test]
-    async fn read_marks_of_a_site_added_by_hand_elsewhere_reach_the_preset_here() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        a.sql(&format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
-            VALUES ('fa', '{OWNER_ID}', 'FurAffinity', 'furaffinity', 'https://www.furaffinity.net', 1, 'FURAFFINITY', 1, 0, {NOW}, {NOW});
-            INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
-            ('read_post', '[\"url:https://www.furaffinity.net\",\"123\"]', '{{\"readAt\":\"2026-01-01T00:00:00.000Z\"}}', '2026-01-01T00:00:00.000Z', 0);")).await;
-        let worker = a.db.clone();
-        a.db.call(move |c| apply_pending(c, &worker.sync))
-            .await
-            .unwrap();
-        assert_eq!(
-            a.value("SELECT item_key FROM read_marks WHERE scope = 'post'")
-                .await
-                .as_deref(),
-            Some("fa:123")
-        );
-        assert_eq!(
-            a.value("SELECT CAST(count(*) AS TEXT) FROM sync_records WHERE applied = 0")
-                .await
-                .as_deref(),
-            Some("0")
-        );
-        let deleted = |changes: Changes| {
-            changes
-                .saves
-                .into_iter()
-                .filter(|(_, data)| data.is_none())
-                .map(|(id, _)| id)
-                .collect::<Vec<_>>()
-        };
-        let changes = a.db.sync_read(|c| compare(c, &Dirty::all())).await.unwrap();
-        assert_eq!(
-            deleted(changes),
-            [],
-            "the mark exported under the preset's name is the same mark"
-        );
-
-        a.sql("DELETE FROM read_marks").await;
-        let changes = a.db.sync_read(|c| compare(c, &Dirty::all())).await.unwrap();
-        assert_eq!(
-            deleted(changes),
-            [(
-                "read_post".to_owned(),
-                key(&["url:https://www.furaffinity.net", "123"])
-            )],
-            "a mark removed here is removed under the other device's name too"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_followed_pool_reaches_the_other_device_under_its_own_site_id() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        let pool = |id: &str, site: &str| {
-            format!(
-                r#"{{"siteId":"{site}","siteName":"e621","poolId":"{id}","name":"Pool {id}","postCount":3,"coverUrl":"https://static1.e621.net/{id}.jpg"}}"#
-            )
-        };
-        let follow = |pools: &[String]| {
-            format!(
-                "INSERT INTO user_settings (user_id, key, value) VALUES ('{OWNER_ID}', 'subscriptions.pools', '[{}]')
-                 ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
-                pools.join(",")
-            )
-        };
-        a.sql(&format!("DELETE FROM user_booru_sites;
-            INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
-              VALUES ('site-on-a', '{OWNER_ID}', 'e621', 'e621', 'https://e621.net', 1, 'e621', 1, 0, {NOW}, {NOW});
-            {};", follow(&[pool("7", "site-on-a")]))).await;
-        a.sync(Trigger::Full).await;
-
-        let b = Device::open(&url, &[]).await;
-        b.sync(Trigger::Full).await;
-        let site = b
-            .value("SELECT id FROM user_booru_sites WHERE preset_key = 'e621'")
-            .await
-            .unwrap();
-        assert_ne!(site, "site-on-a");
-        let pools_on_b = || async {
-            let raw = b
-                .value("SELECT value FROM user_settings WHERE key = 'subscriptions.pools'")
-                .await
-                .unwrap();
-            serde_json::from_str::<Value>(&raw).unwrap()
-        };
-        assert_eq!(
-            pools_on_b().await,
-            serde_json::from_str::<Value>(&format!("[{}]", pool("7", &site))).unwrap()
-        );
-
-        a.sql(&follow(&[pool("7", "site-on-a"), pool("8", "site-on-a")]))
-            .await;
-        a.sync(Trigger::Change).await;
-        b.sync(Trigger::Full).await;
-        assert_eq!(
-            pools_on_b().await,
-            serde_json::from_str::<Value>(&format!("[{},{}]", pool("7", &site), pool("8", &site)))
-                .unwrap()
-        );
-
-        a.sql(&follow(&[pool("8", "site-on-a")])).await;
-        a.sync(Trigger::Change).await;
-        b.sync(Trigger::Full).await;
-        assert_eq!(
-            pools_on_b().await,
-            serde_json::from_str::<Value>(&format!("[{}]", pool("8", &site))).unwrap()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_damaged_pool_record_waits_and_a_pool_of_a_missing_site_waits_for_it() {
-        let (url, _) = serve().await;
-        let a = Device::open(&url, &[]).await;
-        a.sql(&format!("DELETE FROM user_booru_sites;
-            INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
-              VALUES ('e', '{OWNER_ID}', 'e621', 'e621', 'https://e621.net', 1, 'e621', 1, 0, {NOW}, {NOW});
-            INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
-            ('pool', '[\"e621\",\"7\"]', '{{\"siteName\":\"e621\",\"name\":\"P\",\"postCount\":1,\"coverUrl\":\"javascript:alert(1)\"}}', '2026-01-01T00:00:00.000Z', 0),
-            ('pool', '[\"url:https://x.example\",\"8\"]', '{{\"siteName\":\"X\",\"name\":\"P\",\"postCount\":1,\"coverUrl\":null}}', '2026-01-01T00:00:00.000Z', 0);")).await;
-        let worker = a.db.clone();
-        a.db.call(move |c| apply_pending(c, &worker.sync))
-            .await
-            .unwrap();
-        assert_eq!(
-            a.value("SELECT CAST(count(*) AS TEXT) FROM sync_records WHERE kind = 'pool' AND applied = 0").await.as_deref(),
-            Some("2")
-        );
-        assert_eq!(
-            a.value("SELECT value FROM user_settings WHERE key = 'subscriptions.pools'")
-                .await,
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn a_daily_backup_is_written_and_only_the_latest_fourteen_are_kept() {
-        let (url, dav) = serve().await;
-        {
-            let mut files = dav.0.lock().unwrap();
-            files.insert("/dav/GoonCave/".into(), (Vec::new(), 0));
-            files.insert("/dav/GoonCave/backups/".into(), (Vec::new(), 0));
-            for day in 1..=15 {
-                files.insert(
-                    format!("/dav/GoonCave/backups/2026-01-{day:02}.json.gz"),
-                    (vec![1], 1),
-                );
-            }
-        }
-        let a = Device::open(&url, &[]).await;
-        // The backup is named by the UTC day, and the sync may cross midnight.
-        let before = format!("{}.json.gz", &now()[..10]);
-        a.sync(Trigger::Full).await;
-        let after = format!("{}.json.gz", &now()[..10]);
-        let mut backups: Vec<String> = dav
-            .files()
-            .into_keys()
-            .filter_map(|p| {
-                p.strip_prefix("/dav/GoonCave/backups/")
-                    .filter(|n| !n.is_empty())
-                    .map(str::to_owned)
-            })
-            .collect();
-        backups.sort();
-        assert_eq!(backups.len(), KEEP_BACKUPS);
-        assert_eq!(backups[0], "2026-01-03.json.gz");
-        let last = backups.last().unwrap();
-        assert!(*last == before || *last == after, "{last}");
-    }
-
-    #[tokio::test]
-    async fn a_damaged_or_newer_snapshot_is_refused_with_a_clear_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
-        let read_backup = |bytes: &[u8]| {
-            let (db, bytes) = (db.clone(), bytes.to_vec());
-            std::thread::spawn(move || {
-                tokio::runtime::Runtime::new().unwrap().block_on(async {
-                    let worker = db.clone();
-                    db.call(move |c| import_backup(c, &worker.sync, &bytes))
-                        .await
-                })
-            })
-            .join()
-            .unwrap()
-        };
-        let damaged = read_backup(b"not gzip").err().unwrap().to_string();
-        assert!(damaged.contains("damaged"), "{damaged}");
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder
-            .write_all(br#"{"format": 2, "records": []}"#)
-            .unwrap();
-        let error = read_backup(&encoder.finish().unwrap())
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(error.contains("newer GoonCave"), "{error}");
-        // A newer format may change the shape of its records; its version still decides.
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder
-            .write_all(br#"{"format": 2, "records": [{"kind": 7, "id": "x"}]}"#)
-            .unwrap();
-        let error = read_backup(&encoder.finish().unwrap())
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(error.contains("newer GoonCave"), "{error}");
-    }
-
-    #[test]
-    fn snapshot_data_keeps_its_text() {
-        let data = r#"{"score":0.30000000000000004,"z":1}"#;
-        let mut pack = Pack::new().unwrap();
-        pack.push("tag", r#"["a"]"#, Some(data), "2026-01-01T00:00:00.000Z")
-            .unwrap();
-        let records = parse(&pack.finish().unwrap()).ok().unwrap();
-        assert_eq!(records[0].data.as_deref(), Some(data));
-        let mut pack = Pack::new().unwrap();
-        pack.push("tag", r#"["a"]"#, Some("[1]"), "2026-01-01T00:00:00.000Z")
-            .unwrap();
-        assert!(matches!(
-            parse(&pack.finish().unwrap()),
-            Err(Unreadable::Damaged)
-        ));
-    }
-
-    #[test]
-    fn records_written_before_the_format_are_refused_not_skipped() {
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder
-            .write_all(br#"{"records": [{"kind": "tag", "key": ["a"], "data": {}, "at": "2026-01-01T00:00:00.000Z"}], "format": 1}"#)
-            .unwrap();
-        assert!(matches!(
-            parse(&encoder.finish().unwrap()),
-            Err(Unreadable::Damaged)
-        ));
-    }
-
-    /// Resident and peak memory of this process, in MiB, from `/proc/self/status`.
-    fn memory() -> (u64, u64) {
-        let status = std::fs::read_to_string("/proc/self/status").unwrap();
-        let field = |name: &str| {
-            status
-                .lines()
-                .find_map(|l| l.strip_prefix(name))
-                .and_then(|v| v.trim().trim_end_matches(" kB").trim().parse::<u64>().ok())
-                .unwrap()
-                / 1024
-        };
-        (field("VmRSS:"), field("VmHWM:"))
-    }
-
-    /// A backup of `files` files this device lacks, each with tags and a vote: every record waits.
-    pub(crate) fn large_backup(files: usize, tags: usize) -> Vec<u8> {
-        let mut pack = Pack::new().unwrap();
-        let at = "2026-01-01T00:00:00.000Z";
-        for n in 0..files {
-            let sha = format!("{n:064x}");
-            pack.push("file", &key(&[&sha]), Some(r#"{"durationMs":null,"height":800,"mediaType":"IMAGE","phash":null,"sizeBytes":123456,"width":600}"#), at).unwrap();
-            pack.push(
-                "vote",
-                &key(&[&sha]),
-                Some(r#"{"lastVoteAt":"2026-01-01T00:00:00.000Z","score":1}"#),
-                at,
-            )
-            .unwrap();
-            for t in 0..tags {
-                // Half the tags name a site this device lacks, so they keep waiting.
-                let site = if t % 2 == 0 {
-                    "e621"
-                } else {
-                    "url:https://missing.example"
-                };
-                pack.push("tag", &key(&[&sha, &format!("tag_{t}"), site]), Some(r#"{"canonical":"tag","category":"general","score":null,"sourceUrl":"https://e621.net/posts/1"}"#), at).unwrap();
-            }
-        }
-        pack.finish().unwrap()
-    }
-
-    /// Run alone, as CI does: `cargo test -p gooncave-core --lib sync::tests::large_import_memory -- --ignored`.
-    #[test]
-    #[ignore = "measures process memory; run alone"]
-    fn large_import_memory() {
-        const PEAK_LIMIT_MIB: u64 = 150;
-        const RETAINED_LIMIT_MIB: u64 = 120;
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
-        // About 760,000 records, the size of a large real backup.
-        let bytes = large_backup(30_000, 23);
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let worker = db.clone();
-        let result = runtime.block_on(async {
-            db.call(move |c| import_backup(c, &worker.sync, &bytes))
-                .await
-                .unwrap()
-        });
-        assert!(result["waiting"].as_u64().unwrap() > 300_000, "{result}");
-        let library = db.library().root.clone();
-        for n in 0..3 {
-            // Each new file is a local change that tries the waiting records again.
-            std::fs::write(library.join(format!("new-{n}.txt")), b"not media").unwrap();
-            let worker = db.clone();
-            runtime
-                .block_on(db.call(move |c| {
-                    c.execute(&format!("UPDATE files SET updated_at = {NOW}"), [])?;
-                    apply_pending(c, &worker.sync)
-                }))
-                .unwrap();
-        }
-        let (retained, peak) = memory();
-        println!("import {result}: resident {retained} MiB, peak {peak} MiB");
-        assert!(peak < PEAK_LIMIT_MIB, "peak {peak} MiB");
-        assert!(retained < RETAINED_LIMIT_MIB, "resident {retained} MiB");
-    }
-}
+pub(crate) mod tests;

@@ -181,3 +181,56 @@ it('keeps the clear buttons outside the labels and names what each clears', asyn
     expect(button.getAttribute('aria-label')).toBe('Clear the saved cookies a and b');
   }
 });
+
+it.each([
+  ['a', 'b'],
+  ['b', 'a']
+])('asks for the other cookie when only cookie %s is entered', async (entered, missing) => {
+  const site = { id: 'site', name: 'FurAffinity', engine: 'furaffinity', username: 'me',
+    hasApiKey: false, hasSessionCookie: false, engineSupportsSessionCookie: true } as BooruSite;
+  const onSave = vi.fn(async () => site);
+  const container = document.createElement('div');
+  root = createRoot(container);
+  await act(async () => {
+    root?.render(<BooruSiteCredentialForm site={site} schema="username+session-cookie"
+      loading={false} testing={false}
+      onSave={onSave} onTest={vi.fn()} onClearTags={vi.fn()} onDelete={vi.fn()} />);
+  });
+  const field = (name: string) =>
+    container.querySelector<HTMLInputElement>(`#site-site-cookie-${name}`)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(entered), 'value');
+    field(entered).dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => {
+    container.querySelector('form')?.dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true })
+    );
+  });
+
+  expect(field(missing).parentElement?.textContent).toContain('must be entered together');
+  expect(field(entered).parentElement?.textContent).not.toContain('must be entered together');
+  expect(onSave).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['furaffinity', 'username+session-cookie', 2],
+  ['gelbooru', 'userid+apikey', 1]
+])('clears only the saved cookie of a %s site', async (engine, schema, count) => {
+  const site = { id: 'site', name: 'Site', engine, username: 'me',
+    hasApiKey: false, hasSessionCookie: true, engineSupportsSessionCookie: true } as BooruSite;
+  const onSave = vi.fn(async () => site);
+  const container = document.createElement('div');
+  root = createRoot(container);
+  await act(async () => {
+    root?.render(<BooruSiteCredentialForm site={site} schema={schema as 'userid+apikey'}
+      loading={false} testing={false}
+      onSave={onSave} onTest={vi.fn()} onClearTags={vi.fn()} onDelete={vi.fn()} />);
+  });
+  const clears = Array.from(container.querySelectorAll('button'))
+    .filter((button) => button.textContent?.trim() === 'clear');
+  expect(clears).toHaveLength(count);
+  for (const button of clears) await act(async () => button.click());
+
+  expect(onSave.mock.calls).toEqual(clears.map(() => [{ sessionCookie: null }]));
+});

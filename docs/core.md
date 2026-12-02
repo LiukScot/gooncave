@@ -205,7 +205,7 @@ allowlist is enabled.
 | `GET /files/{id}/source-text` | `{ sources: [{ siteName, sourceUrl, title, description }] }`: the text of the posts this file was saved as a favorite from, read live from enabled sites. Only e621-type sites, Philomena and FurAffinity have this text |
 | `GET /files/{id}/comments` | Comments of every post the file was saved from on an enabled site that publishes them, as `sources` of `{siteName, sourceUrl, comments}` with comments in the shape of `/explore/post-comments`. Posts without comments are left out. An error only when a site failed and no source has comments; `supported` is false when no site applies |
 | `GET /files/{id}/site-info` | The site's facts about the first post the file was saved from (`uploader`, `postedAt`, `rating`, `score`, `favorites`, `engine`), read from `favorite_items.site_info`. Favorites sync writes it on import and every full sync refreshes it from the pages it already reads, so files saved earlier fill in without extra requests; `info` is null when none is stored |
-| `GET /files/{id}/providers`, `POST /files/{id}/providers/{provider}` | Saved Fluffle/SauceNAO matches and serialized, cancellable image searches |
+| `GET /files/{id}/providers`, `POST /files/{id}/providers/{provider}` | Saved Fluffle/SauceNAO matches, the next automatic search, and serialized, cancellable image searches |
 | `POST /files/{id}/tags/refresh`, `/matches/remove` | Refresh tags from trusted sources or remove an incorrect match and refresh remaining sources |
 | `GET /sources`, `PUT /sources/settings`, `POST /sources/cancel` | Source visibility, automatic targets, progress and cancellation |
 | `GET /files/{id}/content` | Streams only a recorded file inside its selected local folder, with HTTP byte ranges, ETag validation and stale If-Range recovery. `download=1` adds an attachment `Content-Disposition` |
@@ -222,7 +222,7 @@ allowlist is enabled.
 | `GET /booru-sites/{id}/removal` | `{onlineOnly, downloaded}`: posts removing the site deletes without asking, and posts downloaded on this device; HTTP 404 for an unknown site |
 | `GET /booru-sites/engines`, `POST /booru-sites/detect` | Nine engines and suggested addresses; detect known addresses or probe public APIs |
 | `POST /booru-sites/reorder`, `/booru-sites/{id}/test` | Save site order or test a read without changing remote data |
-| `POST /booru-sites/{id}/sign-in` | FurAffinity only, desktop app only: opens a sign-in window and returns `sessionCookie` and `username` when the person signs in, or both `null` when the window is closed; nothing is saved until the frontend sends them to `PUT /booru-sites/{id}` |
+| `POST /booru-sites/{id}/sign-in` | FurAffinity and Rule34 only, desktop and iPhone apps only: opens a sign-in window and returns `sessionCookie` and `username` when the person signs in, or both `null` when the window is closed; nothing is saved until the frontend sends them to `PUT /booru-sites/{id}` |
 | `POST /booru-sites/{id}/tags/refresh`, `GET /booru-sites/tags/refresh`, `POST /booru-sites/tags/refresh/cancel` | Start, read or stop a re-read of the site's posts whose stored tags have no categories; `started` or `busy` with `progress`, HTTP 404 for an unknown site |
 | `GET /explore/posts` | Search selected enabled sites with `tags`, `sort` (`new`, `hot`, `popular`), `window`, UTC calendar `date`, `page` (1–1000), `limit` (1–100); errors are reported per site. FurAffinity answers with its own page size whatever `limit` asks, and every post of it is returned. Posts from e621-type sites and Philomena carry `description`, so opening one asks the site nothing for it; `/explore/post-text` remains for the others; e621 posts also carry `commentCount`, and a post with 0 asks nothing for its comments |
 | `POST /explore/vote` | Set an up/down vote or remove the current account's vote; repeated identical requests preserve its score |
@@ -497,7 +497,7 @@ browser engine with the core (Electron's on the desktop, WebKit on iPhone): requ
 run as `fetch()` calls inside a hidden page of that site, with the saved
 session cookies (`a` and `b`, or `user_id` and `pass_hash`) added to its cookie
 store, and a window shows the check when Cloudflare asks the person to complete
-one; on the iPhone the page's `cf-mitigated: challenge` header marks it in any language. FurAffinity's picture hosts (`t.`, `d.`, `a.furaffinity.net`) show the same check: the core downloads their files directly first and, when the host refuses with anything but a missing file or a fault of its own, fetches them the same way, from a hidden page of the file's own host, as base64. A fault (5xx) is asked again once after 2 seconds, and a host that does not answer in time is not asked again: a browser gets the same answers, and its requests run one at a time with the site's pages. When the iPhone's hidden page is refused too, other than by a fault, it opens the picture itself as a page and reads it from there. These pages are spaced at least one second apart. The hidden page loads no
+one; on the iPhone the page's `cf-mitigated: challenge` header marks it in any language. FurAffinity's picture hosts (`t.`, `d.`, `a.furaffinity.net`) show the same check: the core downloads their files directly first and, when the host refuses with anything but a missing file or a fault of its own, fetches them the same way, from a hidden page of the file's own host, as base64. A fault (5xx) is asked again once after 2 seconds, and a host that does not answer in time is not asked again: a browser gets the same answers, and its requests run one at a time with the site's pages. When the iPhone's hidden page is refused too, other than by a fault, it opens the picture itself as a page and reads it from there. These pages are spaced at least one second apart. A load or `fetch()` of the hidden page that gets no answer in 25 seconds ends as unreachable and the hidden page starts over, so the requests queued behind it go on; the wait while the person completes a check has no limit. The hidden page loads no
 pictures, fonts or other sites' scripts, except Cloudflare's check. The desktop
 engine keeps its cookies in Electron's `persist:browser` session, and closes the
 hidden page, with its page process, after a minute without requests or when it
@@ -547,7 +547,12 @@ week. Files already tagged with a selected source are skipped. Manual searches r
 provider reports its request limit, automatic searches with that provider stop
 and the search that hit the limit does not count. SauceNAO sends no reset time,
 so the core waits 30 seconds after its 30-second limit and checks again every
-hour after any other limit. A restart clears the wait.
+hour after any other limit. A restart of the server clears the wait. The
+scheduler, the Sources window and the counts in Settings share these rules.
+`GET /files/{id}/providers` also returns `nextSearch`: when the next automatic
+search of the file is due, or why none is planned. A search that is due still
+waits its turn behind older files. `GET /sources` counts the files with a
+target, those with no search left (`failed`) and the rest (`pending`).
 SauceNAO matches require at least 90% similarity; Fluffle accepts exact matches
 because its distance is relative to the other returned candidates. Before its
 tags are copied, a still picture without see-through parts is compared with the
