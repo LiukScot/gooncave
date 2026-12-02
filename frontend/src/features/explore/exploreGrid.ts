@@ -1,6 +1,10 @@
+import { Compass, History, Rss } from 'lucide-react';
+
 import { groupFeedByDay } from './subscriptionFeed';
 
-import type { ExplorePost, ExploreSort } from '@/api';
+
+import { LIBRARY_SITE_ID, type ExplorePost, type ExploreSort } from '@/api';
+import { gallerySourceIconForSite } from '@/features/library/gallerySourceIcons';
 import { distributeIntoColumns } from '@/features/library/masonry';
 
 /**
@@ -33,3 +37,29 @@ export const feedDaysOf = (
     )
   }));
 };
+
+/** The page's title and icon for the feed on screen. */
+export const feedTitle = (sort: ExploreSort) =>
+  sort === 'subscribed'
+    ? (['Subscriptions', Rss] as const)
+    : sort === 'history'
+      ? (['History', History] as const)
+      : (['Explore', Compass] as const);
+
+/** The posts loaded so far, as `40+ posts`: a booru search has no total to quote. Undefined for none. */
+export const loadedCount = (count: number, hasMore: boolean): string | undefined =>
+  count === 0 ? undefined : `${count}${hasMore ? '+' : ''} ${count === 1 && !hasMore ? 'post' : 'posts'}`;
+
+/**
+ * The icon of where a post comes from: the library for a Gallery file, otherwise its site, or
+ * what the post says of a site no longer configured.
+ */
+export const postSourceIcon = (
+  post: ExplorePost,
+  site: Parameters<typeof gallerySourceIconForSite>[0] | undefined
+) =>
+  post.siteId === LIBRARY_SITE_ID
+    ? { key: 'local', label: post.siteName, iconUrl: null }
+    : gallerySourceIconForSite(
+        site ?? { id: post.siteId, name: post.siteName, presetKey: post.engine, baseUrl: post.sourceUrl }
+      );

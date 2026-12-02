@@ -1,11 +1,11 @@
 import { Link } from '@tanstack/react-router';
-import { Compass, History, Rss, Settings2 } from 'lucide-react';
+import { Settings2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import { ExploreCard } from './ExploreCard';
-import { ExploreDetailPanel } from './ExploreDetailPanel';
 import { ExploreFeedNotices, ExploreFeedStatus } from './ExploreFeedStatus';
-import { feedDaysOf, parentIdsOf } from './exploreGrid';
+import { feedDaysOf, feedTitle, loadedCount, parentIdsOf, postSourceIcon } from './exploreGrid';
+import { ExploreOpenPost } from './ExploreOpenPost';
 import { ExploreReadFooter } from './ExploreReadFooter';
 import { exploreNarrowing, ExploreSearchPanel } from './ExploreSearchPanel';
 import { PopularPeriodNote } from './PopularPeriodNote';
@@ -16,8 +16,7 @@ import { useExploreSelectionActions } from './useExploreSelectionActions';
 import { useSiteErrorToasts } from './useSiteErrorToasts';
 import { useSubscriptionProgress } from './useSubscriptionProgress';
 
-import { LIBRARY_SITE_ID, type ExploreFeed, type ExplorePost } from '@/api';
-import { gallerySourceIconForSite } from '@/features/library/gallerySourceIcons';
+import type { ExploreFeed, ExplorePost } from '@/api';
 import { useScrolledPastRead } from '@/features/read-marks/useScrolledPastRead';
 import { SelectionBar } from '@/features/selection/SelectionBar';
 import { SelectionLayer } from '@/features/selection/SelectionLayer';
@@ -39,14 +38,7 @@ export function ExploreView({
   const { maxGridColumns } = useExtraSettings();
   const online = useOnline();
   useSiteErrorToasts(ctl.siteErrors, ctl.retrySearch, online);
-  const [title, TitleIcon] =
-    ctl.sort === 'subscribed'
-      ? (['Subscriptions', Rss] as const)
-      : ctl.sort === 'history'
-        ? (['History', History] as const)
-        : (['Explore', Compass] as const);
-  // Loaded so far: a booru search has no total to quote.
-  const count = `${ctl.posts.length}${ctl.hasMore ? '+' : ''} ${ctl.posts.length === 1 && !ctl.hasMore ? 'post' : 'posts'}`;
+  const [title, TitleIcon] = feedTitle(ctl.sort);
   const isHistory = ctl.sort === 'history';
   const narrowed = exploreNarrowing(ctl);
   const clearFilters = narrowed.length > 0 ? (
@@ -139,18 +131,7 @@ export function ExploreView({
         voted={ctl.voteOf}
         voteBusy={(active) => ctl.pendingVoteKeys.has(explorePostKey(active))}
         favoriteBusy={(active) => ctl.pendingFavoriteKey === explorePostKey(active)}
-        sourceIcon={(active) => {
-          if (active.siteId === LIBRARY_SITE_ID) {
-            return { key: 'local', label: active.siteName, iconUrl: null };
-          }
-          const site = ctl.siteById.get(active.siteId);
-          return gallerySourceIconForSite(site ?? {
-            id: active.siteId,
-            name: active.siteName,
-            presetKey: active.engine,
-            baseUrl: active.sourceUrl
-          });
-        }}
+        sourceIcon={(active) => postSourceIcon(active, ctl.siteById.get(active.siteId))}
         subscriptionReasons={(active) => ctl.sort === 'subscribed' ? subscriptionReasons(active, ctl.subscribedTags, ctl.subscribedPools, ctl.subscriptionAliases) : null}
         onOpen={openCard}
         onVote={voteCard}
@@ -159,36 +140,7 @@ export function ExploreView({
     );
   };
 
-  let detail: React.ReactNode = null;
-  if (ctl.selectedPost) {
-    const post = ctl.selectedPost;
-    const key = explorePostKey(post);
-    detail = (
-      <ExploreDetailPanel
-        post={post}
-        prevPost={ctl.prevPost}
-        nextPost={ctl.nextPost}
-        prevPreview={ctl.prevPreview}
-        nextPreview={ctl.nextPreview}
-        supportsVote={ctl.siteById.get(post.siteId)?.supportsVote ?? false}
-        canVote={ctl.siteById.get(post.siteId)?.canVote ?? false}
-        canFavorite={ctl.siteById.get(post.siteId)?.canFavorite ?? false}
-        favorited={ctl.isFavorited(post)}
-        voted={ctl.voteOf(post)}
-        voteBusy={ctl.pendingVoteKeys.has(key)}
-        favoriteBusy={ctl.pendingFavoriteKey === key}
-        backLabel={ctl.backLabel}
-        hasPrev={ctl.hasPrev}
-        hasNext={ctl.hasNext}
-        onGoRelative={ctl.goRelative}
-        onClose={ctl.closeDetail}
-        onVote={(score) => void ctl.votePost(post, score)}
-        onFavorite={() => void ctl.toggleFavorite(post, ctl.isFavorited(post))}
-        onSelectTag={(tag, category) => void ctl.selectTag(tag, category)}
-        onOpenRelated={ctl.openExcursion}
-      />
-    );
-  }
+  const detail = ctl.selectedPost ? <ExploreOpenPost ctl={ctl} post={ctl.selectedPost} /> : null;
 
   // The grid stays mounted under an open post, so closing it shows the decoded tiles again.
   return (
@@ -198,7 +150,7 @@ export function ExploreView({
         <div className="page-chrome">
           <PageTitle
             icon={<TitleIcon className="page-title-icon" aria-hidden="true" />}
-            count={ctl.posts.length > 0 ? count : undefined}
+            count={loadedCount(ctl.posts.length, ctl.hasMore)}
             barAction={
               ctl.sort === 'subscribed' ? (
                 <Link to="/app/settings/subscriptions" className="btn btn-link page-header-bar-action">

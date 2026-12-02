@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 
-import { feedDaysOf, parentIdsOf } from './exploreGrid';
+import { feedDaysOf, feedTitle, loadedCount, parentIdsOf, postSourceIcon } from './exploreGrid';
 
-import type { ExplorePost } from '@/api';
+import { LIBRARY_SITE_ID, type ExplorePost } from '@/api';
 
 const post = (remoteId: string, extra: Partial<ExplorePost> = {}) =>
   ({ siteId: 's', remoteId, parentId: null, previewUrl: 'p', width: 100, height: 100, createdAt: '2026-12-02T10:00:00Z', ...extra }) as ExplorePost;
@@ -27,4 +27,21 @@ it('splits Subscriptions into one grid per day', () => {
     new Date('2026-12-02T12:00:00Z')
   );
   expect(days.map((day) => day.posts.map((p) => p.remoteId))).toEqual([['1'], ['2']]);
+});
+
+it('titles each feed and counts what loaded so far', () => {
+  expect(feedTitle('subscribed')[0]).toBe('Subscriptions');
+  expect(feedTitle('history')[0]).toBe('History');
+  expect(feedTitle('hot')[0]).toBe('Explore');
+  expect(loadedCount(0, true)).toBeUndefined();
+  expect(loadedCount(1, false)).toBe('1 post');
+  expect(loadedCount(1, true)).toBe('1+ posts');
+  expect(loadedCount(40, false)).toBe('40 posts');
+});
+
+it('names the library for a Gallery file and the post’s site otherwise', () => {
+  const local = { siteId: LIBRARY_SITE_ID, siteName: 'Library' } as ExplorePost;
+  expect(postSourceIcon(local, undefined)).toEqual({ key: 'local', label: 'Library', iconUrl: null });
+  const remote = { siteId: 'gone', siteName: 'e621', engine: 'e621', sourceUrl: 'https://e621.net/posts/1' } as ExplorePost;
+  expect(postSourceIcon(remote, undefined).label).toBe('e621');
 });
