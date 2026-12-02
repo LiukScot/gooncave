@@ -3,15 +3,13 @@ import { useCallback, useEffect, useState } from 'react';
 
 import type { ExploreQuery } from './exploreSnapshot';
 import { useRememberSearch } from './recentSearches';
-import { useOpenPostLink } from './useOpenPostLink';
+import { useTagSearchBox } from './useTagSearchBox';
 
 import type { ExploreFeed, ExplorePost } from '@/api';
-import { TAG_SEARCH_DELAY_MS } from '@/features/library/tagInputTokens';
 import { useExploreUiStore } from '@/stores/exploreUiStore';
 
 /**
  * Explore's search box: the text typed (`tagInput`) and the search applied (`tagQuery`).
- * Typing applies after a pause; a link to a post opens the post instead of searching it.
  * A search handed over from the Gallery replaces the one on screen.
  */
 export function useExploreSearch({
@@ -29,20 +27,13 @@ export function useExploreSearch({
   const [tagInput, setTagInput] = useState(resumed?.tagInput ?? '');
   const [tagQuery, setTagQuery] = useState(resumed?.tagQuery ?? '');
 
-  const openPostLink = useOpenPostLink(showLinkedPost);
-  /**
-   * Searches for `value`, or opens the post when it is a link to one. The box goes back to the
-   * current search, so the link never becomes a filter and closing the post returns to the
-   * results as they were.
-   */
-  const applySearch = useCallback(
-    (value: string) => {
-      const link = openPostLink(value);
-      if (link === 'search') setTagQuery(value.trim());
-      else if (link === 'opened') setTagInput(tagQuery);
-    },
-    [openPostLink, tagQuery]
-  );
+  const applySearch = useTagSearchBox({
+    input: tagInput,
+    query: tagQuery,
+    setInput: setTagInput,
+    setQuery: setTagQuery,
+    openPost: showLinkedPost
+  });
   const rememberSearch = useRememberSearch();
   const submitSearch = useCallback(() => {
     rememberSearch(tagInput);
@@ -56,16 +47,6 @@ export function useExploreSearch({
     },
     [applySearch, rememberSearch]
   );
-
-  // Remote search is costlier than the local gallery query, but it should
-  // still behave like the same control. Abort handling in reload ensures a
-  // slower older search cannot replace a newer one.
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      applySearch(tagInput);
-    }, TAG_SEARCH_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [applySearch, tagInput]);
 
   const pendingSearch = useExploreUiStore((state) => state.pendingSearch);
   const setPendingSearch = useExploreUiStore((state) => state.setPendingSearch);

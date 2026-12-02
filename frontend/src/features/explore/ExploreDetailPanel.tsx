@@ -14,18 +14,13 @@ import { RemoteImage } from './RemoteImage';
 import type { ExplorePost } from '@/api';
 import { layerClass, mediaWrapClass, mediaWrapStyle } from '@/features/file-detail/detailLayer';
 import { FullscreenButton, OverlayButton, RelatedPostsSection, WindowBarBack } from '@/features/file-detail/DetailSections';
-import { useFullscreenFlip } from '@/features/file-detail/fullscreenFlip';
 import { PhoneActions } from '@/features/file-detail/PhoneActions';
 import { shareLink } from '@/features/file-detail/share';
 import { SourceTextSection, useExplorePostText } from '@/features/file-detail/SourceTextSection';
 import { useDetailKeyboard } from '@/features/file-detail/useDetailKeyboard';
+import { useDetailMedia } from '@/features/file-detail/useDetailMedia';
 import { useBodyScrollLock, useDetailSwipe } from '@/features/file-detail/useDetailSwipe';
-import { useDoubleTapFullscreen } from '@/features/file-detail/useDoubleTapFullscreen';
-import { useFullscreenPull } from '@/features/file-detail/useFullscreenPull';
-import { useLoadedMediaShape } from '@/features/file-detail/useLoadedMediaShape';
-import { useMediaZoom } from '@/features/file-detail/useMediaZoom';
 import { useRelatedPosts } from '@/features/file-detail/useRelatedPosts';
-import { useTouchOverlay } from '@/features/file-detail/useTouchOverlay';
 import { PoolNavigators } from '@/features/pools/PoolNavigators';
 import { usePoolNavigators } from '@/features/pools/usePoolNavigators';
 import { withShortcutHint } from '@/features/shortcuts/shortcuts';
@@ -104,26 +99,12 @@ export function ExploreDetailPanel({
   const [mediaFullscreen, setMediaFullscreen] = useState(false);
   const currentVideoRef = useRef<HTMLVideoElement | null>(null);
   const postKey = `${post.siteId}:${post.remoteId}`;
-  const zoom = useMediaZoom(mediaFullscreen, postKey);
-  const mediaShape = useLoadedMediaShape(postKey);
-  const { doubleTap: doubleTapAction, pullFullscreen, fullscreenActions, videoSkipSeconds } = useExtraSettings();
-  useFullscreenPull({
-    wrapRef: zoom.wrapRef,
-    enabled: pullFullscreen,
-    fullscreen: mediaFullscreen,
-    zoomed: zoom.zoomed,
+  const { fullscreenActions, videoSkipSeconds } = useExtraSettings();
+  const { zoom, mediaShape, doubleTap, overlay } = useDetailMedia({
     itemKey: postKey,
-    onChange: setMediaFullscreen
-  });
-  // After the drag above: it puts the picture back in place before this measures it.
-  useFullscreenFlip(mediaFullscreen);
-  const doubleTap = useDoubleTapFullscreen({
-    action: doubleTapAction,
     fullscreen: mediaFullscreen,
-    zoom,
-    toggle: () => setMediaFullscreen(!mediaFullscreen)
+    toggleFullscreen: () => setMediaFullscreen(!mediaFullscreen)
   });
-  const overlay = useTouchOverlay(`${postKey}:${mediaFullscreen}`);
   // Same gesture as the gallery: the neighbour arrives on a swipe, and the
   // page underneath stays put while one is in flight.
   const swipe = useDetailSwipe({

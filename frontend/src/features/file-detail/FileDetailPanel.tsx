@@ -13,18 +13,13 @@ import {
 import type { FetchState, PreviewSections, ProviderHighlight, ProviderMeta, TagEntry, TagGroup } from './fileDetailTypes';
 import { FileMoreMenu } from './FileMoreMenu';
 import { FileTagsSection } from './FileTagsSection';
-import { useFullscreenFlip } from './fullscreenFlip';
 import { PhoneActions } from './PhoneActions';
 import { SourcesDialog } from './SourcesDialog';
 import { SourceTextSection, useFileSourceText } from './SourceTextSection';
 import { NavArrows, StarOverlay, StarUndo } from './StarControls';
-import { useDoubleTapFullscreen } from './useDoubleTapFullscreen';
+import { useDetailMedia } from './useDetailMedia';
 import { useFileSiteInfo } from './useFileSiteInfo';
-import { useFullscreenPull } from './useFullscreenPull';
-import { useLoadedMediaShape } from './useLoadedMediaShape';
-import { useMediaZoom } from './useMediaZoom';
 import { useRelatedPosts } from './useRelatedPosts';
-import { useTouchOverlay } from './useTouchOverlay';
 
 import {
   API_BASE,
@@ -179,26 +174,12 @@ export function FileDetailPanel(props: Props): React.ReactElement {
   // The tooltips carry the live binding rather than a hardcoded key, so a
   // remapped shortcut is discoverable from the button it drives (issue #282).
   const shortcuts = useShortcuts();
-  const zoom = useMediaZoom(mediaFullscreen, selectedFile.id);
-  const mediaShape = useLoadedMediaShape(selectedFile.id);
-  const { doubleTap: doubleTapAction, pullFullscreen, fullscreenActions } = useExtraSettings();
-  useFullscreenPull({
-    wrapRef: zoom.wrapRef,
-    enabled: pullFullscreen,
-    fullscreen: mediaFullscreen,
-    zoomed: zoom.zoomed,
+  const { fullscreenActions } = useExtraSettings();
+  const { zoom, mediaShape, doubleTap, overlay } = useDetailMedia({
     itemKey: selectedFile.id,
-    onChange: onToggleFullscreen
-  });
-  // After the drag above: it puts the picture back in place before this measures it.
-  useFullscreenFlip(mediaFullscreen);
-  const doubleTap = useDoubleTapFullscreen({
-    action: doubleTapAction,
     fullscreen: mediaFullscreen,
-    zoom,
-    toggle: onToggleFullscreen
+    toggleFullscreen: onToggleFullscreen
   });
-  const overlay = useTouchOverlay(`${selectedFile.id}:${mediaFullscreen}`);
   // The booru group this file's post belongs to. Read on open: the grid only
   // knows *that* there is one, never which posts are in it.
   const related = useRelatedPosts({ kind: 'file', fileId: selectedFile.id });
