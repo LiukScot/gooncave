@@ -5,12 +5,74 @@ import { PhoneActions } from './PhoneActions';
 import { RelatedPostsSection } from './RelatedPostsSection';
 import { SourceTextSection } from './SourceTextSection';
 import type { useDetailMedia } from './useDetailMedia';
+import type { DetailSwipe } from './useDetailSwipe';
 
 import type { PoolNavigator, RelatedPost } from '@/api';
 import { PoolNavigators } from '@/features/pools/PoolNavigators';
 import { useShowsSection } from '@/stores/appearanceStore';
 
 type Direction = 'prev' | 'next' | null;
+
+/**
+ * The frame around the detail track, for a Gallery file or an Explore post: the overlay's pointer
+ * watch, the swipe's touches and the three panels sliding together. `children` sit outside the
+ * track, so they stay still while it slides.
+ */
+export function DetailFrame({
+  overlay,
+  swipe,
+  fullscreen,
+  video,
+  layers,
+  children
+}: {
+  overlay: ReturnType<typeof useDetailMedia>['overlay'];
+  swipe: Pick<DetailSwipe, 'offset' | 'transitioning' | 'onTouchStart'> & {
+    frameRef: React.Ref<HTMLDivElement>;
+    onTouchEnd: React.TouchEventHandler<HTMLDivElement>;
+  };
+  fullscreen: boolean;
+  video: boolean;
+  /** The previous, open and next panels, in that order. */
+  layers: readonly [React.ReactNode, React.ReactNode, React.ReactNode];
+  children?: React.ReactNode;
+}): React.ReactElement {
+  const flags = [
+    overlay.active && 'is-overlay-active',
+    overlay.dismissed && 'is-overlay-dismissed',
+    fullscreen && 'is-fullscreen',
+    video && 'is-video',
+    (swipe.offset !== 0 || swipe.transitioning) && 'is-swiping'
+  ].filter(Boolean);
+  return (
+    <div
+      ref={swipe.frameRef}
+      className={['file-detail-frame', ...flags].join(' ')}
+      onPointerMoveCapture={overlay.onPointerActivity}
+      onPointerLeave={overlay.onPointerActivity}
+      onPlayCapture={overlay.show}
+      onPointerDownCapture={overlay.onPointerDownCapture}
+      onPointerUpCapture={overlay.onPointerUpCapture}
+      onClickCapture={overlay.onClickCapture}
+      onPointerCancelCapture={overlay.onPointerCancelCapture}
+      onTouchStart={swipe.onTouchStart}
+      onTouchEnd={swipe.onTouchEnd}
+      onTouchCancel={swipe.onTouchEnd}
+    >
+      <div
+        className={`file-detail-track${swipe.transitioning ? ' is-transitioning' : ''}`}
+        style={{
+          transform: `translate3d(calc(-100% - var(--file-detail-swipe-gap) + ${swipe.offset}px), 0, 0)`
+        }}
+      >
+        {layers[0]}
+        {layers[1]}
+        {layers[2]}
+      </div>
+      {children}
+    </div>
+  );
+}
 
 /** The slot of a neighbour that does not exist, so the track keeps its three places. */
 export function EmptyLayer({ direction }: { direction: Direction }): React.ReactElement {

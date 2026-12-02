@@ -3,6 +3,7 @@ import { ChevronLeft, Heart } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import { favoriteHint } from './ExploreCardActions';
 import { ExploreComments } from './ExploreComments';
 import { FullMediaStatus, groupPostTags, PostInfoSection, PostMedia, PostTagsSection, useCopiedPostLink, usePostDetails } from './ExploreDetailParts';
 import { displayUrlFor, isVideoUrl } from './exploreMedia';
@@ -12,7 +13,7 @@ import { PostMoreMenu } from './PostMoreMenu';
 import { prefetchNeighbors } from './prefetchNeighbors';
 
 import type { ExplorePost } from '@/api';
-import { DetailLayer, EmptyLayer, OpenItemSections } from '@/features/file-detail/DetailLayer';
+import { DetailFrame, DetailLayer, EmptyLayer, OpenItemSections } from '@/features/file-detail/DetailLayer';
 import { FullscreenButton, OverlayButton, WindowBarBack } from '@/features/file-detail/DetailSections';
 import { shareLink } from '@/features/file-detail/share';
 import { useExplorePostText } from '@/features/file-detail/SourceTextSection';
@@ -203,17 +204,9 @@ export function ExploreDetailPanel({
       busy={favoriteBusy}
       label={favorited ? 'Unfavorite' : 'Favorite'}
       title={
-        !canFavorite
-          ? `Favorites are unavailable for ${post.siteName}. Check supported features and credentials in Settings → Accounts.`
-          : favorited
-            ? withShortcutHint(
-                'Remove from favorites and delete the saved copy',
-                shortcuts.favorite
-              )
-            : withShortcutHint(
-                'Favorite and save to your library now',
-                shortcuts.favorite
-              )
+        canFavorite
+          ? withShortcutHint(favoriteHint(post.siteName, true, favorited), shortcuts.favorite)
+          : favoriteHint(post.siteName, false, favorited)
       }
       disabled={!canFavorite}
       onClick={onFavorite}
@@ -231,8 +224,58 @@ export function ExploreDetailPanel({
     />
   );
 
+  const arrows = (
+    <NavArrows
+      peek={false}
+      hasPrev={hasPrev}
+      hasNext={hasNext}
+      prevTitle={withShortcutHint('Previous post', shortcuts.prev)}
+      nextTitle={withShortcutHint('Next post', shortcuts.next)}
+      onGo={onGoRelative}
+    />
+  );
+  const openPicture = (
+    <PostMedia
+      post={post}
+      postKey={postKey}
+      mediaUrl={mediaUrl}
+      isVideo={isVideo}
+      online={online}
+      videoSkipSeconds={videoSkipSeconds}
+      videoRef={currentVideoRef}
+    />
+  );
+  const actions = (
+    <PostMoreMenu
+      menuOnly={mediaFullscreen}
+      favorite={favoriteButton}
+      shareTitle={shareTitle}
+      onShare={() => void sharePostLink()}
+      vote={supportsVote ? {
+        voted,
+        disabled: voteBusy || !canVote,
+        upTitle: voteUpTitle,
+        downTitle: voteDownTitle,
+        onVote
+      } : undefined}
+    />
+  );
   // A neighbour is made of its thumbnail and, when it is a full post, its tags.
   const shows = useShowsSection();
+  const openSections = (
+    <>
+      {needsFullMedia && !resolvedFileUrl ? (
+        <FullMediaStatus loading={fullMediaLoading} error={fullMediaError} onRetry={retryFullMedia} />
+      ) : null}
+      <OpenItemSections
+        pools={pools.pools}
+        related={related}
+        relatedExpected={Boolean(post.parentId) || post.hasChildren}
+        onOpenRelated={onOpenRelated}
+        texts={postTexts}
+      />
+    </>
+  );
   const renderLayer = (
     layer: ExplorePost | NeighbourPreview | null,
     direction: 'prev' | 'next' | null
@@ -246,58 +289,14 @@ export function ExploreDetailPanel({
         direction={direction}
         fullscreen={mediaFullscreen}
         gestures={{ zoom, mediaShape, doubleTap }}
-        arrows={
-          <NavArrows
-            peek={false}
-            hasPrev={hasPrev}
-            hasNext={hasNext}
-            prevTitle={withShortcutHint('Previous post', shortcuts.prev)}
-            nextTitle={withShortcutHint('Next post', shortcuts.next)}
-            onGo={onGoRelative}
-          />
-        }
-        picture={active ? (
-          <PostMedia
-            post={post}
-            postKey={postKey}
-            mediaUrl={mediaUrl}
-            isVideo={isVideo}
-            online={online}
-            videoSkipSeconds={videoSkipSeconds}
-            videoRef={currentVideoRef}
-          />
-        ) : <NeighbourThumb url={layer.previewUrl} />}
+        arrows={arrows}
+        picture={active ? openPicture : <NeighbourThumb url={layer.previewUrl} />}
         back={backButton}
-        actions={
-          <PostMoreMenu
-            menuOnly={mediaFullscreen}
-            favorite={favoriteButton}
-            shareTitle={shareTitle}
-            onShare={() => void sharePostLink()}
-            vote={supportsVote ? {
-              voted,
-              disabled: voteBusy || !canVote,
-              upTitle: voteUpTitle,
-              downTitle: voteDownTitle,
-              onVote
-            } : undefined}
-          />
-        }
+        actions={actions}
         actionsInFullscreen={fullscreenActions}
         fullscreenToggle={fullscreenToggle}
       >
-        {active && needsFullMedia && !resolvedFileUrl ? (
-          <FullMediaStatus loading={fullMediaLoading} error={fullMediaError} onRetry={retryFullMedia} />
-        ) : null}
-        {active ? (
-          <OpenItemSections
-            pools={pools.pools}
-            related={related}
-            relatedExpected={Boolean(post.parentId) || post.hasChildren}
-            onOpenRelated={onOpenRelated}
-            texts={postTexts}
-          />
-        ) : null}
+        {active ? openSections : null}
         {shows('tags') ? (
           <PostTagsSection groups={active ? tagGroups : layerTags(layer, siteName)} siteName={siteName} onSelectTag={onSelectTag} />
         ) : null}
@@ -316,37 +315,22 @@ export function ExploreDetailPanel({
   };
 
   return (
-    <div
-      ref={swipe.frameRef}
-      className={`file-detail-frame${overlay.active ? ' is-overlay-active' : ''}${overlay.dismissed ? ' is-overlay-dismissed' : ''}${mediaFullscreen ? ' is-fullscreen' : ''}${
-        isVideo ? ' is-video' : ''
-      }${swipe.offset !== 0 || swipe.transitioning ? ' is-swiping' : ''}`}
-      onPointerMoveCapture={overlay.onPointerActivity}
-      onPointerLeave={overlay.onPointerActivity}
-      onPlayCapture={overlay.show}
-      onPointerDownCapture={overlay.onPointerDownCapture}
-      onPointerUpCapture={overlay.onPointerUpCapture}
-      onClickCapture={overlay.onClickCapture}
-      onPointerCancelCapture={overlay.onPointerCancelCapture}
-      onTouchStart={swipe.onTouchStart}
-      onTouchEnd={swipe.onTouchEnd}
-      onTouchCancel={swipe.onTouchEnd}
+    <DetailFrame
+      overlay={overlay}
+      swipe={swipe}
+      fullscreen={mediaFullscreen}
+      video={isVideo}
+      layers={[
+        renderLayer(prevPost ?? prevPreview, 'prev'),
+        renderLayer(post, null),
+        renderLayer(nextPost ?? nextPreview, 'next')
+      ]}
     >
-      <div
-        className={`file-detail-track${swipe.transitioning ? ' is-transitioning' : ''}`}
-        style={{
-          transform: `translate3d(calc(-100% - var(--file-detail-swipe-gap) + ${swipe.offset}px), 0, 0)`
-        }}
-      >
-        {renderLayer(prevPost ?? prevPreview, 'prev')}
-        {renderLayer(post, null)}
-        {renderLayer(nextPost ?? nextPreview, 'next')}
-      </div>
       {mediaFullscreen ? null : <WindowBarBack label={backLabel} onClick={() => onClose()} />}
       {/* Outside the media wrap: in fullscreen the picture covers the screen,
           and a control nested in it would be the thing the exit tap has to
           miss. */}
       {mediaFullscreen ? fullscreenToggle : null}
-    </div>
+    </DetailFrame>
   );
 }

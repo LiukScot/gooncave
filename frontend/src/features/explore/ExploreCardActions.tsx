@@ -2,6 +2,14 @@ import { ChevronUp, Heart } from 'lucide-react';
 
 import type { ExplorePost } from '@/api';
 
+/** The favorite heart's tooltip, in a result card and in the open post: what a press does, or why it cannot. */
+export const favoriteHint = (siteName: string, allowed: boolean, favorited: boolean): string =>
+  !allowed
+    ? `Favorites are unavailable for ${siteName}. Check supported features and credentials in Settings → Accounts.`
+    : favorited
+      ? 'Remove from favorites and delete the saved copy'
+      : 'Favorite and save to your library now';
+
 /** The score, or the vote buttons when the site takes votes, and the favorite heart. */
 export function ExploreCardActions({
   post,
@@ -52,13 +60,7 @@ export function ExploreCardActions({
         aria-pressed={isFavorited}
         aria-busy={favoriteBusy}
         disabled={!favoriteAllowed}
-        title={
-          favoriteAllowed
-            ? isFavorited
-              ? 'Remove from favorites and delete the saved copy'
-              : 'Favorite and save to your library now'
-            : `Favorites are unavailable for ${post.siteName}. Check supported features and credentials in Settings → Accounts.`
-        }
+        title={favoriteHint(post.siteName, favoriteAllowed, isFavorited)}
         onClick={() => onFavorite(post)}
       >
         <Heart

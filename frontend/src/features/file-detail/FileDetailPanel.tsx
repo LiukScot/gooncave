@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { fileLayerMedia } from './detailLayer';
-import { DetailLayer, EmptyLayer, FileInfoSection, OpenItemSections } from './DetailLayer';
+import { DetailFrame, DetailLayer, EmptyLayer, FileInfoSection, OpenItemSections } from './DetailLayer';
 import {
   FileInfoList,
   FullscreenButton,
@@ -323,37 +323,28 @@ export function FileDetailPanel(props: Props): React.ReactElement {
   const starUndo = pendingStar ? <StarUndo onUndo={onUndoStar} /> : null;
 
   return (
-    <div
-      ref={detailSwipeFrameRef}
-      className={`file-detail-frame${overlay.active ? ' is-overlay-active' : ''}${overlay.dismissed ? ' is-overlay-dismissed' : ''}${mediaFullscreen ? ' is-fullscreen' : ''}${
-        selectedFile.mediaType === 'VIDEO' ? ' is-video' : ''
-      }${detailSwipeOffset !== 0 || detailSwipeTransition ? ' is-swiping' : ''}`}
-      onPointerMoveCapture={overlay.onPointerActivity}
-      onPointerLeave={overlay.onPointerActivity}
-      onPlayCapture={overlay.show}
-      onPointerDownCapture={overlay.onPointerDownCapture}
-      onPointerUpCapture={overlay.onPointerUpCapture}
-      onClickCapture={overlay.onClickCapture}
-      onPointerCancelCapture={overlay.onPointerCancelCapture}
-      onTouchStart={onDetailTouchStart}
-      onTouchEnd={onDetailTouchEnd}
-      onTouchCancel={onDetailTouchEnd}
+    <DetailFrame
+      overlay={overlay}
+      swipe={{
+        frameRef: detailSwipeFrameRef,
+        offset: detailSwipeOffset,
+        transitioning: detailSwipeTransition,
+        onTouchStart: onDetailTouchStart,
+        onTouchEnd: onDetailTouchEnd
+      }}
+      fullscreen={mediaFullscreen}
+      video={selectedFile.mediaType === 'VIDEO'}
+      layers={[
+        renderLayer(prevLoadedFile, 'prev', prevSections),
+        renderLayer(selectedFile, null, { tagGroups, tagSourceSummary }),
+        renderLayer(nextLoadedFile, 'next', nextSections)
+      ]}
     >
       {starUndo && mediaFullscreen ? starUndo : null}
       {starUndo && !mediaFullscreen ? createPortal(starUndo, document.body) : null}
       {mediaFullscreen ? null : (
         <WindowBarBack label={openedFromHistory ? 'Back to History' : 'Back to gallery'} onClick={onClose} />
       )}
-      <div
-        className={`file-detail-track${detailSwipeTransition ? ' is-transitioning' : ''}`}
-        style={{
-          transform: `translate3d(calc(-100% - var(--file-detail-swipe-gap) + ${detailSwipeOffset}px), 0, 0)`
-        }}
-      >
-        {renderLayer(prevLoadedFile, 'prev', prevSections)}
-        {renderLayer(selectedFile, null, { tagGroups, tagSourceSummary })}
-        {renderLayer(nextLoadedFile, 'next', nextSections)}
-      </div>
       {/* Outside the track: a per-panel control would travel with the swipe,
           and the neighbour's copy would slide in beside it. */}
       <SourcesDialog
@@ -380,6 +371,6 @@ export function FileDetailPanel(props: Props): React.ReactElement {
         }}
       />
       {mediaFullscreen ? fullscreenToggle : null}
-    </div>
+    </DetailFrame>
   );
 }

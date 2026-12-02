@@ -4,7 +4,7 @@ import { act, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { DetailLayer, EmptyLayer, FileInfoSection, OpenItemSections } from './DetailLayer';
+import { DetailFrame, DetailLayer, EmptyLayer, FileInfoSection, OpenItemSections } from './DetailLayer';
 
 import { useAppearanceStore } from '@/stores/appearanceStore';
 
@@ -115,4 +115,48 @@ it('shows the open item sections Appearance keeps', () => {
   act(() => useAppearanceStore.setState({ hiddenSections: ['pools', 'related', 'description'] }));
   expect(document.querySelector('[data-part="pools"]')).toBeNull();
   expect(document.querySelector('[data-test-id="related-posts"]')).toBeNull();
+});
+
+const overlay = (over: Partial<ComponentProps<typeof DetailFrame>['overlay']> = {}) =>
+  ({ active: false, dismissed: false, ...over }) as ComponentProps<typeof DetailFrame>['overlay'];
+
+it('marks the frame with what it is showing and slides the three panels together', () => {
+  const onTouchEnd = vi.fn();
+  render(
+    <DetailFrame
+      overlay={overlay({ active: true })}
+      swipe={{ frameRef: null, offset: -40, transitioning: true, onTouchStart: () => {}, onTouchEnd }}
+      fullscreen
+      video
+      layers={[<i key="p" data-l="prev" />, <i key="o" data-l="open" />, <i key="n" data-l="next" />]}
+    >
+      <b data-part="outside" />
+    </DetailFrame>
+  );
+  const frame = document.querySelector('.file-detail-frame')!;
+  expect([...frame.classList]).toEqual([
+    'file-detail-frame', 'is-overlay-active', 'is-fullscreen', 'is-video', 'is-swiping'
+  ]);
+  const track = frame.querySelector<HTMLElement>('.file-detail-track')!;
+  expect(track.classList.contains('is-transitioning')).toBe(true);
+  expect(track.style.transform).toContain('-40px');
+  expect([...track.children].map((child) => child.getAttribute('data-l'))).toEqual(['prev', 'open', 'next']);
+  expect(frame.querySelector(':scope > [data-part="outside"]')).not.toBeNull();
+  act(() => { frame.dispatchEvent(new Event('touchcancel', { bubbles: true })); });
+  expect(onTouchEnd).toHaveBeenCalledTimes(1);
+});
+
+it('is a plain frame while nothing is sliding', () => {
+  render(
+    <DetailFrame
+      overlay={overlay({ dismissed: true })}
+      swipe={{ frameRef: null, offset: 0, transitioning: false, onTouchStart: () => {}, onTouchEnd: () => {} }}
+      fullscreen={false}
+      video={false}
+      layers={[null, <i key="o" />, null]}
+    />
+  );
+  const frame = document.querySelector('.file-detail-frame')!;
+  expect(frame.className).toBe('file-detail-frame is-overlay-dismissed');
+  expect(frame.querySelector('.file-detail-track')!.className).toBe('file-detail-track');
 });
