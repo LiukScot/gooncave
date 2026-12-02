@@ -245,32 +245,9 @@ pub(super) fn moebooru_categories(post: &mut Value, response: &Value) -> Result<
     }
     Ok(())
 }
-pub(crate) async fn search(t: &Transport, site: &Site, s: &Search) -> Result<Vec<Value>> {
-    if matches!(site.engine.as_str(), "shimmie" | "furaffinity") && s.sort != "new" {
-        return Err(booru_http::remote(
-            "This site supports only New in Explore.",
-        ));
-    }
-    if site.engine == "furaffinity" {
-        if !s.tags.is_empty() {
-            return Err(booru_http::remote(
-                "FurAffinity does not support tag search in Explore.",
-            ));
-        }
-        let path = if s.page == 1 {
-            "/browse/".into()
-        } else {
-            format!("/browse/{}/", s.page)
-        };
-        let html = t
-            .text(endpoint(site, &path)?, headers(site, false)?)
-            .await?;
-        return crate::explore::fa_listing(site, &html);
-    }
-    let mut tags = s.tags.clone();
-    let period = period(s);
-    tags.extend(sort_tags(t, site, s, period).await?);
-    let path = match site.engine.as_str() {
+/// The listing path of an engine's post search.
+pub(super) fn search_path(engine: &str) -> Result<&'static str> {
+    Ok(match engine {
         "e621" | "danbooru" => "/posts.json",
         "moebooru" => "/post.json",
         "gelbooru" => "/index.php",
@@ -279,7 +256,107 @@ pub(crate) async fn search(t: &Transport, site: &Site, s: &Search) -> Result<Vec
         "szurubooru" => "/api/posts/",
         "shimmie" => "/api/danbooru/find_posts/index.xml",
         _ => return Err(booru_http::remote("Unknown engine.")),
+    })
+}
+/// The page parameter of a tag-search engine: Gelbooru counts `pid` from 0 and pages by ID
+/// through its tags, e621 and Danbooru page by ID as `b<id>`, the others count pages from 1.
+pub(super) fn page_param(engine: &str, s: &Search) -> (&'static str, String) {
+    match (engine, s.before) {
+        ("gelbooru", Some(_)) => ("pid", "0".into()),
+        ("gelbooru", None) => ("pid", (s.page - 1).to_string()),
+        ("e621" | "danbooru", Some(id)) => ("page", format!("b{id}")),
+        _ => ("page", s.page.to_string()),
+    }
+}
+/// Philomena's query: the tags joined with AND, within the sort's dates, and its sort field.
+pub(super) fn philomena_query(s: &Search, period: Option<(Date, Date)>) -> (String, &'static str) {
+    let q = if s.tags.is_empty() {
+        "*".into()
+    } else {
+        s.tags.join(" AND ")
     };
+    let (dates, field) = match s.sort.as_str() {
+        "hot" => {
+            let today = OffsetDateTime::now_utc().date();
+            (
+                Some((today - time::Duration::days(1), today)),
+                "wilson_score",
+            )
+        }
+        "popular" => (period, "score"),
+        _ => (None, "created_at"),
+    };
+    let q = dates.map_or(q.clone(), |(a, b)| {
+        format!("({q}) AND created_at.gte:{a} AND created_at.lte:{b}")
+    });
+    (q, field)
+}
+/// FurAffinity's browse page, the only listing it has.
+async fn fa_search(t: &Transport, site: &Site, s: &Search) -> Result<Vec<Value>> {
+    if !s.tags.is_empty() {
+        return Err(booru_http::remote(
+            "FurAffinity does not support tag search in Explore.",
+        ));
+    }
+    let path = if s.page == 1 {
+        "/browse/".into()
+    } else {
+        format!("/browse/{}/", s.page)
+    };
+    let html = t
+        .text(endpoint(site, &path)?, headers(site, false)?)
+        .await?;
+    crate::explore::fa_listing(site, &html)
+}
+/// Adds the search to `url` in the engine's own query parameters.
+fn search_query(
+    site: &Site,
+    s: &Search,
+    url: &mut Url,
+    tags: &[String],
+    period: Option<(Date, Date)>,
+) {
+    match site.engine.as_str() {
+        "philomena" => {
+            let (q, field) = philomena_query(s, period);
+            url.query_pairs_mut()
+                .append_pair("q", &q)
+                .append_pair("sd", "desc")
+                .append_pair("sf", field)
+                .append_pair("per_page", &s.limit.to_string())
+                .append_pair("page", &s.page.to_string());
+        }
+        "szurubooru" => {
+            url.query_pairs_mut()
+                .append_pair("query", &tags.join(" "))
+                .append_pair("offset", &((s.page - 1) * s.limit).to_string())
+                .append_pair("limit", &s.limit.to_string());
+        }
+        engine => {
+            if engine == "gelbooru" {
+                gel_auth(site, url);
+            }
+            let (name, page) = page_param(engine, s);
+            url.query_pairs_mut()
+                .append_pair("tags", &tags.join(" "))
+                .append_pair("limit", &s.limit.to_string())
+                .append_pair(name, &page);
+        }
+    }
+}
+pub(crate) async fn search(t: &Transport, site: &Site, s: &Search) -> Result<Vec<Value>> {
+    if matches!(site.engine.as_str(), "shimmie" | "furaffinity") && s.sort != "new" {
+        return Err(booru_http::remote(
+            "This site supports only New in Explore.",
+        ));
+    }
+    if site.engine == "furaffinity" {
+        return fa_search(t, site, s).await;
+    }
+    let mut tags = s.tags.clone();
+    let period = period(s);
+    tags.extend(sort_tags(t, site, s, period).await?);
+    let path = search_path(&site.engine)?;
     if let Some(id) = s
         .before
         .filter(|_| pages_by_id(site) && site.engine == "gelbooru")
@@ -296,62 +373,7 @@ pub(crate) async fn search(t: &Transport, site: &Site, s: &Search) -> Result<Vec
             .append_pair("api_version", "2")
             .append_pair("include_tags", "1");
     }
-    if site.engine == "philomena" {
-        let q = if s.tags.is_empty() {
-            "*".into()
-        } else {
-            s.tags.join(" AND ")
-        };
-        let dates = if s.sort == "hot" {
-            let today = OffsetDateTime::now_utc().date();
-            Some((today - time::Duration::days(1), today))
-        } else if s.sort == "popular" {
-            period
-        } else {
-            None
-        };
-        let q = dates.map_or(q.clone(), |(a, b)| {
-            format!("({q}) AND created_at.gte:{a} AND created_at.lte:{b}")
-        });
-        url.query_pairs_mut()
-            .append_pair("q", &q)
-            .append_pair("sd", "desc")
-            .append_pair(
-                "sf",
-                match s.sort.as_str() {
-                    "hot" => "wilson_score",
-                    "popular" => "score",
-                    _ => "created_at",
-                },
-            )
-            .append_pair("per_page", &s.limit.to_string())
-            .append_pair("page", &s.page.to_string());
-    } else if site.engine == "szurubooru" {
-        url.query_pairs_mut()
-            .append_pair("query", &tags.join(" "))
-            .append_pair("offset", &((s.page - 1) * s.limit).to_string())
-            .append_pair("limit", &s.limit.to_string());
-    } else {
-        if site.engine == "gelbooru" {
-            gel_auth(site, &mut url);
-        }
-        url.query_pairs_mut()
-            .append_pair("tags", &tags.join(" "))
-            .append_pair("limit", &s.limit.to_string())
-            .append_pair(
-                if site.engine == "gelbooru" {
-                    "pid"
-                } else {
-                    "page"
-                },
-                &match (site.engine.as_str(), s.before) {
-                    ("gelbooru", Some(_)) => "0".into(),
-                    ("gelbooru", None) => (s.page - 1).to_string(),
-                    ("e621" | "danbooru", Some(id)) => format!("b{id}"),
-                    _ => s.page.to_string(),
-                },
-            );
-    }
+    search_query(site, s, &mut url, &tags, period);
     if site.engine == "shimmie" {
         let xml = t.text(url, headers(site, false)?).await?;
         return shimmie(site, &xml);

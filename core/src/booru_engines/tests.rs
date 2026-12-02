@@ -620,3 +620,47 @@ async fn redirects_never_forward_credentials_to_another_origin() {
     assert!(!message.contains("fake-key"));
     assert!(!message.contains("fake-user"));
 }
+#[test]
+fn search_pages_by_each_engine_s_own_parameter() {
+    let page = |engine, page, before| {
+        page_param(
+            engine,
+            &Search {
+                page,
+                before,
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(page("gelbooru", 3, None), ("pid", "2".into()));
+    assert_eq!(page("gelbooru", 3, Some(90)), ("pid", "0".into()));
+    assert_eq!(page("e621", 3, Some(90)), ("page", "b90".into()));
+    assert_eq!(page("danbooru", 3, None), ("page", "3".into()));
+    assert_eq!(page("moebooru", 2, Some(90)), ("page", "2".into()));
+    assert!(search_path("unknown").is_err());
+}
+#[test]
+fn philomena_searches_its_tags_within_the_sort_s_dates() {
+    let period = Some((date("2026-10-06").unwrap(), date("2026-10-13").unwrap()));
+    let query = |tags: &[&str], sort: &str| {
+        philomena_query(
+            &Search {
+                tags: tags.iter().map(|t| t.to_string()).collect(),
+                sort: sort.into(),
+                ..Default::default()
+            },
+            period,
+        )
+    };
+    assert_eq!(query(&[], "new"), ("*".into(), "created_at"));
+    assert_eq!(
+        query(&["pony", "safe"], "popular"),
+        (
+            "(pony AND safe) AND created_at.gte:2026-10-06 AND created_at.lte:2026-10-13".into(),
+            "score"
+        )
+    );
+    let (hot, field) = query(&["pony"], "hot");
+    assert!(hot.starts_with("(pony) AND created_at.gte:"));
+    assert_eq!(field, "wilson_score");
+}
