@@ -869,3 +869,67 @@ async fn a_file_saved_from_a_post_reports_the_site_info_stored_with_it() {
     assert_eq!(ask("f").await["info"]["rating"], "e");
     assert_eq!(ask("lonely").await["info"], Value::Null);
 }
+#[test]
+fn a_listing_takes_a_checked_page_window() {
+    let query = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<HashMap<_, _>>()
+    };
+    assert_eq!(page_window(&query(&[])).unwrap(), (None, None));
+    assert_eq!(
+        page_window(&query(&[("limit", "5"), ("offset", "10")])).unwrap(),
+        (Some(5), Some(10))
+    );
+    for bad in [[("limit", "0")], [("limit", "x")], [("offset", "-1")]] {
+        assert!(page_window(&query(&bad)).is_err(), "{bad:?}");
+    }
+    assert!(page_window(&query(&[("limit", &(MAX_PAGE + 1).to_string())])).is_err());
+}
+#[test]
+fn a_listing_filters_by_known_kinds_and_sorts_by_known_orders() {
+    let query = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<HashMap<_, _>>()
+    };
+    let (mut conditions, mut values) = (Vec::new(), Vec::new());
+    narrow_files(
+        &query(&[
+            ("fileId", "a"),
+            ("folderId", "b"),
+            ("mediaType", "VIDEO"),
+            ("location", "LOCAL"),
+        ]),
+        &mut conditions,
+        &mut values,
+    )
+    .unwrap();
+    assert_eq!(
+        conditions,
+        [
+            "f.id = ?",
+            "f.folder_id = ?",
+            "f.media_type = ?",
+            "f.location_type = ?"
+        ]
+    );
+    assert_eq!(values.len(), 4);
+    for bad in [[("mediaType", "AUDIO")], [("location", "CLOUD")]] {
+        assert!(narrow_files(&query(&bad), &mut Vec::new(), &mut Vec::new()).is_err());
+    }
+    assert!(
+        list_order(&query(&[("sort", "random"), ("seed", "abc")]))
+            .unwrap()
+            .1
+            .len()
+            == 7
+    );
+    assert_eq!(
+        list_order(&query(&[("sort", "random"), ("seed", " ")])).unwrap(),
+        ("RANDOM()", vec![])
+    );
+    assert!(list_order(&query(&[("sort", "name")])).is_err());
+}

@@ -134,11 +134,8 @@ fn seed_weights(seed: &str) -> [i64; 7] {
     weights
 }
 
-async fn list(
-    State(database): State<Database>,
-    Query(query): Query<HashMap<String, String>>,
-) -> Result<Json<Value>> {
-    database.read(move |connection| {
+/// The `limit` and `offset` of a file listing, each optional and checked.
+fn page_window(query: &HashMap<String, String>) -> Result<(Option<i64>, Option<i64>)> {
     let number = |name: &str| -> Result<Option<i64>> {
         query
             .get(name)
@@ -159,43 +156,42 @@ async fn list(
     if offset.is_some_and(|offset| offset < 0) {
         return Err(Error::Invalid("offset cannot be negative.".into()));
     }
-    let mut conditions = vec![
-        "f.folder_id IN (SELECT id FROM library_folders WHERE user_id = ?)".to_owned(),
-        "f.sha256 NOT IN (SELECT sha256 FROM trash)".to_owned(),
-    ];
-    let mut values: Vec<rusqlite::types::Value> = vec![OWNER_ID.to_owned().into()];
+    Ok((limit, offset))
+}
+
+/// Adds the listing's file, folder, media type and location filters to `conditions`.
+fn narrow_files(
+    query: &HashMap<String, String>,
+    conditions: &mut Vec<String>,
+    values: &mut Vec<rusqlite::types::Value>,
+) -> Result<()> {
+    let mut add = |condition: &str, value: &str| {
+        conditions.push(condition.into());
+        values.push(value.to_owned().into());
+    };
     if let Some(file) = query.get("fileId") {
-        conditions.push("f.id = ?".into());
-        values.push(file.clone().into());
+        add("f.id = ?", file);
     }
     if let Some(folder) = query.get("folderId") {
-        conditions.push("f.folder_id = ?".into());
-        values.push(folder.clone().into());
+        add("f.folder_id = ?", folder);
     }
     match query.get("mediaType").map(String::as_str) {
         None => {}
-        Some(kind @ ("IMAGE" | "VIDEO")) => {
-            conditions.push("f.media_type = ?".into());
-            values.push(kind.to_owned().into());
-        }
+        Some(kind @ ("IMAGE" | "VIDEO")) => add("f.media_type = ?", kind),
         Some(_) => return Err(Error::Invalid("mediaType must be IMAGE or VIDEO.".into())),
     }
     match query.get("location").map(String::as_str) {
         None => {}
-        Some(location @ ("LOCAL" | "REMOTE")) => {
-            conditions.push("f.location_type = ?".into());
-            values.push(location.to_owned().into());
-        }
+        Some(location @ ("LOCAL" | "REMOTE")) => add("f.location_type = ?", location),
         Some(_) => return Err(Error::Invalid("location must be LOCAL or REMOTE.".into())),
     }
-    let tags = crate::search::filter(connection,query.get("tags").map(String::as_str).unwrap_or(""))?;
-    conditions.extend(tags.conditions);
-    values.extend(tags.values);
-    let mut all_values = tags.join_values;
-    all_values.extend(values);
-    let values = all_values;
-    let joins = tags.joins;
-    let filter = format!("WHERE {}", conditions.join(" AND "));
+    Ok(())
+}
+
+/// The listing's ORDER BY and the values its placeholders take.
+fn list_order(
+    query: &HashMap<String, String>,
+) -> Result<(&'static str, Vec<rusqlite::types::Value>)> {
     let mut order_values: Vec<rusqlite::types::Value> = Vec::new();
     let order = match query.get("sort").map(String::as_str) {
         None => "f.created_at DESC, f.id DESC",
@@ -220,6 +216,30 @@ async fn list(
             ))
         }
     };
+    Ok((order, order_values))
+}
+
+async fn list(
+    State(database): State<Database>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    database.read(move |connection| {
+    let (limit, offset) = page_window(&query)?;
+    let mut conditions = vec![
+        "f.folder_id IN (SELECT id FROM library_folders WHERE user_id = ?)".to_owned(),
+        "f.sha256 NOT IN (SELECT sha256 FROM trash)".to_owned(),
+    ];
+    let mut values: Vec<rusqlite::types::Value> = vec![OWNER_ID.to_owned().into()];
+    narrow_files(&query, &mut conditions, &mut values)?;
+    let tags = crate::search::filter(connection,query.get("tags").map(String::as_str).unwrap_or(""))?;
+    conditions.extend(tags.conditions);
+    values.extend(tags.values);
+    let mut all_values = tags.join_values;
+    all_values.extend(values);
+    let values = all_values;
+    let joins = tags.joins;
+    let filter = format!("WHERE {}", conditions.join(" AND "));
+    let (order, order_values) = list_order(&query)?;
     // The page's ids come first: a sort computes the columns below for the rows OFFSET skips too.
     let page_sql = format!(
         "SELECT f.*, v.score AS vote_score,
