@@ -1,0 +1,173 @@
+//! Finding, downloading and placing a favorite's file before it is saved.
+
+use super::*;
+
+pub(super) const UNAVAILABLE: &str =
+    "The favorite post is unavailable on the site. It may have been deleted.";
+pub(super) const NO_FILE: &str =
+    "This favorite has no downloadable file. Open its original post to check availability.";
+pub(super) const NO_EXTENSION: &str = "The site returned a file without a supported extension.";
+pub(super) const NOT_MEDIA: &str = "This favorite is not a picture or a video";
+
+/// Whether `error` is one no later sync can fix: the post is gone, or its file is not media.
+pub(crate) fn cannot_save(error: &Error) -> bool {
+    matches!(error, Error::Remote(message)
+        if [UNAVAILABLE, NO_FILE, NO_EXTENSION, NOT_MEDIA].iter().any(|m| message.starts_with(m)))
+}
+
+pub(super) const MISMATCH: &str = "The downloaded favorite does not contain the expected media. Retry after checking the original post.";
+
+/// Where a favorite's file comes from and where it goes in the library.
+pub(crate) struct Plan {
+    pub(super) post: Value,
+    pub(super) raw: String,
+    pub url: reqwest::Url,
+    pub extension: String,
+    pub(super) kind: media::MediaKind,
+    pub(super) root: std::path::PathBuf,
+    pub target: std::path::PathBuf,
+}
+
+/// The kind and library paths of a favorite's file with `extension`.
+pub(super) fn placement(
+    db: &Database,
+    site: &Site,
+    id: &str,
+    extension: &str,
+) -> Result<(media::MediaKind, std::path::PathBuf, std::path::PathBuf)> {
+    let kind = media::detect_kind(Path::new(&format!("file.{extension}"))).ok_or_else(|| {
+        Error::Remote(format!(
+            "{NOT_MEDIA} (.{extension}), so GoonCave does not save it."
+        ))
+    })?;
+    let name = format!("favorite-{}-{id}.{extension}", site_hash(site));
+    let root = db.library().resolve_folder(&db.library().root)?;
+    let target = db.library().resolve_file(&root, &root.join(name))?;
+    Ok((kind, root, target))
+}
+
+/// Looks up the favorite's post, unless `post` already has its file address, and decides where
+/// its file goes.
+pub(crate) async fn plan(
+    db: &Database,
+    t: &Transport,
+    site: &Site,
+    id: &str,
+    post: Option<Value>,
+) -> Result<Plan> {
+    let post = match post.filter(|p| p["fileUrl"].is_string()) {
+        Some(p) => p,
+        None => engines::single(t, site, id)
+            .await?
+            .ok_or_else(|| Error::Remote(UNAVAILABLE.into()))?,
+    };
+    let raw = post["fileUrl"]
+        .as_str()
+        .ok_or_else(|| Error::Remote(NO_FILE.into()))?
+        .to_owned();
+    let url = t.media_url(&raw)?;
+    let extension = Path::new(url.path())
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| Error::Remote(NO_EXTENSION.into()))?;
+    let (kind, root, target) = placement(db, site, id, &extension)?;
+    Ok(Plan {
+        post,
+        raw,
+        url,
+        extension,
+        kind,
+        root,
+        target,
+    })
+}
+
+/// Saves a favorite's file that was downloaded to `part` apart from this process, then records the
+/// favorite like [`download`]. `part` is moved into the library; the caller removes it on failure.
+pub(crate) async fn adopt(
+    db: &Database,
+    t: &Transport,
+    site: &Site,
+    id: &str,
+    part: &Path,
+) -> Result<String> {
+    let extension = part
+        .extension()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| Error::Remote(NO_EXTENSION.into()))?;
+    let (kind, _, target) = placement(db, site, id, extension)?;
+    if tokio::fs::try_exists(&target).await? {
+        tokio::fs::remove_file(part).await?;
+    } else {
+        if !media::content_matches(part, kind).await {
+            return Err(Error::Remote(MISMATCH.into()));
+        }
+        tokio::fs::rename(part, &target).await?;
+    }
+    let download = fetch(db, t, site, id, None).await?;
+    save(db, site, id, download).await
+}
+
+/// What [`fetch`] got from the site, for [`save`]. Dropping it removes the downloaded file.
+pub(crate) struct Download {
+    pub(super) plan: Plan,
+    /// The post with the category of each tag.
+    pub(super) tagged: Value,
+    /// `None` when the file was already in its place.
+    pub(super) part: Option<tempfile::TempPath>,
+}
+
+/// Downloads the favorite's file from the site next to its place in the library. It changes
+/// nothing there, so it needs no lock.
+pub(crate) async fn fetch(
+    db: &Database,
+    t: &Transport,
+    site: &Site,
+    id: &str,
+    post: Option<Value>,
+) -> Result<Download> {
+    let plan = plan(db, t, site, id, post).await?;
+    let mut part = None;
+    if !tokio::fs::try_exists(&plan.target).await? {
+        let tmp = tempfile::Builder::new()
+            .prefix(".favorite-")
+            .tempfile_in(&plan.root)?;
+        let mut file = tokio::fs::File::from_std(tmp.reopen()?);
+        let mut response = t
+            .download(plan.url.clone(), engines::headers(site, true)?)
+            .await?;
+        if response.content_length().is_some_and(|n| n > MAX_DOWNLOAD) {
+            return Err(Error::Remote(
+                "The favorite exceeds the 500 MiB download limit.".into(),
+            ));
+        }
+        let mut size = 0;
+        while let Some(chunk) = response.chunk().await.map_err(|_| {
+            Error::Remote("The favorite download was interrupted. Retry sync.".into())
+        })? {
+            size += chunk.len() as u64;
+            if size > MAX_DOWNLOAD {
+                return Err(Error::Remote(
+                    "The favorite exceeds the 500 MiB download limit.".into(),
+                ));
+            }
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        file.sync_all().await?;
+        drop(file);
+        if !media::content_matches(tmp.path(), plan.kind).await {
+            return Err(Error::Remote(MISMATCH.into()));
+        }
+        part = Some(tmp.into_temp_path());
+    }
+    // Tags go through the one writer every site's tags use: categories, the vocabulary, the
+    // tags no file should carry.
+    let mut tagged = plan.post.clone();
+    if let Err(error) = crate::explore::with_categories(t, site, id, &mut tagged).await {
+        eprintln!("[developer] {} gave no tag categories for a favorite, so its tags are saved as general until the tag refresh after the next favorites sync: {error}", site.id);
+        crate::site_tags::mark(db, &site.id);
+    }
+    Ok(Download { plan, tagged, part })
+}
