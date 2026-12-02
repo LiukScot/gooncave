@@ -4,9 +4,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { TagEntry } from './fileDetailTypes';
 
 import type { FileTagRefreshStatus } from '@/api';
-import { useChoose, useConfirm } from '@/components/confirm-dialog';
+import { useConfirm } from '@/components/confirm-dialog';
 import { notifyActionError } from '@/features/explore/actionToast';
-import { useTagSubscriptionAction } from '@/features/explore/useTagSubscriptionAction';
+import { useTagChoice } from '@/features/explore/useTagSubscriptionAction';
 import { appendTagTerm } from '@/features/library/tagInputTokens';
 import { useAddManualTag, useRefreshFileTags, useSuppressFileTags } from '@/hooks/tags';
 import { useExploreUiStore } from '@/stores/exploreUiStore';
@@ -121,34 +121,19 @@ export function useFileTagActions(selectedId: string | null) {
  * pill at a time, and clearing it is what the box itself is for (#307).
  */
 export function useSelectFileTag(closeFile: () => void) {
-  const choose = useChoose();
+  const chooseTag = useTagChoice();
   const navigate = useNavigate();
-  const {
-    actionFor: subscriptionActionFor,
-    blacklistActionFor,
-    runAction: runSubscriptionAction
-  } = useTagSubscriptionAction();
   return useCallback(
     async (tag: string, category: string) => {
-      const mode = await choose('', {
-        title: tag,
-        copyTitle: true,
-        actions: [
-          { value: 'search', label: 'Search tag' },
-          { value: 'explore', label: 'Search tag in Explore' },
-          subscriptionActionFor(tag),
-          blacklistActionFor(tag)
-        ]
-      });
+      const mode = await chooseTag(tag, category, [
+        { value: 'search', label: 'Search tag' },
+        { value: 'explore', label: 'Search tag in Explore' }
+      ]);
       if (!mode) return;
       if (mode === 'explore') {
         // Pushed, not replaced: Back returns to this file.
         useExploreUiStore.getState().setPendingSearch(tag);
         void navigate({ to: '/app/explore', search: { post: undefined } });
-        return;
-      }
-      if (mode !== 'search') {
-        await runSubscriptionAction(mode, tag, category);
         return;
       }
       const gallery = useGalleryUiStore.getState();
@@ -157,6 +142,6 @@ export function useSelectFileTag(closeFile: () => void) {
       gallery.setGalleryTagQuery(next);
       closeFile();
     },
-    [blacklistActionFor, choose, closeFile, navigate, runSubscriptionAction, subscriptionActionFor]
+    [chooseTag, closeFile, navigate]
   );
 }

@@ -19,8 +19,13 @@ export type ExploreSequence = {
   stepTo: (post: ExplorePost) => void;
   /** Prev/Next, the arrows and a swipe. */
   goRelative: (delta: number) => void;
-  /** The post at that place, when it is one of the loaded ones. */
-  neighbourAt: (index: number) => ExplorePost | null;
+  /**
+   * The posts before and after the reader's place, when they are loaded ones. A neighbour not
+   * loaded yet (a pool page beyond what is in hand) is null, and the swipe slides in a blank the
+   * way it does at the ends.
+   */
+  prevPost: ExplorePost | null;
+  nextPost: ExplorePost | null;
   /** The loaded posts as the grid shows them: copies of one image together, first one first. */
   stacks: ExplorePost[][];
 };
@@ -267,5 +272,15 @@ export const useExploreSequence = ({
   const neighbourAt = (index: number): ExplorePost | null =>
     knownPosts.find((post) => explorePostKey(post) === navKeys[index]) ?? null;
 
-  return { navKeys, anchorKey, anchorIndex, stepTo, goRelative, neighbourAt, stacks };
+  const placed = anchorIndex >= 0;
+  return {
+    navKeys,
+    anchorKey,
+    anchorIndex,
+    stepTo,
+    goRelative,
+    prevPost: placed ? neighbourAt(anchorIndex - 1) : null,
+    nextPost: placed ? neighbourAt(anchorIndex + 1) : null,
+    stacks
+  };
 };

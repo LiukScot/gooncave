@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { subscriptionActionState } from './subscriptionFeed';
 
 import { api } from '@/api';
-import type { ChoiceAction } from '@/components/confirm-dialog';
+import { useChoose, type ChoiceAction } from '@/components/confirm-dialog';
 import { normalizeTag } from '@/features/settings/blacklist';
 import { useDeviceProfile } from '@/hooks/device';
 import {
@@ -16,18 +16,19 @@ import {
   useUpdateSubscriptionTags
 } from '@/hooks/settings';
 
-export type TagSubscriptionMode =
-  | 'subscribe'
-  | 'unsubscribe'
-  | 'blacklist'
-  | 'unblacklist';
+const TAG_SUBSCRIPTION_MODES = ['subscribe', 'unsubscribe', 'blacklist', 'unblacklist'] as const;
+
+type TagSubscriptionMode = (typeof TAG_SUBSCRIPTION_MODES)[number];
+
+const isSubscriptionMode = (mode: string): mode is TagSubscriptionMode =>
+  (TAG_SUBSCRIPTION_MODES as readonly string[]).includes(mode);
 
 /**
  * Subscription and blacklist entries of a tag pill's action dialog,
  * shared by every view that shows tag pills. `runAction` reports the outcome
  * as a toast and never throws.
  */
-export function useTagSubscriptionAction() {
+function useTagSubscriptionAction() {
   const subscriptionsAvailable = useDeviceProfile().data?.capabilities?.subscriptions !== false;
   const subscriptionTags = useSubscriptionTags();
   const { mutateAsync: addTag } = useAddSubscriptionTag();
@@ -121,4 +122,34 @@ export function useTagSubscriptionAction() {
   );
 
   return { actionFor, blacklistActionFor, runAction };
+}
+
+/**
+ * Opens a tag pill's action dialog, the same in every view: the view's own `searches` first,
+ * then subscribing (unless `withSubscription` is false) and the blacklist, which it runs itself.
+ *
+ * @returns the search the reader chose, or null when they closed the dialog or picked another action
+ */
+export function useTagChoice() {
+  const choose = useChoose();
+  const { actionFor, blacklistActionFor, runAction } = useTagSubscriptionAction();
+  return useCallback(
+    async <M extends string>(
+      tag: string,
+      category: string,
+      searches: ChoiceAction<M>[],
+      withSubscription = true
+    ): Promise<M | null> => {
+      const mode = await choose<M | TagSubscriptionMode>('', {
+        title: tag,
+        copyTitle: true,
+        actions: [...searches, ...(withSubscription ? [actionFor(tag)] : []), blacklistActionFor(tag)]
+      });
+      if (!mode) return null;
+      if (!isSubscriptionMode(mode)) return mode;
+      await runAction(mode, tag, category);
+      return null;
+    },
+    [actionFor, blacklistActionFor, choose, runAction]
+  );
 }

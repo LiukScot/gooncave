@@ -13,7 +13,7 @@ import { useExploreSearch } from './useExploreSearch';
 import { useExploreSequence } from './useExploreSequence';
 import { useExploreSites } from './useExploreSites';
 import { useHistoryFilter } from './useHistoryFilter';
-import { useTagSubscriptionAction } from './useTagSubscriptionAction';
+import { useTagChoice } from './useTagSubscriptionAction';
 import { useUnreadFilter } from './useUnreadFilter';
 
 import {
@@ -22,9 +22,8 @@ import {
   type ExploreSort,
   type ExploreWindow
 } from '@/api';
-import { useChoose } from '@/components/confirm-dialog';
 import { appendTagTerm } from '@/features/library/tagInputTokens';
-import { effectiveBlacklist } from '@/features/settings/blacklist';
+import { exploreBlacklist } from '@/features/settings/blacklist';
 import {
   EXPLORE_SCROLL_KEY,
   moveListAnchor,
@@ -47,7 +46,6 @@ export function useExploreController({
   /** The page of the menu on screen: a feed of its own, or Explore's search. */
   feed?: ExploreFeed;
 } = {}) {
-  const choose = useChoose();
   const blacklist = useBlacklistSettings();
   const capabilities = useDeviceProfile().data?.capabilities;
   const duplicatesAvailable = capabilities?.duplicates !== false;
@@ -83,11 +81,7 @@ export function useExploreController({
   const { disabledSiteIds, toggleSite, enableAllSites } = useDisabledSites(
     resumed?.disabledSiteIds
   );
-  const {
-    actionFor: subscriptionActionFor,
-    blacklistActionFor,
-    runAction: runSubscriptionAction
-  } = useTagSubscriptionAction();
+  const chooseTag = useTagChoice();
 
   const [posts, setPosts] = useState<ExplorePost[]>([]);
 
@@ -138,16 +132,18 @@ export function useExploreController({
    * because the results already carry their tags, and because the boorus cap
    * how many terms one query may hold.
    */
+  const { applyToExplore, applyToSubscriptions } = blacklist;
   const hiddenTags = useMemo(
     () =>
       new Set(
-        (sort === 'subscribed'
-          ? blacklist.applyToSubscriptions
-          : blacklist.applyToExplore)
-          ? effectiveBlacklist(blacklist.tags, tagQuery)
-          : []
+        exploreBlacklist(
+          { tags: blacklist.tags, applyToExplore, applyToSubscriptions },
+          sort === 'subscribed',
+          tagQuery
+        )
       ),
-    [blacklist.applyToExplore, blacklist.applyToSubscriptions, blacklist.tags, sort, tagQuery]
+    // The settings object is new on every render; its fields are not.
+    [applyToExplore, applyToSubscriptions, blacklist.tags, sort, tagQuery]
   );
 
   const favoriteEveryMatchedCopy =
@@ -227,20 +223,8 @@ export function useExploreController({
    */
   const selectTag = useCallback(
     async (tag: string, category: string) => {
-      const mode = await choose('', {
-        title: tag,
-        copyTitle: true,
-        actions: [
-          { value: 'search', label: 'Search tag' },
-          ...(subscriptionsAvailable ? [subscriptionActionFor(tag)] : []),
-          blacklistActionFor(tag)
-        ]
-      });
-      if (!mode) return;
-      if (mode !== 'search') {
-        await runSubscriptionAction(mode, tag, category);
-        return;
-      }
+      const mode = await chooseTag(tag, category, [{ value: 'search', label: 'Search tag' }], subscriptionsAvailable);
+      if (mode !== 'search') return;
       const next = appendTagTerm(tagInput, tag);
       setTagInput(next);
       setTagQuery(next);
@@ -249,7 +233,7 @@ export function useExploreController({
       // A search belongs to Explore, and the feeds have none.
       if (feed) void navigate({ to: '/app/explore', replace: true, search: {} });
     },
-    [blacklistActionFor, choose, feed, navigate, runSubscriptionAction, setTagInput, setTagQuery, subscriptionActionFor, subscriptionsAvailable, tagInput]
+    [chooseTag, feed, navigate, setTagInput, setTagQuery, subscriptionsAvailable, tagInput]
   );
 
   // Switching scale keeps the date the user is looking at, so going from a
@@ -274,7 +258,8 @@ export function useExploreController({
     anchorIndex,
     stepTo,
     goRelative: sequenceGoRelative,
-    neighbourAt,
+    prevPost,
+    nextPost,
     stacks
   } =
     useExploreSequence({
@@ -367,13 +352,8 @@ export function useExploreController({
     markLoadedRead,
 
     selectedPost,
-    // A neighbour not loaded yet (a pool page beyond what is in hand) is
-    // null, and the swipe slides in a blank the way it does at the ends.
-    prevPost: anchorIndex > 0 ? neighbourAt(anchorIndex - 1) : null,
-    nextPost:
-      anchorIndex >= 0 && anchorIndex < navKeys.length - 1
-        ? neighbourAt(anchorIndex + 1)
-        : null,
+    prevPost,
+    nextPost,
     prevPreview: excursionNav?.prevPreview ?? null,
     nextPreview: excursionNav?.nextPreview ?? null,
     openPost,

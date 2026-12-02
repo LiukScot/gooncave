@@ -434,7 +434,8 @@ describe('useExploreSequence', () => {
 
     act(() => open(copy));
     expect(sequence!.anchorIndex).toBe(0);
-    expect(sequence!.neighbourAt(sequence!.anchorIndex + 1)).toBe(second);
+    expect(sequence!.nextPost).toBe(second);
+    expect(sequence!.prevPost).toBeNull();
 
     act(() => sequence?.goRelative(1));
     expect(selected).toBe(second);
@@ -468,7 +469,7 @@ describe('useExploreSequence', () => {
     root = createRoot(document.createElement('div'));
     await act(async () => root?.render(<Harness />));
     expect(sequence!.stacks).toEqual([[first], [file], [second]]);
-    expect(sequence!.neighbourAt(sequence!.anchorIndex + 1)).toBe(second);
+    expect(sequence!.nextPost).toBe(second);
     act(() => sequence?.goRelative(1));
     expect(selected).toBe(second);
   });
