@@ -13,14 +13,13 @@ import {
   useMemo,
   useRef
 } from 'react';
-import { toast } from 'sonner';
 
 import { AppMenu } from './AppMenu';
-import { getDetailUrlSyncAction } from './galleryDetailSync';
 import { LibraryRepairNotice } from './LibraryRepairNotice';
 import { listenForPresses } from './pressShape';
 import { listenForToastFloor } from './toastFloor';
 import { useDetailAnchor } from './useDetailAnchor';
+import { useDetailUrlSync, useMirrorOpenFile } from './useDetailUrlSync';
 import { useGalleryExploreBridge } from './useGalleryExploreBridge';
 import { useGalleryFollowsLibrary } from './useGalleryFollowsLibrary';
 import { GALLERY_SCROLL_KEY, rememberListPlace } from './windowScroll';
@@ -330,140 +329,18 @@ function DeviceAppShell({ authUser }: { authUser: DeviceProfile }) {
   // view by then, and the gallery's own position is already saved.
   openFileRef.current = fileDetailCtl.openFile;
 
-  // Single pass that reconciles URL and selection. See galleryDetailSync.ts
-  // for why this must be one effect deciding one action.
-  // Starts unset even on a deep link: the first pass must read as "the URL
-  // just gained a file" so it opens it, rather than as a steady URL with no
-  // selection, which would clear the deep link on load.
-  const previousUrlFileIdRef = useRef<string | undefined>(undefined);
-  const previousFullscreenRef = useRef(false);
-  const { galleryFiles } = galleryCtl;
-
-  const fileLookupRef = useRef<string | null>(null);
-  const latestUrlFileIdRef = useRef(urlFileId);
-  latestUrlFileIdRef.current = urlFileId;
-  // Before the sync effect below: coming back to a file whose lookup failed asks again.
-  useEffect(() => {
-    if (fileLookupRef.current !== urlFileId) fileLookupRef.current = null;
-  }, [urlFileId]);
-  const lookUpFile = useCallback(
-    (fileId: string) => {
-      if (fileLookupRef.current === fileId) return;
-      fileLookupRef.current = fileId;
-      api.getFile(fileId).then(
-        (file) => {
-          if (fileLookupRef.current === fileId) fileLookupRef.current = null;
-          // The person moved on, or the gallery's next page brought the file first.
-          if (latestUrlFileIdRef.current !== fileId || selectedFileRef.current?.id === fileId) return;
-          if (file) {
-            openFile(file);
-            return;
-          }
-          toast.error('This file is no longer in your library');
-          void navigate({
-            to: '/app/gallery',
-            replace: true,
-            search: { fileId: undefined, fs: undefined }
-          });
-        },
-        (error: Error) => {
-          if (latestUrlFileIdRef.current !== fileId) return;
-          // fileLookupRef stays set, so the gallery's own updates do not ask again in a loop.
-          toast.error(`Could not open this file: ${error.message}`, {
-            action: {
-              label: 'Open the file again',
-              onClick: () => {
-                fileLookupRef.current = null;
-                lookUpFile(fileId);
-              }
-            }
-          });
-        }
-      );
-    },
-    [navigate, openFile]
-  );
-
-  useEffect(() => {
-    if (!onGalleryRoute) return;
-    const exitedFullscreen = previousFullscreenRef.current && !fullscreen;
-    const action = getDetailUrlSyncAction({
-      urlFileId,
-      previousUrlFileId: previousUrlFileIdRef.current,
-      selectedFileId: fileDetailCtl.selectedFile?.id,
-      exitedFullscreen
-    });
-
-    if (action.type === 'open') {
-      if (useExploreUiStore.getState().fileOpensFromHistory) detailEntryPushedRef.current = true;
-      const match = galleryFiles.find((file) => file.id === action.fileId);
-      // Not in the pages loaded so far, and it may never be: ask for it by id.
-      // Leaving the ref untouched keeps this pass's answer 'open' until it arrives.
-      if (!match) {
-        lookUpFile(action.fileId);
-        return;
-      }
-      openFile(match);
-    } else if (action.type === 'close') {
-      detailEntryPushedRef.current = false;
-      closeFile({ syncUrl: false });
-    } else if (action.type === 'mirror-url') {
-      if (action.mode === 'push') detailEntryPushedRef.current = true;
-      void navigate({
-        to: '/app/gallery',
-        replace: action.mode === 'replace',
-        // Swiping between files inside fullscreen must stay in fullscreen;
-        // entering the detail view never starts in it.
-        search: {
-          fileId: action.fileId,
-          fs: action.mode === 'replace' && fullscreen ? true : undefined
-        }
-      });
-    } else if (action.type === 'clear-url') {
-      detailEntryPushedRef.current = false;
-      void navigate({
-        to: '/app/gallery',
-        replace: true,
-        search: { fileId: undefined, fs: undefined }
-      });
-    }
-
-    previousUrlFileIdRef.current = urlFileId;
-    previousFullscreenRef.current = fullscreen;
-  }, [
-    closeFile,
-    fullscreen,
-    fileDetailCtl.selectedFile,
-    galleryFiles,
-    lookUpFile,
-    navigate,
+  useDetailUrlSync({
     onGalleryRoute,
+    urlFileId,
+    fullscreen,
+    selectedFile: fileDetailCtl.selectedFile,
+    galleryFiles: galleryCtl.galleryFiles,
     openFile,
-    urlFileId
-  ]);
-
-  const selectedStars = fileDetailCtl.selectedFile?.stars;
-  const selectedNextStarAt = fileDetailCtl.selectedFile?.nextStarAt;
-  const starFileId = fileDetailCtl.selectedFile?.id;
-  const selectedLocation = fileDetailCtl.selectedFile?.locationType;
-  const updateGalleryFile = galleryCtl.updateFile;
-
-  // Mirror the panel's star onto the gallery list. Driving this off the
-  // rendered value covers the optimistic patch, an undo, and the server's
-  // final answer through one path instead of three callbacks.
-  useEffect(() => {
-    if (!starFileId || selectedStars === undefined) return;
-    updateGalleryFile(starFileId, {
-      stars: selectedStars,
-      nextStarAt: selectedNextStarAt ?? null
-    });
-  }, [starFileId, selectedNextStarAt, selectedStars, updateGalleryFile]);
-
-  // Keeping a file from the panel downloads it, so its tile loses the cloud mark.
-  useEffect(() => {
-    if (!starFileId || !selectedLocation) return;
-    updateGalleryFile(starFileId, { locationType: selectedLocation });
-  }, [starFileId, selectedLocation, updateGalleryFile]);
+    closeFile,
+    navigate,
+    detailEntryPushedRef
+  });
+  useMirrorOpenFile(fileDetailCtl.selectedFile, galleryCtl.updateFile);
 
   const duplicatesViewProps = duplicatesCtl.viewProps;
 
