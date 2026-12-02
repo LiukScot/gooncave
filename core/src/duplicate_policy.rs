@@ -1146,6 +1146,10 @@ struct Request {
 }
 
 async fn run_request(db: &Database, request: &Request) -> Result<std::result::Result<(), Refusal>> {
+    // Confirming enables the policy; turning it off before the worker gets here cancels the run.
+    if db.call(|c| saved_settings(c)).await?["enabled"] != true {
+        return Ok(Ok(()));
+    }
     let mut reasons = request.reasons.clone();
     if let Some(preview) = &request.preview {
         match apply(db, preview.clone(), reasons.join(",")).await? {
@@ -1366,6 +1370,31 @@ mod tests {
             root.join("again.png").exists(),
             "the copy in the trash cannot be the one that stays: {preview}"
         );
+    }
+
+    #[tokio::test]
+    async fn turning_the_policy_off_before_the_worker_runs_deletes_nothing() {
+        let (_dir, db) = open();
+        let root = db.library().root.clone();
+        picture(&root.join("copy.png"), "testsrc=s=160x120");
+        picture(&root.join("copy.bmp"), "testsrc=s=160x120");
+        library::scan(&db).await.unwrap();
+
+        let preview = preview_and_confirm(&db).await;
+        let (status, _) = call(
+            &db,
+            "PUT",
+            "/duplicates/settings",
+            json!({"enabled": false}),
+        )
+        .await;
+        assert_eq!(status, 200);
+        process(&db).await.unwrap();
+        assert!(
+            root.join("copy.png").exists() && root.join("copy.bmp").exists(),
+            "a policy turned off deletes no copy: {preview}"
+        );
+        assert_eq!(settings(&db).await.unwrap()["enabled"], false);
     }
 
     #[tokio::test]

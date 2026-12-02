@@ -881,7 +881,7 @@ async fn media(
             .acquire()
             .await
             .map_err(|_| booru_http::remote("The thumbnail request was cancelled."))?;
-        let response = Transport::default().get(url, headers).await?;
+        let response = Transport::default().download(url, headers).await?;
         let (mime, bytes) = motion_preview(response, &db.library().temp).await?;
         return Ok(kept(&db, &key, mime, bytes));
     }
@@ -896,7 +896,8 @@ async fn media(
     .acquire()
     .await
     .map_err(|_| booru_http::remote("The media request was cancelled."))?;
-    let response = Transport::default().get(url, headers).await?;
+    // A whole picture or a playing video can take longer than a page; only a stalled one fails.
+    let response = Transport::default().download(url, headers).await?;
     let status = response.status();
     let h = response.headers().clone();
     let mime = h

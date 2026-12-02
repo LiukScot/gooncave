@@ -556,14 +556,49 @@ async fn all_saved(db: &Database, site: &Site, posts: &[Value]) -> Result<bool> 
     })
     .await
 }
+/// Every post the site lists as a favorite now, read without importing anything.
+async fn listed_ids(t: &Transport, site: &Site) -> Result<HashSet<String>> {
+    let mut ids = HashSet::new();
+    let mut cursor = None;
+    let mut cursors = HashSet::new();
+    for n in 1..=remote::PAGE_LIMIT {
+        let (posts, next) = remote::page(t, site, n, cursor).await?;
+        let done = if site.engine == "furaffinity" {
+            next.is_none()
+        } else {
+            posts.len() < remote::PAGE_SIZE
+        };
+        let before = ids.len();
+        for post in &posts {
+            ids.insert(engines::id(&post["remoteId"])?);
+        }
+        if done {
+            return Ok(ids);
+        }
+        let repeated = next
+            .as_ref()
+            .is_some_and(|url| !cursors.insert(url.to_string()));
+        if repeated || ids.len() == before {
+            return Err(Error::Remote(
+                "The favorites page repeated. Sync stopped safely.".into(),
+            ));
+        }
+        cursor = next;
+    }
+    Err(Error::Remote(
+        "Favorites exceeded the safe pagination limit. Sync stopped safely.".into(),
+    ))
+}
 /// Removes the favorites the site no longer lists, except those added since the sync `started`.
 async fn remove_missing(
     db: &Database,
+    t: &Transport,
     site: &Site,
     seen: &HashSet<String>,
     started: &str,
     p: &mut Value,
 ) -> Result<()> {
+    let mut missing = Vec::new();
     let mut after = String::new();
     loop {
         let provider = remote::provider(site);
@@ -573,25 +608,30 @@ async fn remove_missing(
             break;
         }
         after = items.last().unwrap().clone();
-        for id in items {
-            if seen.contains(&id) {
-                continue;
-            }
-            let _guard = db.favorites.writes.lock().await;
-            let added = db
-                .favorites
-                .changes
-                .lock()
-                .map_err(|_| Error::Storage("Favorites change lock poisoned.".into()))?
-                .get(&(remote::provider(site), id.clone()))
-                == Some(&false)
-                || chosen_since(db, site, &id, "favorite", started).await?;
-            if added {
-                continue;
-            }
-            remove_local(db, site, &id).await?;
-            p["removed"] = json!(p["removed"].as_u64().unwrap() + 1);
+        missing.extend(items.into_iter().filter(|id| !seen.contains(id)));
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    // Pages are read by number while files download: a favorite removed meanwhile moves every
+    // later post up one page, and one is never seen. Only what a second, quick listing also lacks
+    // is gone.
+    let listed = listed_ids(t, site).await?;
+    for id in missing.into_iter().filter(|id| !listed.contains(id)) {
+        let _guard = db.favorites.writes.lock().await;
+        let added = db
+            .favorites
+            .changes
+            .lock()
+            .map_err(|_| Error::Storage("Favorites change lock poisoned.".into()))?
+            .get(&(remote::provider(site), id.clone()))
+            == Some(&false)
+            || chosen_since(db, site, &id, "favorite", started).await?;
+        if added {
+            continue;
         }
+        remove_local(db, site, &id).await?;
+        p["removed"] = json!(p["removed"].as_u64().unwrap() + 1);
     }
     Ok(())
 }
@@ -688,7 +728,7 @@ async fn sync_site(
         if done || quiet {
             if delete_missing && !retry {
                 p["stage"] = json!("deleting");
-                remove_missing(db, site, &seen, &started, p).await?;
+                remove_missing(db, t, site, &seen, &started, p).await?;
             }
             return if !retry {
                 Ok(())
@@ -811,12 +851,16 @@ async fn favorite(
     }
     let writes = db.favorites.writes.lock().await;
     let t = Transport::default();
+    // A favorite already owed from an earlier tap stays owed whatever this one does.
+    let owed = is_pending(&db, &site.id, &id).await?;
     let (key, post) = (site.id.clone(), id.clone());
     db.call(move |c| set_pending(c, &key, &post, true)).await?;
     if let Err(error) = apply_favorite(&db, &t, &site, &id).await {
-        // The site was never asked, or refused: there is nothing to finish later.
-        let (key, post) = (site.id.clone(), id.clone());
-        db.call(move |c| set_pending(c, &key, &post, false)).await?;
+        // The site was never asked, or refused: this tap leaves nothing to finish later.
+        if !owed {
+            let (key, post) = (site.id.clone(), id.clone());
+            db.call(move |c| set_pending(c, &key, &post, false)).await?;
+        }
         return Err(error);
     }
     drop(writes);
@@ -1515,6 +1559,93 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+    #[tokio::test]
+    async fn a_favorite_hidden_by_a_removal_between_two_pages_is_not_removed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let post = |id: usize| json!({"id":id,"file":{"url":null},"tags":{},"pools":[],"relationships":{}});
+        // Post 1 is unfavorited on the site after the first page is read, so 51 moves to page 1
+        // and the second page starts at 52.
+        let app = axum::Router::new().route(
+            "/posts.json",
+            axum::routing::get(
+                move |axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| {
+                    let first = asked.fetch_add(1, Ordering::SeqCst) == 0;
+                    async move {
+                        let ids = match (q["page"].as_str(), first) {
+                            ("1", true) => 1..=50,
+                            ("1", false) => 2..=51,
+                            _ => 52..=60,
+                        };
+                        Json(json!({"posts": ids.map(post).collect::<Vec<_>>()}))
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = Site {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            engine: "e621".into(),
+            base: format!("http://{}", listener.local_addr().unwrap()),
+            username: Some("fake-user".into()),
+            key: Some("fake-key".into()),
+            cookie: None,
+            enabled: true,
+            public: Value::Null,
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // 51 is still a favorite on the site; 99 was really unfavorited.
+        db.call(|c| {
+            for id in ["51", "99"] {
+                c.execute(&format!("INSERT INTO favorite_items (user_id,provider,remote_id,file_path,created_at,updated_at) VALUES (?1,'fixture',?2,?3,{NOW},{NOW})"), params![OWNER_ID, id, format!("{id}.png")])?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let mut progress = progress(&site);
+        let t = Transport {
+            allow_loopback: true,
+        };
+        let mode = Mode::Full {
+            delete_missing: true,
+        };
+        let result = sync_site(&db, &t, &site, mode, &mut progress).await;
+        server.abort();
+        assert!(result.is_ok(), "{result:?}");
+        let kept = db
+            .call(|c| {
+                let mut s = c.prepare("SELECT remote_id FROM favorite_items ORDER BY remote_id")?;
+                let rows = s.query_map([], |r| r.get::<_, String>(0))?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(kept, ["51"]);
+    }
+    #[tokio::test]
+    async fn a_failed_tap_on_an_owed_favorite_keeps_it_owed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+        db.call(|c| {
+            c.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,username,api_key,is_preset,enabled,sort_order,created_at,updated_at) VALUES ('fixture',?1,'Fixture','e621','http://127.0.0.1:1','fake-user','fake-key',0,1,0,{NOW},{NOW})"), params![OWNER_ID])?;
+            set_pending(c, "fixture", "7", true)
+        })
+        .await
+        .unwrap();
+        let (status, _) = request(
+            &db,
+            "POST",
+            "/explore/favorite",
+            json!({"siteId": "fixture", "remoteId": "7"}),
+        )
+        .await;
+        assert_ne!(status, 200);
+        assert!(is_pending(&db, "fixture", "7").await.unwrap());
     }
     /// A registered site with favorite 7. The channel says when its file is asked for, and each
     /// permit of the semaphore lets one request have it.

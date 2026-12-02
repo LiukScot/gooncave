@@ -83,6 +83,13 @@ fn note(target: &Url, status: u16, asked: Option<Duration>, sent: Instant) {
     let sites = sites.get_or_insert_with(HashMap::new);
     let key = site_key(target);
     if status == 429 {
+        // A request sent before the pause began met the same limit: it is not another strike.
+        if let Some(pause) = sites.get_mut(&key).filter(|pause| sent < pause.since) {
+            pause.until = pause
+                .until
+                .max(Instant::now() + pause_after(pause.strikes, asked));
+            return;
+        }
         let strikes = sites.get(&key).map_or(0, |pause| pause.strikes) + 1;
         let pause = pause_after(strikes, asked);
         eprintln!(
@@ -359,6 +366,9 @@ async fn browse(target: &Url, headers: &HeaderMap) -> Result<Option<reqwest::Res
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     pace(target).await;
+    if let Some(error) = pausing(target) {
+        return Err(error);
+    }
     let sent = Instant::now();
     let page = browser
         .fetch(target.to_string(), cookie)
@@ -448,6 +458,10 @@ impl Transport {
         let has_content_type = headers.contains_key(reqwest::header::CONTENT_TYPE);
         for attempt in 0.. {
             pace(&target).await;
+            // The site may have started a pause while this request waited.
+            if let Some(error) = pausing(&target) {
+                return Err(error);
+            }
             let mut request = client
                 .request(method.clone(), target.clone())
                 .headers(headers.clone());
@@ -526,10 +540,7 @@ impl Transport {
         clients.insert(key, (Instant::now(), client.clone()));
         Ok(client)
     }
-    pub async fn get(&self, target: Url, headers: HeaderMap) -> Result<reqwest::Response> {
-        Ok(self.fetch(target, headers, false, TIMEOUT).await?.0)
-    }
-    /// [`Self::get`] for a whole file: a slow download goes on while its data keeps coming.
+    /// A file or response of any size: it goes on while its data keeps coming.
     pub async fn download(&self, target: Url, headers: HeaderMap) -> Result<reqwest::Response> {
         Ok(self
             .fetch(target, headers, false, LONGEST_DOWNLOAD)
@@ -625,6 +636,10 @@ impl Transport {
                     None
                 };
                 pace(&target).await;
+                // The site may have started a pause while this request waited for a slot.
+                if let Some(error) = pausing(&target) {
+                    return Err(error);
+                }
                 let sent = Instant::now();
                 let response = client
                     .get(target.clone())
@@ -816,6 +831,49 @@ mod tests {
         note(&target, 200, None, Instant::now());
         assert!(pausing(&target).is_none());
     }
+    #[test]
+    fn answers_to_requests_sent_before_the_pause_add_no_strike() {
+        let target = Url::parse("https://burst.example/posts").unwrap();
+        let before = Instant::now();
+        for _ in 0..4 {
+            note(&target, 429, None, before);
+        }
+        let strikes =
+            |target: &Url| LIMITED.lock().unwrap().as_ref().unwrap()[&site_key(target)].strikes;
+        assert_eq!(strikes(&target), 1);
+        note(&target, 429, None, Instant::now());
+        assert_eq!(strikes(&target), 2);
+    }
+    #[tokio::test]
+    async fn requests_waiting_for_a_slot_are_not_sent_once_the_site_pauses() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let app = axum::Router::new().fallback(|| async {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            axum::http::StatusCode::TOO_MANY_REQUESTS
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let t = Transport {
+            allow_loopback: true,
+        };
+        let asks = (0..3 * NETWORK_CONCURRENCY).map(|i| {
+            let target = Url::parse(&format!("{base}/{i}.jpg")).unwrap();
+            t.bytes(target, HeaderMap::new(), 1024)
+        });
+        for answer in futures_util::future::join_all(asks).await {
+            assert!(answer.is_err());
+        }
+        // Other tests may hold some of the shared slots, so fewer can be sent at first.
+        let asked = ASKED.load(Ordering::SeqCst);
+        assert!(
+            (1..=NETWORK_CONCURRENCY).contains(&asked),
+            "asked {asked} times"
+        );
+        task.abort();
+    }
     #[tokio::test]
     async fn a_site_that_answered_429_is_asked_nothing_until_its_pause_ends() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -844,11 +902,11 @@ mod tests {
             )
         };
 
-        assert!(limited(t.get(target.clone(), HeaderMap::new()).await));
+        assert!(limited(t.download(target.clone(), HeaderMap::new()).await));
         let asked = ASKED.load(Ordering::SeqCst);
         assert_eq!(asked, 1, "the request asked again during its own pause");
         // Another part of the app asks the same site while it pauses.
-        assert!(limited(t.get(target.clone(), HeaderMap::new()).await));
+        assert!(limited(t.download(target.clone(), HeaderMap::new()).await));
         let write = t.write(target.clone(), HeaderMap::new(), reqwest::Method::GET, None);
         assert!(limited(write.await));
         assert_eq!(
@@ -858,7 +916,7 @@ mod tests {
         );
 
         note(&target, 200, None, Instant::now());
-        assert!(limited(t.get(target.clone(), HeaderMap::new()).await));
+        assert!(limited(t.download(target.clone(), HeaderMap::new()).await));
         assert!(
             ASKED.load(Ordering::SeqCst) > asked,
             "the pause did not end"
@@ -996,7 +1054,7 @@ mod tests {
             let t = t.clone();
             let url = Url::parse(&format!("{base}{path}")).unwrap();
             async move {
-                match t.get(url, HeaderMap::new()).await {
+                match t.download(url, HeaderMap::new()).await {
                     Err(Error::Remote(m)) => m,
                     _ => panic!("expected a remote error"),
                 }
@@ -1061,7 +1119,10 @@ mod tests {
             ("/challenge", "BOORU_CAPTCHA"),
             ("/busy", "BOORU_RATE_LIMITED"),
         ] {
-            assert_eq!(code(t.get(at(path), HeaderMap::new()).await).0, expected);
+            assert_eq!(
+                code(t.download(at(path), HeaderMap::new()).await).0,
+                expected
+            );
             assert_eq!(
                 code(
                     t.write(at(path), HeaderMap::new(), reqwest::Method::GET, None)
@@ -1074,16 +1135,16 @@ mod tests {
         // The 429s above left the site pausing; a later success is what ends that.
         note(&at("/"), 200, None, Instant::now());
         // Cloudflare challenges only some requests: a later attempt goes through.
-        assert!(t.get(at("/flaky"), HeaderMap::new()).await.is_ok());
+        assert!(t.download(at("/flaky"), HeaderMap::new()).await.is_ok());
         assert!(t
             .write(at("/flaky"), HeaderMap::new(), reqwest::Method::GET, None)
             .await
             .is_ok());
-        let (_, challenged) = code(t.get(at("/challenge"), HeaderMap::new()).await);
+        let (_, challenged) = code(t.download(at("/challenge"), HeaderMap::new()).await);
         assert!(challenged.contains("Cloudflare"), "{challenged}");
         assert!(!challenged.contains("API key"), "{challenged}");
         let denied = message(
-            t.get(
+            t.download(
                 Url::parse(&format!("{base}/denied")).unwrap(),
                 HeaderMap::new(),
             )
