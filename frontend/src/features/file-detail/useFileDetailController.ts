@@ -1,43 +1,25 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  createElement,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type SyntheticEvent
-} from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { Props as FileDetailPanelProps } from './FileDetailPanel';
-import { buildProviderMeta, formatNextSearch } from './fileDetailText';
-import type { FetchState, ProviderMeta, TagEntry } from './fileDetailTypes';
-import { OriginalMedia } from './OriginalMedia';
-import {
-  buildProviderHighlights,
-  buildTagGroups,
-  buildTagSourceSummary,
-  canonicalizeSourceKey
-} from './sections';
+import type { FetchState, TagEntry } from './fileDetailTypes';
+import { buildTagGroups, buildTagSourceSummary } from './sections';
 import { canShareFiles, shareOrDownloadFile } from './share';
 import { formatStarCooldown, useNow } from './star';
 import { useDetailKeyboard } from './useDetailKeyboard';
 import { useBodyScrollLock, useDetailSwipe } from './useDetailSwipe';
+import { useFileMedia } from './useFileMedia';
+import { useFileSources } from './useFileSources';
 import { useFileTagActions, useSelectFileTag } from './useFileTagActions';
+import { useNeighbourSections } from './useNeighbourSections';
 import { usePendingDelete } from './usePendingDelete';
 import { usePendingStar } from './usePendingStar';
-import { restartVideoLoop, rewindVideoBeforeEnd } from './videoLoop';
-import { VideoPlayer } from './VideoPlayer';
-import { readVideoSound, writeVideoSound } from './videoVolume';
 
 import {
   api,
-  API_BASE,
   type FavoriteSourceLink,
   type FileItem,
   type FileTag,
-  type ProviderRun,
   type SourceSettings
 } from '@/api';
 import { notifyActionError } from '@/features/explore/actionToast';
@@ -48,19 +30,14 @@ import { useFileTags } from '@/hooks/tags';
 import { basenameFromPath } from '@/lib/format';
 import { queryKeys } from '@/lib/query-keys';
 import { transitionView } from '@/lib/viewTransitions';
-import { logDeveloper } from '@/lib/windowErrorLog';
 
 // Capability, not state: it cannot change while the tab is open.
 const shareSupported = canShareFiles();
 
 const IDLE: FetchState = { loading: false, error: null };
-const NO_PROVIDER_RUNS: readonly ProviderRun[] = [];
 const NO_TAGS: FileTag[] = [];
 const NO_IMPLIED_TAGS: string[] = [];
 const NO_FAVORITE_SOURCES: FavoriteSourceLink[] = [];
-
-/** The last action of one kind and its file: another file must not show it. */
-type FileAction<State> = State & { fileId: string; loading: boolean };
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -128,25 +105,10 @@ export function useFileDetailController(
 
   const [selectedFile, setSelectedFile] = useState<FileItem | null>(null);
   const [shareState, setShareState] = useState<FetchState>(IDLE);
-  const [scan, setScan] = useState<FileAction<FetchState> | null>(null);
   // --- provider & tags data ------------------------------------------------
   // Each comes from the open file's own query: what the neighbours already loaded shows in the
   // render where the file changes, and a late answer about another file cannot show here.
   const selectedId = selectedFile?.id ?? null;
-  const providersQuery = useQuery({
-    queryKey: queryKeys.files.providers(selectedId ?? ''),
-    queryFn: () => api.getProviders(selectedId as string),
-    enabled: Boolean(selectedId)
-  });
-  const providersError = providersQuery.error;
-  useEffect(() => {
-    if (providersError) {
-      logDeveloper(`The source search status of a file did not load: ${providersError.message}`);
-    }
-  }, [providersError]);
-  const providerRuns = providersQuery.data?.providers;
-  const providerInfo = providerRuns ?? NO_PROVIDER_RUNS;
-  const nextSearch = providersQuery.data?.nextSearch ?? null;
   const tagsQuery = useFileTags(selectedId);
   const tagsError = tagsQuery.error;
   useEffect(() => {
@@ -159,7 +121,6 @@ export function useFileDetailController(
   const tagActions = useFileTagActions(selectedId);
   // A refetch behind tags that are already on screen is not "updating".
   const tagsLoading = tagsQuery.isLoading || tagActions.tagActionLoading;
-  const providerState = scan?.fileId === selectedId ? scan : IDLE;
 
   const currentVideoRef = useRef<HTMLVideoElement | null>(null);
   const [navPeek, setNavPeek] = useState(false);
@@ -211,15 +172,6 @@ export function useFileDetailController(
   // Source settings derived sets
   // ---------------------------------------------------------------------------
 
-  const displayFilterActive =
-    (sourceSettings.displayInitialized ?? false) ||
-    sourceSettings.display.length > 0;
-
-  const displaySet = useMemo(() => {
-    if (!displayFilterActive) return new Set<string>();
-    return new Set(sourceSettings.display.map(canonicalizeSourceKey));
-  }, [displayFilterActive, sourceSettings.display]);
-
   // Keyed by raw site.id: top-match lookups feed lowercased keys from
   // sourceKeyFromResult, so this relies on booru site ids being lowercase
   // UUIDs. If that ever breaks the label degrades to the UUID (pre-fix state).
@@ -242,70 +194,11 @@ export function useFileDetailController(
     [booruSiteNameById, favoriteSources, fileTags]
   );
 
-  // ---------------------------------------------------------------------------
-  // Provider highlights (derived from providerInfo + source settings)
-  // ---------------------------------------------------------------------------
-
-  const highlightContext = useMemo(
-    () => ({ displayFilterActive, displaySet, booruSiteNameById }),
-    [booruSiteNameById, displayFilterActive, displaySet]
-  );
-
-  const providerHighlights = useMemo(
-    () => buildProviderHighlights(providerInfo, highlightContext),
-    [highlightContext, providerInfo]
-  );
-
-  // ---------------------------------------------------------------------------
-  // Provider meta (derived from the saved runs + nextSearch)
-  // ---------------------------------------------------------------------------
-
-  const providerMeta = useMemo<ProviderMeta | null>(
-    () => (providerRuns ? buildProviderMeta(providerRuns, nextSearch) : null),
-    [nextSearch, providerRuns]
-  );
-
-  // Not memoised, so `useNow` above counts it down. `now` itself can be a minute old, and would
-  // show a search that is due as a minute away.
-  const nextAutoScanText = formatNextSearch(nextSearch);
-
-  // The neighbours are fetched, not just prefetched: the preview panels show
-  // their tags and matches while the swipe is in flight, so a file slides in
-  // already filled instead of carrying empty sections that only populate once
-  // it becomes current.
-  const prevTags = useFileTags(prevLoadedFile?.id ?? null);
-  const nextTags = useFileTags(nextLoadedFile?.id ?? null);
-
-  const buildPreviewSections = useCallback(
-    (
-      tags: readonly FileTag[] | undefined,
-      previewFavoriteSources: readonly string[] | undefined
-    ) => ({
-      tagGroups: buildTagGroups(tags ?? []),
-      tagSourceSummary: buildTagSourceSummary(
-        tags ?? [],
-        booruSiteNameById,
-        previewFavoriteSources
-      )
-    }),
-    [booruSiteNameById]
-  );
-
-  const prevSections = useMemo(
-    () =>
-      buildPreviewSections(
-        prevTags.data?.tags,
-        prevTags.data?.favoriteSources
-      ),
-    [buildPreviewSections, prevTags.data]
-  );
-  const nextSections = useMemo(
-    () =>
-      buildPreviewSections(
-        nextTags.data?.tags,
-        nextTags.data?.favoriteSources
-      ),
-    [buildPreviewSections, nextTags.data]
+  const sources = useFileSources(selectedId, sourceSettings, booruSiteNameById);
+  const { prevSections, nextSections } = useNeighbourSections(
+    prevLoadedFile?.id ?? null,
+    nextLoadedFile?.id ?? null,
+    booruSiteNameById
   );
 
   // ---------------------------------------------------------------------------
@@ -379,33 +272,6 @@ export function useFileDetailController(
     await shareOrDownloadFile(selectedFile, selectedFileName || `file-${selectedFile.id}`, nativeShare, setShareState);
   }, [nativeShare, selectedFile, selectedFileName]);
 
-  const onRunAllProviders = useCallback(async () => {
-    if (!selectedId) return;
-    setScan({ fileId: selectedId, loading: true, error: null });
-    const results = await Promise.allSettled([
-      api.runProvider(selectedId, 'saucenao'),
-      api.runProvider(selectedId, 'fluffle')
-    ]);
-    // The scan saved its matches, and copied the tags of the ones it trusts.
-    await Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.files.providers(selectedId)
-      }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.files.tags(selectedId) })
-    ]);
-    const failure = results.find(
-      (r): r is PromiseRejectedResult => r.status === 'rejected'
-    );
-    const error = failure
-      ? failure.reason instanceof Error
-        ? failure.reason.message
-        : String(failure.reason)
-      : null;
-    setScan((current) =>
-      current?.fileId === selectedId ? { ...current, loading: false, error } : current
-    );
-  }, [selectedId, queryClient]);
-
   const onFileKept = useCallback((fileId: string, locationType: FileItem['locationType']) => {
     setSelectedFile((prev) =>
       prev && prev.id === fileId ? { ...prev, locationType } : prev
@@ -414,57 +280,7 @@ export function useFileDetailController(
     void queryClient.invalidateQueries({ queryKey: queryKeys.files.providers(fileId) });
   }, [queryClient]);
 
-  // ---------------------------------------------------------------------------
-  // renderFileMedia helper
-  // ---------------------------------------------------------------------------
-
-  // Keyed by file id so React remounts the element instead of swapping src on
-  // the existing one: a reused <img>/<video> keeps painting the previous
-  // frame until the new file decodes, which reads as the old image flashing
-  // back after a swipe. The wrap shows the (already cached) thumbnail
-  // underneath while the original loads.
-  const renderFileMedia = useCallback((file: FileItem): ReactNode => {
-    const render = ({ key, onError }: { key: number; onError: () => void }) => file.mediaType === 'VIDEO'
-      ? createElement(VideoPlayer, {
-        key,
-        onError,
-        // `volume` is a DOM property, not an attribute, so React cannot set it
-        // declaratively. The element is keyed by file id, so every opened
-        // video picks up whatever level the player was left at last time.
-        ref: (element: HTMLVideoElement | null) => {
-          // Only the current panel renders a <video> — the neighbours are
-          // thumbnails — so this always points at the open file.
-          currentVideoRef.current = element;
-          if (!element) return;
-          const sound = readVideoSound();
-          element.volume = sound.volume;
-          element.muted = sound.muted;
-        },
-        onVolumeChange: (event: SyntheticEvent<HTMLVideoElement>) => {
-          const { volume, muted } = event.currentTarget;
-          writeVideoSound({ volume, muted });
-        },
-        onTimeUpdate: (event: SyntheticEvent<HTMLVideoElement>) => {
-          rewindVideoBeforeEnd(event.currentTarget);
-        },
-        onEnded: (event: SyntheticEvent<HTMLVideoElement>) => {
-          restartVideoLoop(event.currentTarget);
-        },
-        src: `${API_BASE}/files/${file.id}/content`,
-        skipSeconds: videoSkipSeconds,
-        playsInline: true,
-        preload: 'metadata',
-        className: 'file-detail-media'
-      })
-      : createElement('img', {
-        key,
-        onError,
-        src: `${API_BASE}/files/${file.id}/content`,
-        alt: file.path,
-        className: 'file-detail-media'
-      });
-    return createElement(OriginalMedia, { key: file.id, fileId: file.id, render });
-  }, [videoSkipSeconds]);
+  const renderFileMedia = useFileMedia(videoSkipSeconds, currentVideoRef);
 
   // ---------------------------------------------------------------------------
   // Assemble panelProps — must match FileDetailPanel.Props exactly
@@ -505,7 +321,7 @@ export function useFileDetailController(
       deleteState,
       tagsLoading,
       tagRefreshStatus: tagActions.tagRefreshStatus,
-      providerState,
+      providerState: sources.state,
 
       tagGroups,
       impliedTags,
@@ -521,12 +337,12 @@ export function useFileDetailController(
       onSelectTag: (tag: string, category: string) => void selectTag(tag, category),
       onRefreshTags: () => void tagActions.refreshTags(),
 
-      providerHighlights,
+      providerHighlights: sources.highlights,
       favoriteSourceLinks,
-      providerMeta,
-      nextAutoScanText,
-      displayFilterActive,
-      onRunAllProviders: () => void onRunAllProviders(),
+      providerMeta: sources.meta,
+      nextAutoScanText: sources.nextAutoScanText,
+      displayFilterActive: sources.displayFilterActive,
+      onRunAllProviders: () => void sources.runAll(),
 
       shareSupported: shareSupported || nativeShare,
       onDownloadFile: () => void onDownloadFile(),
@@ -559,18 +375,13 @@ export function useFileDetailController(
     starState,
     deleteState,
     tagsLoading,
-    providerState,
     tagGroups,
     impliedTags,
     tagSourceSummary,
     tagActions,
     selectTag,
-    providerHighlights,
     favoriteSourceLinks,
-    providerMeta,
-    nextAutoScanText,
-    displayFilterActive,
-    onRunAllProviders,
+    sources,
     onDownloadFile,
     onGiveStar,
     onUndoStar,
