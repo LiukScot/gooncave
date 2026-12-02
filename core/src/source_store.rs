@@ -178,6 +178,40 @@ pub(crate) fn candidate(site: &Site, raw: &str) -> Option<String> {
     booru_engines::id(&json!(id)).ok()
 }
 
+/// The usable tags of a source's answer as `(name, category)`, normalized, with `metadata`
+/// read as `meta`. An error for a tag or category that is not text of the expected shape.
+fn validated_tags(entries: &[Value]) -> Result<Vec<(String, String)>> {
+    let mut validated = Vec::new();
+    for entry in entries {
+        let name = entry["tag"]
+            .as_str()
+            .filter(|s| s.len() <= 500)
+            .ok_or_else(|| Error::Remote("The source returned an invalid tag.".into()))?;
+        let category = entry["category"].as_str().unwrap_or("general");
+        // Sites name their own categories (e6ai adds `director` and `franchise`), so the
+        // shape is checked, not a fixed list.
+        if category.is_empty()
+            || category.len() > 32
+            || !category
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_')
+        {
+            return Err(Error::Remote(
+                "The source returned an invalid tag category.".into(),
+            ));
+        }
+        let name = tags::normalize(name);
+        if !name.is_empty() && !tags::unusable(&name) {
+            let category = match category {
+                "metadata" => "meta",
+                other => other,
+            };
+            validated.push((name, category.to_owned()));
+        }
+    }
+    Ok(validated)
+}
+
 pub(crate) fn apply_tags(
     connection: &mut Connection,
     snapshot: &File,
@@ -201,34 +235,7 @@ pub(crate) fn apply_tags(
             Error::Remote("The source returned invalid tags. Existing tags were kept.".into())
         })?;
     let provider = site.public["presetKey"].as_str().unwrap_or(&site.id);
-    let mut validated = Vec::new();
-    for entry in entries {
-        let name = entry["tag"]
-            .as_str()
-            .filter(|s| s.len() <= 500)
-            .ok_or_else(|| Error::Remote("The source returned an invalid tag.".into()))?;
-        let category = entry["category"].as_str().unwrap_or("general");
-        // Sites name their own categories (e6ai adds `director` and `franchise`), so the
-        // shape is checked, not a fixed list.
-        if category.is_empty()
-            || category.len() > 32
-            || !category
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b == b'_')
-        {
-            return Err(Error::Remote(
-                "The source returned an invalid tag category.".into(),
-            ));
-        }
-        let name = tags::normalize(name);
-        if !name.is_empty() && !tags::unusable(&name) {
-            let category = match category {
-                "metadata" => "meta".to_owned(),
-                other => other.to_owned(),
-            };
-            validated.push((name, category));
-        }
-    }
+    let validated = validated_tags(entries)?;
     if validated.is_empty() {
         return Ok(false);
     }

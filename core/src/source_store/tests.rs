@@ -122,3 +122,39 @@ async fn uncategorised_site_tags_take_the_vocabulary_category() {
             Ok(())
         }).await.unwrap();
 }
+
+#[test]
+fn source_tags_keep_usable_names_and_any_well_formed_category() {
+    let tags = validated_tags(&[
+        json!({"tag": "Big Ears", "category": "director"}),
+        json!({"tag": "scan", "category": "metadata"}),
+        json!({"tag": "fox"}),
+        json!({"tag": "invalid_tag", "category": "general"}),
+        json!({"tag": "   "}),
+    ])
+    .unwrap();
+    let names = tags
+        .iter()
+        .map(|(name, category)| (name.as_str(), category.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            ("big_ears", "director"),
+            ("scan", "meta"),
+            ("fox", "general")
+        ]
+    );
+    for invalid in [
+        json!({"tag": 7}),
+        json!({"tag": "x".repeat(501)}),
+        json!({"tag": "fox", "category": "Species"}),
+        json!({"tag": "fox", "category": ""}),
+        json!({"tag": "fox", "category": "a".repeat(33)}),
+    ] {
+        assert!(
+            validated_tags(std::slice::from_ref(&invalid)).is_err(),
+            "{invalid}"
+        );
+    }
+}
