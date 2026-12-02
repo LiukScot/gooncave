@@ -92,11 +92,11 @@ async fn vocabulary_replacement_is_atomic_and_preserves_custom_aliases_and_manua
                 INSERT INTO file_tags (file_id,tag,canonical_tag,category,source,created_at,updated_at) VALUES ('f','puppy','puppy','artist','MANUAL','now','now'),('f','puppy','puppy','general','E621','now','now');
                 INSERT INTO tag_aliases VALUES ('puppy','custom_dog','custom'),('old','old_tag','e621');
                 CREATE TRIGGER fail_import BEFORE INSERT ON tag_db_meta WHEN NEW.key='imported_at' BEGIN SELECT RAISE(ABORT,'disk failure'); END;")?;
-            assert!(apply(c,&staged).is_err());
+            assert!(apply(c,&staged,"test").is_err());
             assert_eq!(tags::canonical(c,"old")?,"old_tag");
             assert_eq!(meta(c,"imported_at")?,None);
             c.execute_batch("DROP TRIGGER fail_import")?;
-            apply(c,&staged)?;
+            apply(c,&staged,"test")?;
             assert_eq!(tags::canonical(c,"puppy")?,"custom_dog");
             assert_eq!(tags::canonical(c,"old")?,"old");
             assert_eq!(meta(c,"state")?.as_deref(),Some("ready"));
@@ -114,4 +114,170 @@ async fn vocabulary_replacement_is_atomic_and_preserves_custom_aliases_and_manua
             }
             Ok(())
         }).await.unwrap();
+}
+
+fn gzip(text: &str) -> Vec<u8> {
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(text.as_bytes()).unwrap();
+    gzip.finish().unwrap()
+}
+
+/// e621's export and Danbooru's API on a local port: `/export/<name>.csv.gz` and `/dan/<name>.json`.
+async fn serve(danbooru: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+    use axum::{extract::Path as UrlPath, http::StatusCode};
+    let export = axum::Router::new().route(
+        "/{file}",
+        get(|UrlPath(file): UrlPath<String>| async move {
+            let text = match file.as_str() {
+                "tag_aliases.csv.gz" => {
+                    "status,antecedent_name,consequent_name\nactive,puppy,dog\n"
+                }
+                "tag_implications.csv.gz" => {
+                    "status,antecedent_name,consequent_name\nactive,dog,animal\n"
+                }
+                "tags.csv.gz" => "name,category,post_count\ndog,5,4\n",
+                _ => return Err(StatusCode::NOT_FOUND),
+            };
+            Ok(gzip(text))
+        }),
+    );
+    let app = axum::Router::new()
+        .nest("/export", export)
+        .nest("/dan", danbooru);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    (
+        base,
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
+    )
+}
+
+fn client() -> Client {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_refresh_imports_the_export_and_asks_danbooru_for_the_categories_it_lacks() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(
+        &directory.path().join("data"),
+        &directory.path().join("library"),
+    )
+    .unwrap();
+    db.call(|c| {
+        c.execute_batch("INSERT INTO folders (id,user_id,path,type,created_at,updated_at,status) VALUES ('f','device-owner','/example','LOCAL','now','now','IDLE');
+            INSERT INTO active_library_folders (id) VALUES ('f');
+            INSERT INTO files (id,folder_id,location_type,path,size_bytes,mtime,sha256,media_type,created_at,updated_at) VALUES ('f','f','LOCAL','a',1,'now','a','IMAGE','now','now');
+            INSERT INTO file_tags (file_id,tag,canonical_tag,category,source,created_at,updated_at) VALUES ('f','some_artist','some_artist','general','E621','now','now'),('f','puppy','puppy','general','E621','now','now');")?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let danbooru = axum::Router::new()
+        .route(
+            "/tag_aliases.json",
+            get(|| async {
+                Json(json!([{"id":9,"antecedent_name":"doggo","consequent_name":"dog"}]))
+            }),
+        )
+        .route("/tag_implications.json", get(|| async { Json(json!([])) }))
+        .route(
+            "/tags.json",
+            get(|| async { Json(json!([{"name":"some_artist","category":1,"post_count":12}])) }),
+        );
+    let (base, server) = serve(danbooru).await;
+    let export = format!("{base}/export");
+    let dan = format!("{base}/dan");
+    refresh(
+        &db,
+        &Sources {
+            export: &export,
+            danbooru: &dan,
+        },
+    )
+    .await
+    .unwrap();
+    server.abort();
+    db.call(|c| {
+        assert_eq!(tags::canonical(c, "puppy")?, "dog");
+        assert_eq!(tags::canonical(c, "doggo")?, "dog");
+        let category: String = c.query_row(
+            "SELECT category FROM file_tags WHERE tag='some_artist'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(category, "artist");
+        assert_eq!(meta(c, "state")?.as_deref(), Some("ready"));
+        assert!(meta(c, "imported_from")?.unwrap().contains("/export"));
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_missing_export_file_fails_without_retrying() {
+    let (base, server) = serve(axum::Router::new()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let error = download(&client(), &format!("{base}/export"), "missing", dir.path())
+        .await
+        .unwrap_err();
+    server.abort();
+    assert!(error.to_string().contains("404"), "{error}");
+}
+
+#[tokio::test]
+async fn relation_pages_follow_the_cursor_and_refuse_one_that_does_not_advance() {
+    let pages = axum::Router::new().route(
+        "/tag_aliases.json",
+        get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+            // A full page, then the last one below the cursor.
+            Json(match q.get("page").map(String::as_str) {
+                None => json!((0..PAGE_SIZE).map(|i| json!({"id": 5000 - i, "antecedent_name": format!("a{i}"), "consequent_name": "b"})).collect::<Vec<_>>()),
+                Some(page) => {
+                    assert_eq!(page, format!("b{}", 5001 - PAGE_SIZE));
+                    json!([{"id": 1, "antecedent_name": "last", "consequent_name": "b"}])
+                }
+            })
+        }),
+    ).route(
+        "/tag_implications.json",
+        get(|| async { Json(json!([{"id":3,"antecedent_name":"a","consequent_name":"b"},{"id":3,"antecedent_name":"c","consequent_name":"d"}])) }),
+    );
+    let (base, server) = serve(pages).await;
+    let dan = format!("{base}/dan");
+    let rows = relations(&client(), &dan, "tag_aliases").await.unwrap();
+    assert_eq!(rows.len(), PAGE_SIZE + 1);
+    assert_eq!(rows.last().unwrap().0, "last");
+    let error = relations(&client(), &dan, "tag_implications")
+        .await
+        .unwrap_err();
+    server.abort();
+    assert!(error.to_string().contains("did not advance"), "{error}");
+}
+
+#[tokio::test]
+async fn a_category_answer_that_is_not_a_list_is_rejected() {
+    let danbooru = axum::Router::new().route(
+        "/tags.json",
+        get(|| async { Json(json!({"error": "busy"})) }),
+    );
+    let (base, server) = serve(danbooru).await;
+    let error = categories(&client(), &format!("{base}/dan"), vec!["wolf".into()])
+        .await
+        .unwrap_err();
+    server.abort();
+    assert!(error.to_string().contains("not an array"), "{error}");
+}
+
+#[test]
+fn categories_follow_each_site_s_codes() {
+    assert_eq!(category("5", true), Some("species"));
+    assert_eq!(category("5", false), Some("meta"));
+    assert_eq!(category("7", false), None);
+    assert_eq!(category("8", true), Some("lore"));
+    assert_eq!(category("9", true), None);
 }

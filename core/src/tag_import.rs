@@ -12,8 +12,16 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
-const EXPORT: &str = "https://static1.e621.net/data/db_export";
-const DANBOORU: &str = "https://danbooru.donmai.us";
+/// Where the vocabulary comes from: e621's database export and Danbooru's API.
+struct Sources<'a> {
+    export: &'a str,
+    danbooru: &'a str,
+}
+
+const PUBLIC: Sources = Sources {
+    export: "https://static1.e621.net/data/db_export",
+    danbooru: "https://danbooru.donmai.us",
+};
 const WEEK: i64 = 7 * 24 * 60 * 60;
 const PAGE_SIZE: usize = 1000;
 const NAME_BUDGET: usize = 4000;
@@ -102,7 +110,7 @@ pub(crate) async fn watch(db: Database) {
         let due = db.call(|c| needs_refresh(c)).await;
         match due {
             Ok(true) => {
-                if let Err(e) = refresh(&db).await {
+                if let Err(e) = refresh(&db, &PUBLIC).await {
                     eprintln!("Tag database refresh failed; previous vocabulary retained: {e}");
                     if let Err(e)=db.call(|c| {let tx=c.transaction()?;set_meta(&tx,"state","failed")?;
                     set_meta(&tx,"error","The tag vocabulary could not be downloaded. Check your connection and try again. Your saved tags and previous vocabulary are still available.")?;tx.commit()?;Ok(())}).await {
@@ -165,8 +173,13 @@ async fn json_page(client: &Client, url: Url) -> Result<Vec<Value>> {
         .ok_or_else(|| invalid("API page is not an array"))
 }
 
-async fn download(client: &Client, name: &str, directory: &Path) -> Result<std::path::PathBuf> {
-    let url = Url::parse(&format!("{EXPORT}/{name}.csv.gz")).map_err(invalid)?;
+async fn download(
+    client: &Client,
+    export: &str,
+    name: &str,
+    directory: &Path,
+) -> Result<std::path::PathBuf> {
+    let url = Url::parse(&format!("{export}/{name}.csv.gz")).map_err(invalid)?;
     let mut response = response(client, url).await?;
     let path = directory.join(format!("{name}.csv.gz"));
     let mut file = tokio::fs::File::create(&path).await?;
@@ -400,7 +413,11 @@ fn stage(
     Ok(())
 }
 
-async fn categories(client: &Client, names: Vec<String>) -> Result<Vec<(String, String)>> {
+async fn categories(
+    client: &Client,
+    danbooru: &str,
+    names: Vec<String>,
+) -> Result<Vec<(String, String)>> {
     let mut found = Vec::new();
     let mut start = 0;
     while start < names.len() {
@@ -408,7 +425,7 @@ async fn categories(client: &Client, names: Vec<String>) -> Result<Vec<(String, 
         let mut cost = 0;
         while end < names.len() && end - start < PAGE_SIZE {
             let encoded =
-                Url::parse_with_params(DANBOORU, [("n", &names[end])]).map_err(invalid)?;
+                Url::parse_with_params(danbooru, [("n", &names[end])]).map_err(invalid)?;
             let bytes = encoded.query().unwrap_or("").len() + 3;
             if cost + bytes > NAME_BUDGET {
                 if end == start {
@@ -419,7 +436,7 @@ async fn categories(client: &Client, names: Vec<String>) -> Result<Vec<(String, 
             cost += bytes;
             end += 1;
         }
-        let mut url = Url::parse(&format!("{DANBOORU}/tags.json")).map_err(invalid)?;
+        let mut url = Url::parse(&format!("{danbooru}/tags.json")).map_err(invalid)?;
         url.query_pairs_mut()
             .append_pair("limit", &(end - start).to_string())
             .append_pair("only", "name,category,post_count")
@@ -450,7 +467,7 @@ async fn categories(client: &Client, names: Vec<String>) -> Result<Vec<(String, 
     Ok(found)
 }
 
-fn apply(c: &mut Connection, path: &Path) -> Result<()> {
+fn apply(c: &mut Connection, path: &Path, imported_from: &str) -> Result<()> {
     c.execute(
         "ATTACH DATABASE ?1 AS vocabulary",
         [path.to_string_lossy().as_ref()],
@@ -494,7 +511,7 @@ fn apply(c: &mut Connection, path: &Path) -> Result<()> {
         tx.execute(&format!("INSERT INTO tag_db_meta (key,value) VALUES ('imported_at',{NOW}) ON CONFLICT(key) DO UPDATE SET value=excluded.value"),[])?;
         set_meta(&tx, "import_version", VERSION)?;
         set_meta(&tx, "state", "ready")?;
-        set_meta(&tx, "imported_from", &format!("{EXPORT} {DANBOORU}"))?;
+        set_meta(&tx, "imported_from", imported_from)?;
         tx.execute("DELETE FROM tag_db_meta WHERE key='error'", [])?;
         tx.commit()?;
         Ok(())
@@ -505,7 +522,7 @@ fn apply(c: &mut Connection, path: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn refresh(db: &Database) -> Result<()> {
+async fn refresh(db: &Database, sources: &Sources<'_>) -> Result<()> {
     db.call(|c| {let tx=c.transaction()?;set_meta(&tx,"state","running")?;
         tx.execute(&format!("INSERT INTO tag_db_meta (key,value) VALUES ('attempted_at',{NOW}) ON CONFLICT(key) DO UPDATE SET value=excluded.value"),[])?;tx.commit()?;Ok(())}).await?;
     let client = Client::builder()
@@ -517,10 +534,10 @@ async fn refresh(db: &Database) -> Result<()> {
         .map_err(invalid)?;
     let directory = std::sync::Arc::new(tempfile::tempdir_in(&db.library().temp)?);
     for name in ["tag_aliases", "tag_implications", "tags"] {
-        download(&client, name, directory.path()).await?;
+        download(&client, sources.export, name, directory.path()).await?;
     }
-    let aliases = relations(&client, DANBOORU, "tag_aliases").await?;
-    let implications = relations(&client, DANBOORU, "tag_implications").await?;
+    let aliases = relations(&client, sources.danbooru, "tag_aliases").await?;
+    let implications = relations(&client, sources.danbooru, "tag_implications").await?;
     let stage_directory = directory.clone();
     tokio::task::spawn_blocking(move || stage(stage_directory.path(), aliases, implications))
         .await
@@ -548,7 +565,7 @@ async fn refresh(db: &Database) -> Result<()> {
     })
     .await
     .map_err(invalid)??;
-    let categories = categories(&client, missing).await?;
+    let categories = categories(&client, sources.danbooru, missing).await?;
     let path = staging.clone();
     let category_directory = directory.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
@@ -567,9 +584,10 @@ async fn refresh(db: &Database) -> Result<()> {
     .await
     .map_err(invalid)??;
     // Keep the temporary directory alive until the blocking transaction has finished, even on cancellation.
+    let imported_from = format!("{} {}", sources.export, sources.danbooru);
     db.call(move |c| {
         let _directory = directory;
-        apply(c, &staging)
+        apply(c, &staging, &imported_from)
     })
     .await
 }
