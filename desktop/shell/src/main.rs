@@ -78,10 +78,14 @@ fn data_directory() -> Option<PathBuf> {
     Some(base.join(APP_ID))
 }
 
-/// Reads the window's lines: replies go to `remote`, and the first close request or the end
-/// of stdin is sent on `close`.
-async fn read_window(remote: Arc<Remote>, close: mpsc::Sender<()>) {
-    let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+/// Reads the window's lines from `input`: replies go to `remote`, and the first close request
+/// or the end of the input closes `remote` and is sent on `close`.
+async fn read_window(
+    input: impl tokio::io::AsyncBufRead + Unpin,
+    remote: Arc<Remote>,
+    close: mpsc::Sender<()>,
+) {
+    let mut lines = input.lines();
     loop {
         match lines.next_line().await {
             Ok(Some(line)) => match serde_json::from_str::<Value>(&line) {
@@ -147,7 +151,11 @@ async fn run(pictures: Option<PathBuf>) -> Result<(), ()> {
     let (shutdown, stopped) = oneshot::channel();
     let mut task = tokio::spawn(server.serve(stopped));
     let (close, mut closing) = mpsc::channel(1);
-    tokio::spawn(read_window(remote, close));
+    tokio::spawn(read_window(
+        tokio::io::BufReader::new(tokio::io::stdin()),
+        remote,
+        close,
+    ));
     tokio::select! {
         result = &mut task => {
             let error = match result {
@@ -172,21 +180,24 @@ async fn run(pictures: Option<PathBuf>) -> Result<(), ()> {
     }
 }
 
-fn main() -> std::process::ExitCode {
-    // `--pictures <folder>`: the Pictures folder, where earlier versions kept the library.
-    let mut arguments = std::env::args().skip(1);
+/// The Pictures folder from `--pictures <folder>`, where earlier versions kept the library;
+/// None without it, and an error for any other argument.
+fn pictures_argument(mut arguments: impl Iterator<Item = String>) -> Result<Option<PathBuf>, ()> {
     let mut pictures = None;
     while let Some(argument) = arguments.next() {
         match (argument.as_str(), arguments.next()) {
             ("--pictures", Some(folder)) => pictures = Some(PathBuf::from(folder)),
-            _ => {
-                eprintln!(
-                    "Usage: gooncave-desktop [--pictures <folder>]. The GoonCave window starts it."
-                );
-                return std::process::ExitCode::FAILURE;
-            }
+            _ => return Err(()),
         }
     }
+    Ok(pictures)
+}
+
+fn main() -> std::process::ExitCode {
+    let Ok(pictures) = pictures_argument(std::env::args().skip(1)) else {
+        eprintln!("Usage: gooncave-desktop [--pictures <folder>]. The GoonCave window starts it.");
+        return std::process::ExitCode::FAILURE;
+    };
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {

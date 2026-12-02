@@ -1,4 +1,3 @@
-
 use super::*;
 
 #[test]
@@ -58,4 +57,43 @@ fn errors_become_messages_for_the_person() {
         outcome(receiver.blocking_recv(), "check closed"),
         Err(STOPPED.into())
     );
+}
+
+#[test]
+fn only_a_pictures_folder_is_accepted_as_argument() {
+    let parse = |arguments: &[&str]| pictures_argument(arguments.iter().map(|a| a.to_string()));
+    assert_eq!(parse(&[]), Ok(None));
+    assert_eq!(
+        parse(&["--pictures", "/home/a/Pictures"]),
+        Ok(Some(PathBuf::from("/home/a/Pictures")))
+    );
+    assert_eq!(parse(&["--pictures"]), Err(()));
+    assert_eq!(parse(&["--other", "x"]), Err(()));
+}
+
+/// Reads `input` as the window's lines and returns what the waiting request got and whether
+/// the close was sent.
+async fn read(input: &str) -> (Result<Value, String>, bool) {
+    let remote = Arc::new(Remote::default());
+    let waiting = remote.ask(json!({"fetch": {}}));
+    let (close, mut closing) = mpsc::channel(1);
+    read_window(input.as_bytes(), remote, close).await;
+    (outcome(waiting.await, "closed"), closing.try_recv().is_ok())
+}
+
+#[tokio::test]
+async fn window_lines_answer_requests_until_the_window_closes() {
+    let (reply, closed) = read(
+        "not json\n{\"log\": \"window started\"}\n{\"id\": 0, \"ok\": 1}\n{\"close\": true}\n{\"id\": 9}\n",
+    )
+    .await;
+    assert_eq!(reply, Ok(json!(1)));
+    assert!(closed);
+}
+
+#[tokio::test]
+async fn the_end_of_the_window_s_lines_fails_what_still_waits() {
+    let (reply, closed) = read("").await;
+    assert_eq!(reply, Err(STOPPED.into()));
+    assert!(closed);
 }
