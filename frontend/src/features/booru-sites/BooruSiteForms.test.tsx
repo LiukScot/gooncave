@@ -2,9 +2,9 @@
 
 import { act, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { AddBooruSiteForm } from './BooruSiteForms';
+import { AddBooruSiteForm, submitProblem } from './BooruSiteForms';
 
 import type { BooruDetectionResult } from '@/api';
 
@@ -132,4 +132,39 @@ it('ignores what is found for a site that was already added', async () => {
   expect(document.body.textContent).not.toContain('Detected');
   expect(document.body.textContent).not.toContain('Detecting');
   expect(submit().disabled).toBe(true);
+});
+
+it('asks for both FurAffinity cookies before sending the site', async () => {
+  const onCreate = vi.fn(async () => undefined);
+  await open(async () => ({ ...found, engine: 'furaffinity', credentialSchema: 'none' }), {
+    onCreate,
+    prefill: { ...prefill, name: 'FurAffinity', engine: 'furaffinity', credentialSchema: 'none' }
+  });
+  await act(async () => {
+    submit().closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.runAllTimersAsync();
+  });
+
+  expect(document.body.textContent).toContain('Cookie a and Cookie b are both required.');
+  expect(onCreate).not.toHaveBeenCalled();
+});
+
+describe('submitProblem', () => {
+  const cookies = { cookieA: 'a', cookieB: 'b' };
+
+  it('waits for an engine', () => {
+    expect(submitProblem(null, false, cookies)).toMatch(/No engine selected/);
+  });
+
+  it('asks FurAffinity for both cookies only where there is no sign-in window', () => {
+    expect(submitProblem('furaffinity', false, { cookieA: 'a', cookieB: ' ' })).toBe(
+      'Cookie a and Cookie b are both required.'
+    );
+    expect(submitProblem('furaffinity', true, { cookieA: '', cookieB: '' })).toBeNull();
+    expect(submitProblem('furaffinity', false, cookies)).toBeNull();
+  });
+
+  it('lets any other engine through without cookies', () => {
+    expect(submitProblem('danbooru', false, { cookieA: '', cookieB: '' })).toBeNull();
+  });
 });

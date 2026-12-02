@@ -99,6 +99,116 @@ function CookieField({
   );
 }
 
+/** The form's values with every secret blank: a blank secret means "keep the saved one". */
+const blankSecrets = (username: string | null | undefined): BooruCredentialFormInput => ({
+  username: username ?? '',
+  apiKey: '',
+  sessionCookie: '',
+  cookieA: '',
+  cookieB: ''
+});
+
+/** What the sign-in row says about the saved session, and what its button does. */
+export const signInText = (
+  site: Pick<BooruSite, 'hasSessionCookie' | 'username' | 'browserSignIn' | 'name'>,
+  signingIn: boolean
+): { status: string; action: string } => {
+  const signedIn = site.username ? `Signed in as ${site.username}` : 'Signed in';
+  const status = site.hasSessionCookie ? signedIn : 'Not signed in';
+  if (signingIn) return { status, action: 'Waiting for sign-in…' };
+  const action = site.hasSessionCookie
+    ? 'Sign in again'
+    : `Sign in to ${site.browserSignIn ?? site.name}`;
+  return { status, action };
+};
+
+function SignInRow({
+  site,
+  signingIn,
+  loading,
+  onSignIn
+}: {
+  site: BooruSite;
+  signingIn: boolean;
+  loading: boolean;
+  onSignIn: () => Promise<void>;
+}) {
+  const { status, action } = signInText(site, signingIn);
+  return (
+    <div className="col-12 flex flex-wrap items-center gap-3">
+      <span className="text-sm" role="status">
+        {status}
+      </span>
+      <button
+        type="button"
+        className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
+        onClick={() => void onSignIn()}
+        disabled={signingIn || loading}
+        aria-busy={signingIn}
+      >
+        {action}
+      </button>
+    </div>
+  );
+}
+
+function CredentialActions({
+  canSave,
+  loading,
+  testing,
+  tagRefreshAvailable,
+  onTest,
+  onClearTags,
+  onDelete
+}: {
+  /** False where a sign-in window is the only way to set the credentials. */
+  canSave: boolean;
+  loading: boolean;
+  testing: boolean;
+  tagRefreshAvailable: boolean;
+  onTest: () => Promise<void>;
+  onClearTags: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <div className="col-12 flex flex-wrap items-end gap-2">
+      {canSave ? (
+        <button
+          type="submit"
+          className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
+          disabled={loading}
+        >
+          Save credentials
+        </button>
+      ) : null}
+      <button
+        type="button"
+        className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
+        onClick={() => void onTest()}
+        disabled={testing}
+      >
+        {testing ? 'Testing…' : 'Test'}
+      </button>
+      <button
+        type="button"
+        className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
+        onClick={() => onClearTags()}
+        disabled={!tagRefreshAvailable}
+        title={tagRefreshAvailable ? "Re-read the tags imported from this site" : "Automatic tag refresh is not available in this development build."}
+      >
+        Re-fetch tags
+      </button>
+      <button
+        type="button"
+        className="btn btn-sm btn-outline-danger shrink-0 whitespace-nowrap"
+        onClick={() => onDelete()}
+      >
+        Delete site
+      </button>
+    </div>
+  );
+}
+
 export function BooruSiteCredentialForm({
   site,
   schema,
@@ -133,23 +243,11 @@ export function BooruSiteCredentialForm({
     BooruCredentialFormValues
   >({
     resolver: zodResolver(formSchema),
-    defaultValues: {
-      username: site.username ?? '',
-      apiKey: '',
-      sessionCookie: '',
-      cookieA: '',
-      cookieB: ''
-    }
+    defaultValues: blankSecrets(site.username)
   });
 
   useEffect(() => {
-    reset({
-      username: site.username ?? '',
-      apiKey: '',
-      sessionCookie: '',
-      cookieA: '',
-      cookieB: ''
-    });
+    reset(blankSecrets(site.username));
   }, [reset, site.id, site.username]);
 
   // Blank fields mean "keep" on save, so removing a stored secret needs an
@@ -187,40 +285,13 @@ export function BooruSiteCredentialForm({
         const updated = await onSave(
           toBooruCredentialUpdatePayload(values, schema)
         );
-        reset({
-          username: updated.username ?? '',
-          apiKey: '',
-          sessionCookie: '',
-          cookieA: '',
-          cookieB: ''
-        });
+        reset(blankSecrets(updated.username));
         await onTest();
       })}
       className="row g-2 mt-2 credential-form"
     >
       {onSignIn ? (
-        <div className="col-12 flex flex-wrap items-center gap-3">
-          <span className="text-sm" role="status">
-            {site.hasSessionCookie
-              ? site.username
-                ? `Signed in as ${site.username}`
-                : 'Signed in'
-              : 'Not signed in'}
-          </span>
-          <button
-            type="button"
-            className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
-            onClick={() => void onSignIn?.()}
-            disabled={signingIn || loading}
-            aria-busy={signingIn}
-          >
-            {signingIn
-              ? 'Waiting for sign-in…'
-              : site.hasSessionCookie
-                ? 'Sign in again'
-                : `Sign in to ${site.browserSignIn ?? site.name}`}
-          </button>
-        </div>
+        <SignInRow site={site} signingIn={signingIn} loading={loading} onSignIn={onSignIn} />
       ) : site.engine === 'furaffinity' ? (
         <div className="col-12">
           <div className="alert alert-warning py-2 text-sm mb-0" role="alert">
@@ -303,41 +374,15 @@ export function BooruSiteCredentialForm({
           onClear={() => clearSecret('sessionCookie')}
         />
       ) : null}
-      <div className="col-12 flex flex-wrap items-end gap-2">
-        {signInOnly ? null : (
-          <button
-            type="submit"
-            className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
-            disabled={loading}
-          >
-            Save credentials
-          </button>
-        )}
-        <button
-          type="button"
-          className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
-          onClick={() => void onTest()}
-          disabled={testing}
-        >
-          {testing ? 'Testing…' : 'Test'}
-        </button>
-        <button
-          type="button"
-          className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
-          onClick={() => onClearTags()}
-          disabled={!tagRefreshAvailable}
-          title={tagRefreshAvailable ? "Re-read the tags imported from this site" : "Automatic tag refresh is not available in this development build."}
-        >
-          Re-fetch tags
-        </button>
-        <button
-          type="button"
-          className="btn btn-sm btn-outline-danger shrink-0 whitespace-nowrap"
-          onClick={() => onDelete()}
-        >
-          Delete site
-        </button>
-      </div>
+      <CredentialActions
+        canSave={!signInOnly}
+        loading={loading}
+        testing={testing}
+        tagRefreshAvailable={tagRefreshAvailable}
+        onTest={onTest}
+        onClearTags={onClearTags}
+        onDelete={onDelete}
+      />
     </form>
   );
 }

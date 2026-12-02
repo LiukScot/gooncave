@@ -211,6 +211,53 @@ function CredentialFields({
   );
 }
 
+/**
+ * Why the form cannot be sent yet, or null when it can. FurAffinity asks for both
+ * cookies here only where no sign-in window can take them.
+ */
+export const submitProblem = (
+  engine: BooruEngineType | null,
+  signInAvailable: boolean,
+  values: Pick<BooruSiteAddFormValues, 'cookieA' | 'cookieB'>
+): string | null => {
+  if (!engine) return 'No engine selected. Wait for detection or choose manually.';
+  const cookiesMissing = !values.cookieA.trim() || !values.cookieB.trim();
+  if (engine === 'furaffinity' && !signInAvailable && cookiesMissing) {
+    return 'Cookie a and Cookie b are both required.';
+  }
+  return null;
+};
+
+function DetectionStatus({
+  detecting,
+  detection
+}: {
+  detecting: boolean;
+  detection: BooruDetectionResult | null;
+}) {
+  return (
+    <>
+      {detecting ? (
+        <div className="col-12 text-muted-foreground text-sm">
+          Detecting engine…
+        </div>
+      ) : null}
+      {detection && 'engine' in detection ? (
+        <div className="col-12">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="badge text-bg-success">
+              Detected: {ENGINE_LABELS[detection.engine]}
+            </span>
+          </div>
+        </div>
+      ) : null}
+      {detection && 'error' in detection ? (
+        <DetectionFailure failure={detection} />
+      ) : null}
+    </>
+  );
+}
+
 export function AddBooruSiteForm({
   signInAvailable = false,
   onCreate,
@@ -266,18 +313,9 @@ export function AddBooruSiteForm({
   return (
     <form
       onSubmit={handleSubmit(async (values) => {
-        if (!selectedEngine) {
-          setSubmitError(
-            'No engine selected. Wait for detection or choose manually.'
-          );
-          return;
-        }
-        if (
-          selectedEngine === 'furaffinity' &&
-          !signInAvailable &&
-          (!values.cookieA.trim() || !values.cookieB.trim())
-        ) {
-          setSubmitError('Cookie a and Cookie b are both required.');
+        const problem = submitProblem(selectedEngine, signInAvailable, values);
+        if (problem || !selectedEngine) {
+          setSubmitError(problem);
           return;
         }
         setAddingBusy(true);
@@ -341,25 +379,7 @@ export function AddBooruSiteForm({
         ) : null}
       </div>
 
-      {detecting ? (
-        <div className="col-12 text-muted-foreground text-sm">
-          Detecting engine…
-        </div>
-      ) : null}
-
-      {detection && 'engine' in detection ? (
-        <div className="col-12">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="badge text-bg-success">
-              Detected: {ENGINE_LABELS[detection.engine]}
-            </span>
-          </div>
-        </div>
-      ) : null}
-
-      {detection && 'error' in detection ? (
-        <DetectionFailure failure={detection} />
-      ) : null}
+      <DetectionStatus detecting={detecting} detection={detection} />
 
       {selectedEngine === 'furaffinity' && signInAvailable ? (
         <p className="col-12 text-muted-foreground text-sm mb-0">
