@@ -377,6 +377,23 @@ describe('feeds', () => {
     expect(shown()).toEqual([...first, 'later']);
   });
 
+  it.each([
+    ['the first page', [post('new'), post('seen', { read: true })], [post('later')]],
+    ['a later page', [post('new')], [post('later'), post('seen', { read: true })]]
+  ])('says when Unread only hid read posts from %s of Subscriptions', async (_, first, next) => {
+    answers['/settings/extra'] = () => ({ ...EXTRA_SETTINGS_DEFAULTS, readTrackingEnabled: true });
+    writeUnreadOnly('explore', true);
+    answers['/explore/subscriptions'] = ({ query }) =>
+      query.get('cursor')
+        ? { posts: next, hasMore: false, nextCursor: null, newestAt: null, siteErrors: [] }
+        : { posts: first, hasMore: true, nextCursor: 'next', newestAt: 5, siteErrors: [] };
+    await open('subscribed');
+    await act(async () => { await controller.loadMore(); });
+
+    expect(shown()).toEqual(['new', 'later']);
+    expect(controller.readHidden).toBe(true);
+  });
+
   it('continues History from its cursor and drops the entries removed from it', async () => {
     answers['/read-marks/history'] = ({ query }) =>
       query.get('cursor')

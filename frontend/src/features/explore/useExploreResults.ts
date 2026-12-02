@@ -48,6 +48,14 @@ const MAX_FILL_ROUNDS = 5;
 /** About two phone screens of tiles: a load that shows fewer keeps fetching, within its caps. */
 const MIN_POSTS_PER_LOAD = 12;
 
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** History and Subscriptions are feeds that page with a cursor; every other sort merges the sites. */
+const isFeed = (sort: ExploreSort): sort is 'history' | 'subscribed' => sort === 'history' || sort === 'subscribed';
+
+const feedName = (sort: ExploreSort) =>
+  sort === 'subscribed' ? 'Subscriptions' : sort === 'history' ? 'History' : 'Explore';
+
 /**
  * The results of the search on screen: the first page, Load more, the copy kept for the
  * reader's return, and the History and Subscriptions feeds that page with a cursor.
@@ -192,6 +200,18 @@ export function useExploreResults({
     [activeSiteIds, effectiveUnreadOnly, keepPost]
   );
 
+  /** The page after `cursor` of the History or Subscriptions feed, in one shape. */
+  const loadFeedPage = useCallback(
+    async (cursor: string | null, signal: AbortSignal) => {
+      if (sort === 'history') {
+        const page = await loadHistoryPage(cursor, signal);
+        return { ...page, hasMore: page.nextCursor !== null, siteErrors: [], newestAt: null };
+      }
+      return loadSubscriptionPosts(cursor, signal);
+    },
+    [loadHistoryPage, loadSubscriptionPosts, sort]
+  );
+
   /** Takes posts out of History; they count as unread again. */
   const removeFromHistory = useCallback(async (removed: ExplorePost[]) => {
     // A read mark still waiting in the queue would put a removed post straight back.
@@ -304,51 +324,27 @@ export function useExploreResults({
       // History lists what the server has been told, so the last marks go first.
       await flushReadQueue('post');
       if (controller.signal.aborted) return;
-      try {
-        const first = await loadHistoryPage(null, controller.signal);
-        if (controller.signal.aborted) return;
-        subscriptionCursorRef.current = first.nextCursor;
-        const prepared = await preparePosts(first.posts, [], controller.signal);
-        // An aborted match still resolves, and a newer search's list must not take these posts.
-        if (controller.signal.aborted) return;
-        setPosts(prepared);
-        setHasMore(first.nextCursor !== null);
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        setSiteErrors([
-          {
-            siteId: 'history',
-            siteName: 'History',
-            error: error instanceof Error ? error.message : String(error)
-          }
-        ]);
-      }
+    } else if (!activeSiteIds.length) {
       setLoading(false);
       return;
     }
-    if (!activeSiteIds.length) {
-      setLoading(false);
-      return;
-    }
-    if (sort === 'subscribed') {
+    if (isFeed(sort)) {
       try {
-        const first = await loadSubscriptionPosts(null, controller.signal);
+        const first = await loadFeedPage(null, controller.signal);
         if (controller.signal.aborted) return;
         subscriptionCursorRef.current = first.nextCursor;
         setSubscriptionNewestAt(first.newestAt);
         const prepared = await preparePosts(first.posts, [], controller.signal);
+        // An aborted match still resolves, and a newer search's list must not take these posts.
         if (controller.signal.aborted) return;
         setPosts(prepared);
         setSiteErrors(first.siteErrors);
         setHasMore(first.hasMore);
+        setReadHidden(readHiddenCountRef.current > 0);
       } catch (error) {
         if (controller.signal.aborted) return;
         setSiteErrors([
-          {
-            siteId: 'subscriptions',
-            siteName: 'Subscriptions',
-            error: error instanceof Error ? error.message : String(error)
-          }
+          { siteId: sort === 'history' ? 'history' : 'subscriptions', siteName: feedName(sort), error: errorMessage(error) }
         ]);
       }
       setLoading(false);
@@ -369,8 +365,7 @@ export function useExploreResults({
     applyResult,
     fillOptions,
     forgetAutomaticFavorites,
-    loadHistoryPage,
-    loadSubscriptionPosts,
+    loadFeedPage,
     preparePosts,
     sort,
     effectiveUnreadOnly
@@ -503,32 +498,17 @@ export function useExploreResults({
       if (!(await flushReadQueue('post'))) {
         throw new Error('Could not mark the loaded posts as read. Try again.');
       }
-      if (sort === 'history') {
-        const page = await loadHistoryPage(
-          subscriptionCursorRef.current,
-          controller.signal
-        );
+      if (isFeed(sort)) {
+        const page = await loadFeedPage(subscriptionCursorRef.current, controller.signal);
         if (controller.signal.aborted) return [];
         subscriptionCursorRef.current = page.nextCursor;
         const prepared = await preparePosts(page.posts, postsRef.current, controller.signal);
         if (controller.signal.aborted) return [];
         setPosts((current) => [...current, ...prepared]);
-        setHasMore(page.nextCursor !== null);
+        if (page.siteErrors.length) setSiteErrors((current) => [...current, ...page.siteErrors]);
+        setHasMore(page.hasMore);
+        setReadHidden(readHiddenCountRef.current > 0);
         return page.posts;
-      }
-      if (sort === 'subscribed') {
-        const result = await loadSubscriptionPosts(
-          subscriptionCursorRef.current,
-          controller.signal
-        );
-        if (controller.signal.aborted) return [];
-        subscriptionCursorRef.current = result.nextCursor;
-        const prepared = await preparePosts(result.posts, postsRef.current, controller.signal);
-        if (controller.signal.aborted) return [];
-        setPosts((current) => [...current, ...prepared]);
-        setSiteErrors((current) => [...current, ...result.siteErrors]);
-        setHasMore(result.hasMore);
-        return result.posts;
       }
       const result = await fillPages(
         streamsRef.current,
@@ -545,13 +525,8 @@ export function useExploreResults({
           ...current,
           {
             siteId: 'load-more',
-            siteName:
-              sort === 'subscribed'
-                ? 'Subscriptions'
-                : sort === 'history'
-                  ? 'History'
-                  : 'Explore',
-            error: error instanceof Error ? error.message : String(error)
+            siteName: feedName(sort),
+            error: errorMessage(error)
           }
         ]);
       }
@@ -563,8 +538,7 @@ export function useExploreResults({
     setPosts,
     applyResult,
     fillOptions,
-    loadHistoryPage,
-    loadSubscriptionPosts,
+    loadFeedPage,
     loading,
     preparePosts,
     sort
