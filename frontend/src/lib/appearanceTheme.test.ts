@@ -4,7 +4,9 @@ import { Hct } from '@material/material-color-utilities';
 import { describe, expect, it } from 'vitest';
 
 import { ACCENT_IDS } from './accents';
-import { ACCENT_TOKEN_ROLES, accentScheme } from './appearanceTheme';
+import { ACCENT_TOKEN_ROLES, accentScheme, applyAppearance } from './appearanceTheme';
+
+import { useAppearanceStore } from '@/stores/appearanceStore';
 
 const luminance = (argb: number): number => {
   const { r, g, b } = { r: (argb >> 16) & 255, g: (argb >> 8) & 255, b: argb & 255 };
@@ -47,4 +49,29 @@ it('writes only the accent tokens, never a surface', () => {
     ['--accent-link', '--primary', '--primary-foreground', '--ring']
   );
   expect(Hct.fromInt(accentScheme('blue', true).primary).chroma).toBeGreaterThan(0);
+});
+
+describe('applyAppearance', () => {
+  it('puts the chosen mode and colour on the page and the phone toolbar', () => {
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    document.head.append(meta);
+    document.documentElement.style.setProperty('--page-background', '0 0% 10%');
+
+    useAppearanceStore.setState({ mode: 'dark', systemDark: false, accent: 'tint-2' });
+    applyAppearance();
+    const root = document.documentElement;
+    expect(root.classList.contains('dark')).toBe(true);
+    expect(root.style.colorScheme).toBe('dark');
+    expect(root.style.getPropertyValue('--primary')).toMatch(/^\d+(\.\d)? \d+(\.\d)?% \d+(\.\d)?%$/);
+    expect(meta.getAttribute('content')).toBe('hsl(0 0% 10%)');
+    const darkPrimary = root.style.getPropertyValue('--primary');
+
+    useAppearanceStore.setState({ mode: 'system', systemDark: false });
+    applyAppearance();
+    expect(root.classList.contains('dark')).toBe(false);
+    expect(root.style.colorScheme).toBe('light');
+    // The same colour has a darker tone on a light page.
+    expect(root.style.getPropertyValue('--primary')).not.toBe(darkPrimary);
+  });
 });
