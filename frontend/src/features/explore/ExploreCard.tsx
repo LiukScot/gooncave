@@ -1,10 +1,12 @@
-import { Check, ChevronUp, Heart, Images, Play, WifiOff } from 'lucide-react';
-import { memo, useEffect, useRef, useState } from 'react';
+import { Check, Images, Play, WifiOff } from 'lucide-react';
+import { memo, useState } from 'react';
 
-import { gridImageUrlFor, isGifPost, isGifUrl, isVideoUrl, mediaSrc } from './exploreMedia';
-import { loadFurAffinityGridPreview } from './explorePostDetails';
+import { ExploreCardActions } from './ExploreCardActions';
+import { cardLabel, gridMedia, gridMotion } from './exploreCardMedia';
+import { isVideoUrl, mediaSrc } from './exploreMedia';
 import { explorePostKey } from './navSequence';
 import { RemoteImage } from './RemoteImage';
+import { useCardVisibility, useFullPreview } from './useCardVisibility';
 
 import { LIBRARY_SITE_ID, type ExplorePost } from '@/api';
 import { ThumbnailMotion } from '@/components/ThumbnailMotion';
@@ -14,7 +16,6 @@ import type { GallerySourceIcon as GallerySourceIconValue } from '@/features/lib
 import { TALLEST_TILE_RATIO, THUMB_SIZE, tileRatio } from '@/features/library/masonry';
 import { ANIMATED_PICTURE } from '@/lib/freezePictures';
 import { explainOfflineFile, useOnline } from '@/lib/online';
-import { useAppMenuStore } from '@/stores/appMenuStore';
 
 type ExploreCardProps = {
   /** Marks the tile for selection mode (`useGridSelection`). */
@@ -36,155 +37,9 @@ type ExploreCardProps = {
   onFavorite: (post: ExplorePost) => void;
 };
 
-/** FurAffinity's full file, read once the card finds its thumbnail too small for the tile. */
-function useFullPreview(post: ExplorePost, postKey: string) {
-  const [needsFullPreviewKey, setNeedsFullPreviewKey] = useState<string | null>(null);
-  const [resolvedPreview, setResolvedPreview] = useState<{
-    postKey: string;
-    fileUrl: string;
-  } | null>(null);
-  useEffect(() => {
-    if (post.engine !== 'furaffinity' || post.fileUrl || needsFullPreviewKey !== postKey) return;
-    const controller = new AbortController();
-    let current = true;
-    loadFurAffinityGridPreview({ siteId: post.siteId, remoteId: post.remoteId }, controller.signal)
-      .then((fileUrl) => {
-        if (current && fileUrl) setResolvedPreview({ postKey, fileUrl });
-      })
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        console.warn(`[explore] FurAffinity preview resolution failed for ${post.remoteId}: ${message}`);
-      });
-    return () => {
-      current = false;
-      controller.abort();
-    };
-  }, [needsFullPreviewKey, post.engine, post.fileUrl, post.siteId, post.remoteId, postKey]);
-  return {
-    resolvedUrl: resolvedPreview?.postKey === postKey ? resolvedPreview.fileUrl : null,
-    requestFullPreview: () => setNeedsFullPreviewKey(postKey)
-  };
-}
 
-/** The picture a card shows, and the clip that plays over it. */
-function gridMedia(
-  post: ExplorePost,
-  { online, resolvedUrl, animatedGifVisible, tall }: {
-    online: boolean;
-    resolvedUrl: string | null;
-    animatedGifVisible: boolean;
-    tall: boolean;
-  }
-) {
-  const remoteMotion = online ? post.motionThumbnailUrl ??
-    (resolvedUrl?.startsWith('/explore/media/') && isGifUrl(resolvedUrl) ? `${resolvedUrl}&motion=1` : null) : null;
-  const animatedGif = !remoteMotion && isGifPost(post);
-  const gridPost = animatedGif && !animatedGifVisible
-    ? { ...post, fileUrl: null }
-    : post;
-  const gridUrl = !online && post.libraryThumbUrl
-    ? post.libraryThumbUrl
-    : post.siteId === LIBRARY_SITE_ID && post.previewUrl
-      ? post.previewUrl
-      : remoteMotion
-        ? [post.sampleUrl, post.previewUrl].find((url) => url && url !== post.fileUrl && !isGifUrl(url) && !isVideoUrl(url)) ?? null
-        : resolvedUrl
-          ? resolvedUrl
-        : gridImageUrlFor(gridPost, tall);
-  return { remoteMotion, animatedGif, gridUrl };
-}
 
-/** What a screen reader says for the card's open button. */
-function cardLabel(
-  post: ExplorePost,
-  { isVideo, reasons, related, unavailable }: {
-    isVideo: boolean;
-    reasons: string[] | null;
-    related: boolean;
-    unavailable: boolean;
-  }
-) {
-  const subscriptionLabel = reasons?.length
-    ? `, subscribed for ${reasons.join(', ')}`
-    : '';
-  const scoreLabel =
-    reasons === null && post.score !== null
-      ? `, score ${post.score}`
-      : '';
-  return `${post.siteId === LIBRARY_SITE_ID ? 'Open file' : `Open post ${post.remoteId}`} from ${post.siteName}${
-    isVideo ? ' (video)' : ''
-  }${subscriptionLabel}${scoreLabel}${
-    related ? ', has related posts' : ''
-  }${unavailable ? ', cannot open while offline' : ''}`;
-}
 
-function ExploreCardActions({
-  post,
-  canVote,
-  favoriteAllowed,
-  isFavorited,
-  currentVote,
-  voteBusy,
-  favoriteBusy,
-  onVote,
-  onFavorite
-}: {
-  post: ExplorePost;
-  canVote: boolean;
-  favoriteAllowed: boolean;
-  isFavorited: boolean;
-  currentVote: 1 | -1 | null;
-  voteBusy: boolean;
-  favoriteBusy: boolean;
-  onVote: ExploreCardProps['onVote'];
-  onFavorite: ExploreCardProps['onFavorite'];
-}) {
-  return (
-    <span className="explore-card-actions">
-      {canVote ? (
-        <button
-          type="button"
-          className={`gallery-chip gallery-vote-button${currentVote === 1 ? ' is-voted' : ''}`}
-          data-test-id="explore-upvote"
-          aria-label={`${currentVote === 1 ? 'Undo upvote' : 'Upvote'}; score ${post.score ?? 'unavailable'}`}
-          aria-pressed={currentVote === 1}
-          disabled={voteBusy}
-          onClick={() => onVote(post, 1)}
-        >
-          <ChevronUp className="size-3 gallery-vote-arrow" aria-hidden="true" />
-          <span>{post.score ?? '—'}</span>
-        </button>
-      ) : post.score !== null ? (
-        <span className="gallery-chip" data-test-id="explore-score">
-          <span className="sr-only">Score </span>
-          {post.score}
-        </span>
-      ) : null}
-      <button
-        type="button"
-        className={`explore-action-btn${isFavorited ? ' is-active' : ''}`}
-        aria-label={isFavorited ? 'Unfavorite' : 'Favorite'}
-        aria-pressed={isFavorited}
-        aria-busy={favoriteBusy}
-        disabled={!favoriteAllowed}
-        title={
-          favoriteAllowed
-            ? isFavorited
-              ? 'Remove from favorites and delete the saved copy'
-              : 'Favorite and save to your library now'
-            : `Favorites are unavailable for ${post.siteName}. Check supported features and credentials in Settings → Accounts.`
-        }
-        onClick={() => onFavorite(post)}
-      >
-        <Heart
-          className="size-4"
-          aria-hidden="true"
-          fill={isFavorited ? 'currentColor' : 'none'}
-        />
-      </button>
-    </span>
-  );
-}
 
 /**
  * Whether a card would draw the same: its posts and what each shows. The feed keeps every loaded
@@ -230,14 +85,6 @@ export const ExploreCard = memo(function ExploreCard({
   onFavorite
 }: ExploreCardProps) {
   const [activeIndex, setActiveIndex] = useState(0);
-  const [playingVideoKey, setPlayingVideoKey] = useState<string | null>(null);
-  const [animatedGifVisible, setAnimatedGifVisible] = useState(true);
-  // The height a card far from the viewport keeps once it has released its media,
-  // and keeps on its way back until the picture has loaded again.
-  const [heldHeight, setHeldHeight] = useState<{ height: number; away: boolean } | null>(null);
-  const awayHeight = heldHeight?.away ? heldHeight.height : null;
-  const cardFaceRef = useRef<HTMLDivElement>(null);
-  const inlineVideoRef = useRef<HTMLVideoElement>(null);
   const post = posts[activeIndex % posts.length];
   const online = useOnline();
   const isLibraryFile = post.siteId === LIBRARY_SITE_ID;
@@ -254,6 +101,19 @@ export const ExploreCard = memo(function ExploreCard({
   );
   const sourceNames = sourceIcons.map((icon) => icon.label).join(', ');
   const { resolvedUrl, requestFullPreview } = useFullPreview(post, postKey);
+  // Booru thumbnails are stills even for video, so without this badge a
+  // clip is indistinguishable from a picture until it is opened.
+  const isVideo = isVideoUrl(post.fileUrl);
+  const {
+    cardFaceRef,
+    inlineVideoRef,
+    isPlayingVideo,
+    playVideo,
+    animatedGifVisible,
+    heldHeight,
+    setHeldHeight
+  } = useCardVisibility({ postKey, isVideo, animatedGif: gridMotion(post, online, resolvedUrl).animatedGif });
+  const awayHeight = heldHeight?.away ? heldHeight.height : null;
   const related = hasRelations(post);
   const reasons = subscriptionReasons(post);
   const firstPost = posts[0];
@@ -272,49 +132,6 @@ export const ExploreCard = memo(function ExploreCard({
     animatedGifVisible,
     tall: rawRatio !== null && rawRatio < TALLEST_TILE_RATIO
   });
-  // Booru thumbnails are stills even for video, so without this badge a
-  // clip is indistinguishable from a picture until it is opened.
-  const isVideo = isVideoUrl(post.fileUrl);
-  const isPlayingVideo = isVideo && playingVideoKey === postKey;
-  useEffect(() => {
-    const cardFace = cardFaceRef.current;
-    const video = inlineVideoRef.current;
-    if (!cardFace || (!isPlayingVideo && !animatedGif)) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        // The open menu pushes cards off screen; the reader has not left them.
-        if (useAppMenuStore.getState().open) return;
-        if (!entry.isIntersecting) video?.pause();
-        if (animatedGif) setAnimatedGifVisible(entry.isIntersecting);
-      },
-      {
-        rootMargin: `${cardFace.getBoundingClientRect().height || THUMB_SIZE}px 0px`
-      }
-    );
-    observer.observe(cardFace);
-    return () => observer.disconnect();
-  }, [animatedGif, isPlayingVideo, postKey]);
-  // A decoded sample is megabytes; a long feed keeps hundreds of cards, so cards more than a
-  // screen away give their media back and hold their height with an empty box.
-  useEffect(() => {
-    const cardFace = cardFaceRef.current;
-    if (!cardFace) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        // A grid hidden under an open post has no size; its cards keep their media.
-        if (entry.boundingClientRect.height === 0) return;
-        if (useAppMenuStore.getState().open) return;
-        if (!entry.isIntersecting) setPlayingVideoKey(null);
-        const height = entry.boundingClientRect.height;
-        setHeldHeight((held) =>
-          !entry.isIntersecting ? { height, away: true } : held?.away ? { ...held, away: false } : held
-        );
-      },
-      { rootMargin: `${window.innerHeight}px 0px` }
-    );
-    observer.observe(cardFace);
-    return () => observer.disconnect();
-  }, []);
   // The score and heart; a playing video takes them into its own row.
   const actions = isLibraryFile || !online ? null : (
     <ExploreCardActions
@@ -432,7 +249,7 @@ export const ExploreCard = memo(function ExploreCard({
           className="explore-video-play"
           data-test-id="explore-video-play"
           aria-label={`Play video ${post.remoteId} from ${post.siteName}`}
-          onClick={() => setPlayingVideoKey(postKey)}
+          onClick={playVideo}
         >
           <Play aria-hidden="true" fill="currentColor" className="size-10 p-2" />
         </button>
