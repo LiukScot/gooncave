@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 
+import { loadFeedPage, mergeFillOptions, PAGE_SIZE } from './exploreFill';
 import {
   readExploreSnapshot,
   rememberExploreQuery,
   writeExploreSnapshot
 } from './exploreSnapshot';
-import { historySince } from './historyPeriod';
 import {
   fillPages,
   openStreams,
@@ -16,7 +16,6 @@ import {
   type SiteStream
 } from './mergeStream';
 import { explorePostKey } from './navSequence';
-import { collectSubscriptionPosts } from './subscriptionFeed';
 import { useNewSubscriptionPosts } from './useNewSubscriptionPosts';
 import { withVisualMatches } from './visualMatch';
 
@@ -37,16 +36,6 @@ import {
   takeListScrollY
 } from '@/features/shell/windowScroll';
 import { isOnline } from '@/lib/online';
-
-const PAGE_SIZE = 40;
-/**
- * How many pages one Load more may ask for. Sites ranked within a point of
- * each other release a post at a time; without a cap a search could keep
- * fetching, with one it costs at most this many requests.
- */
-const MAX_FILL_ROUNDS = 5;
-/** About two phone screens of tiles: a load that shows fewer keeps fetching, within its caps. */
-const MIN_POSTS_PER_LOAD = 12;
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -166,50 +155,20 @@ export function useExploreResults({
     [effectiveUnreadOnly, hiddenTags]
   );
 
-  const loadHistoryPage = useCallback(
-    async (cursor: string | null, signal: AbortSignal) => {
-      const page = await api.readHistory({
-        siteIds: activeSiteIds,
-        cursor,
-        limit: PAGE_SIZE,
-        tags: historyTags,
-        since: historySince(historyPeriod),
-        signal
-      });
-      return { posts: page.posts.filter(keepPost), nextCursor: page.nextCursor };
-    },
-    [activeSiteIds, keepPost, historyTags, historyPeriod]
-  );
-
-  const loadSubscriptionPosts = useCallback(
+  /** The page after `cursor` of the History or Subscriptions feed on screen. */
+  const loadFeed = useCallback(
     (cursor: string | null, signal: AbortSignal) =>
-      collectSubscriptionPosts({
+      loadFeedPage({
+        sort: sort === 'history' ? 'history' : 'subscribed',
         cursor,
-        target: PAGE_SIZE,
-        signal,
-        fetchPage: (pageCursor) =>
-          api.exploreSubscriptions({
-            siteIds: activeSiteIds,
-            cursor: pageCursor ?? undefined,
-            limit: PAGE_SIZE,
-            unread: effectiveUnreadOnly,
-            signal
-          }),
-        keep: keepPost
+        siteIds: activeSiteIds,
+        historyTags,
+        historyPeriod,
+        unread: effectiveUnreadOnly,
+        keep: keepPost,
+        signal
       }),
-    [activeSiteIds, effectiveUnreadOnly, keepPost]
-  );
-
-  /** The page after `cursor` of the History or Subscriptions feed, in one shape. */
-  const loadFeedPage = useCallback(
-    async (cursor: string | null, signal: AbortSignal) => {
-      if (sort === 'history') {
-        const page = await loadHistoryPage(cursor, signal);
-        return { ...page, hasMore: page.nextCursor !== null, siteErrors: [], newestAt: null };
-      }
-      return loadSubscriptionPosts(cursor, signal);
-    },
-    [loadHistoryPage, loadSubscriptionPosts, sort]
+    [activeSiteIds, effectiveUnreadOnly, historyPeriod, historyTags, keepPost, sort]
   );
 
   /** Takes posts out of History; they count as unread again. */
@@ -222,51 +181,25 @@ export function useExploreResults({
   }, [setPosts]);
 
   const fillOptions = useCallback(
-    (signal: AbortSignal): FillOptions => ({
-      sort: mergeSort,
-      limit: remotePageLimit,
-      target: PAGE_SIZE,
-      maxRounds: MAX_FILL_ROUNDS,
-      minPosts: MIN_POSTS_PER_LOAD,
-      keep: keepPost,
-      ownPageSize: (siteId) => siteById.get(siteId)?.engine === 'furaffinity',
-      signal,
-      onSlowSite: (siteId, skip) =>
-        setSlowSites((current) => [
-          ...current.filter((site) => site.siteId !== siteId),
-          ...(skip
-            ? [{ siteId, siteName: siteById.get(siteId)?.name ?? siteId, skip }]
-            : [])
-        ]),
-      // A site error travels back as a rejection: to the merge, a site that
-      // cannot answer and one that has run out are the same thing.
-      fetchPage: async (siteId, page, requestSignal) => {
-        const data = await api.explorePosts({
-          tags: tagQuery.split(/[\s,]+/).filter(Boolean),
-          sort: mergeSort,
-          window: popularWindow,
-          date: popularWindow === 'all' ? undefined : popularDate,
-          siteIds: [siteId],
-          page,
-          limit: remotePageLimit,
-          signal: requestSignal
-        });
-        if (data.siteErrors.length) {
-          const [{ error, code }] = data.siteErrors;
-          throw Object.assign(new Error(error), { code });
-        }
-        return data.posts;
-      }
-    }),
-    [
-      keepPost,
-      mergeSort,
-      popularDate,
-      popularWindow,
-      remotePageLimit,
-      siteById,
-      tagQuery
-    ]
+    (signal: AbortSignal): FillOptions =>
+      mergeFillOptions({
+        sort: mergeSort,
+        limit: remotePageLimit,
+        keep: keepPost,
+        siteById,
+        tagQuery,
+        popularWindow,
+        popularDate,
+        onSlowSite: (siteId, skip) =>
+          setSlowSites((current) => [
+            ...current.filter((site) => site.siteId !== siteId),
+            ...(skip
+              ? [{ siteId, siteName: siteById.get(siteId)?.name ?? siteId, skip }]
+              : [])
+          ]),
+        signal
+      }),
+    [keepPost, mergeSort, popularDate, popularWindow, remotePageLimit, siteById, tagQuery]
   );
 
   const preparePosts = useCallback(
@@ -330,7 +263,7 @@ export function useExploreResults({
     }
     if (isFeed(sort)) {
       try {
-        const first = await loadFeedPage(null, controller.signal);
+        const first = await loadFeed(null, controller.signal);
         if (controller.signal.aborted) return;
         subscriptionCursorRef.current = first.nextCursor;
         setSubscriptionNewestAt(first.newestAt);
@@ -365,7 +298,7 @@ export function useExploreResults({
     applyResult,
     fillOptions,
     forgetAutomaticFavorites,
-    loadFeedPage,
+    loadFeed,
     preparePosts,
     sort,
     effectiveUnreadOnly
@@ -499,7 +432,7 @@ export function useExploreResults({
         throw new Error('Could not mark the loaded posts as read. Try again.');
       }
       if (isFeed(sort)) {
-        const page = await loadFeedPage(subscriptionCursorRef.current, controller.signal);
+        const page = await loadFeed(subscriptionCursorRef.current, controller.signal);
         if (controller.signal.aborted) return [];
         subscriptionCursorRef.current = page.nextCursor;
         const prepared = await preparePosts(page.posts, postsRef.current, controller.signal);
@@ -538,7 +471,7 @@ export function useExploreResults({
     setPosts,
     applyResult,
     fillOptions,
-    loadFeedPage,
+    loadFeed,
     loading,
     preparePosts,
     sort
