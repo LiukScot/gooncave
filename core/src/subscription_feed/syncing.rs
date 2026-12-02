@@ -1,0 +1,371 @@
+//! Syncing each followed search: preparing rows, saving posts and reading older pages.
+
+use super::*;
+
+/// Brings the saved searches of `sites` in line with the subscriptions and returns them. A site
+/// whose subscriptions changed starts again from its newest posts.
+pub(super) async fn prepare(db: &Database, t: &Transport, sites: &[Site]) -> Result<Vec<Row>> {
+    let (tags, artists, pools) = db
+        .call(|c| Ok((store::searches(c)?, store::artists(c)?, store::pools(c)?)))
+        .await?;
+    let mut plans = Vec::new();
+    for site in sites {
+        let searches = subs::site_searches(&tags, &artists, &pools, site);
+        let absent = subs::absent_searches(db, t, site, &searches).await;
+        let queries = subs::site_queries(&searches, &absent, site);
+        // The inbox does not depend on the searches.
+        let searches = if site.engine == "furaffinity" {
+            vec![]
+        } else {
+            searches
+        };
+        let of = json!({"engine": site.engine, "base": site.base, "searches": searches});
+        plans.push((site.id.clone(), of, queries));
+    }
+    let followed = json!(artists).to_string();
+    db.call(move |c| {
+        let tx = c.transaction()?;
+        let mut rows = Vec::new();
+        for (index, (site, of, queries)) in plans.into_iter().enumerate() {
+            let inbox = of["engine"] == "furaffinity";
+            let saved: Option<String> = tx
+                .query_row(
+                    "SELECT searches FROM subscription_sites WHERE site_id=?1",
+                    [&site],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let saved = saved.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            if saved.as_ref() != Some(&of) {
+                if !keeps_posts(saved.as_ref(), &of) {
+                    tx.execute("DELETE FROM subscription_posts WHERE site_id=?1", [&site])?;
+                    tx.execute(
+                        "DELETE FROM subscription_searches WHERE site_id=?1",
+                        [&site],
+                    )?;
+                }
+                let of = of.to_string();
+                tx.execute(
+                    "INSERT INTO subscription_sites(site_id,searches) VALUES (?1,?2)
+                     ON CONFLICT(site_id) DO UPDATE SET searches=excluded.searches",
+                    params![site, of],
+                )?;
+            }
+            // The inbox has no searches to compare, so an artist unfollowed here or on the site
+            // takes their posts along. Only once the watchlist has been read: before, no one is
+            // followed yet.
+            if inbox && store::seen_artists(&tx, &site)?.is_some() {
+                tx.execute(
+                    "DELETE FROM subscription_posts WHERE site_id=?1
+                       AND lower(json_extract(post,'$.uploader')) NOT IN (SELECT value FROM json_each(?2))",
+                    params![site, followed],
+                )?;
+            }
+            // Searches regrouped (a Danbooru tag got its first post) keep the posts read so far.
+            let keys = queries.iter().map(|q| query_key(q)).collect::<HashSet<_>>();
+            let mut stale = Vec::new();
+            {
+                let mut s =
+                    tx.prepare("SELECT query FROM subscription_searches WHERE site_id=?1")?;
+                for key in s.query_map([&site], |r| r.get::<_, String>(0))? {
+                    let key = key?;
+                    if !keys.contains(&key) {
+                        stale.push(key);
+                    }
+                }
+            }
+            for key in stale {
+                tx.execute(
+                    "DELETE FROM subscription_searches WHERE site_id=?1 AND query=?2",
+                    params![site, key],
+                )?;
+            }
+            for query in queries {
+                let key = query_key(&query);
+                tx.execute(
+                    "INSERT OR IGNORE INTO subscription_searches(site_id,query) VALUES (?1,?2)",
+                    params![site, key],
+                )?;
+                let (head, tail, tail_at, synced_at): (String, String, Option<i64>, i64) = tx
+                    .query_row(
+                        "SELECT head,tail,tail_at,synced_at FROM subscription_searches
+                         WHERE site_id=?1 AND query=?2",
+                        params![site, key],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )?;
+                rows.push(Row {
+                    site: index,
+                    query,
+                    head: serde_json::from_str(&head).map_err(|_| damaged())?,
+                    tail: serde_json::from_str(&tail).map_err(|_| damaged())?,
+                    tail_at,
+                    synced_at,
+                });
+            }
+        }
+        tx.commit()?;
+        Ok(rows)
+    })
+    .await
+}
+
+/// Whether a site's saved posts still belong to the feed after its searches changed from `saved`
+/// to `now`: they do when the site is the same and every search followed before still is. Posts
+/// do not record the search that found them, so a removed search clears the site's posts.
+pub(super) fn keeps_posts(saved: Option<&Value>, now: &Value) -> bool {
+    let Some(saved) = saved else {
+        return false;
+    };
+    let searches = |v: &Value| v["searches"].as_array().cloned().unwrap_or_default();
+    let followed = searches(now);
+    saved["engine"] == now["engine"]
+        && saved["base"] == now["base"]
+        && searches(saved).iter().all(|s| followed.contains(s))
+}
+
+/// Each post's sort date: its own, never later than the post above it (see
+/// [`subs::run_dates`]); a page without dates takes the time it was read.
+pub(super) fn dated(posts: Vec<Value>, above: Option<i64>) -> Vec<(i64, Value)> {
+    let at = now();
+    let dates = subs::run_dates(&posts, above);
+    posts
+        .into_iter()
+        .zip(dates)
+        .map(|(mut post, date)| {
+            let date = if date == i64::MAX { at } else { date };
+            // Shown with the date it sorts by, so it never reads newer than a post above it.
+            if subs::posted(&post).is_none_or(|d| d > date) {
+                if let Some(text) = time::OffsetDateTime::from_unix_timestamp(date)
+                    .ok()
+                    .and_then(|d| {
+                        d.format(&time::format_description::well_known::Rfc3339)
+                            .ok()
+                    })
+                {
+                    post["createdAt"] = json!(text);
+                }
+            }
+            (date, post)
+        })
+        .collect()
+}
+/// A post read again (by a second search, or a later sync) keeps its place and the date shown
+/// with it; the rest of it is updated.
+pub(super) fn save_posts(c: &Connection, site: &str, posts: &[(i64, Value)]) -> Result<()> {
+    let mut s = c.prepare(
+        "INSERT INTO subscription_posts(site_id,remote_id,sort_at,post) VALUES (?1,?2,?3,?4)
+         ON CONFLICT(site_id,remote_id) DO UPDATE
+         SET post=json_set(excluded.post,'$.createdAt',json_extract(post,'$.createdAt'))",
+    )?;
+    for (date, post) in posts {
+        let id = post["remoteId"]
+            .as_str()
+            .ok_or_else(|| crate::booru_http::remote("The site sent a post without an ID."))?;
+        s.execute(params![site, id, date, post.to_string()])?;
+    }
+    Ok(())
+}
+
+/// Reads the posts of `row` newer than the newest saved, or its first page when it has none.
+/// Returns the posts saved.
+pub(super) async fn sync_row(
+    db: &Database,
+    t: &Transport,
+    site: &Site,
+    row: &Row,
+) -> Result<Vec<Value>> {
+    let first = row.unread();
+    let known = row.head.iter().map(String::as_str).collect::<HashSet<_>>();
+    let newest_known = row
+        .head
+        .iter()
+        .filter_map(|id| id.parse::<u64>().ok())
+        .max();
+    let mut at = Position::default();
+    let mut found = Vec::new();
+    let mut reached = first;
+    for _ in 0..if first { 1 } else { MAX_NEW_PAGES } {
+        let read = subs::read(t, site, &row.query, &at).await?;
+        let mut stop = false;
+        for post in &read.posts {
+            let id = post["remoteId"].as_str().unwrap_or_default();
+            if known.contains(id)
+                || subs::post_id(post)
+                    .zip(newest_known)
+                    .is_some_and(|(n, m)| n <= m)
+            {
+                stop = true;
+                break;
+            }
+            found.push(post.clone());
+        }
+        at = read.after(&at);
+        if stop || at.done {
+            reached = true;
+            break;
+        }
+    }
+    let posts = dated(found, None);
+    let mut head = posts
+        .iter()
+        .filter_map(|(_, p)| p["remoteId"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    head.extend(row.head.iter().cloned());
+    head.truncate(HEAD_IDS);
+    let oldest = posts.last().map(|(date, _)| *date);
+    let (site_id, key, saved) = (site.id.clone(), query_key(&row.query), posts.clone());
+    let kept = db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            if !followed(&tx, &site_id, &key)? {
+                return Ok(false);
+            }
+            save_posts(&tx, &site_id, &saved)?;
+            tx.execute(
+            "UPDATE subscription_searches SET head=?3, synced_at=?4 WHERE site_id=?1 AND query=?2",
+            params![site_id, key, json!(head).to_string(), now()],
+        )?;
+            if !reached || first {
+                // A first read, or more new posts than one sync reads: older posts carry on from here.
+                tx.execute(
+                    "UPDATE subscription_searches SET tail=?3, tail_at=?4, done=?5
+                 WHERE site_id=?1 AND query=?2",
+                    params![
+                        site_id,
+                        key,
+                        serde_json::to_string(&at).map_err(|e| Error::Storage(e.to_string()))?,
+                        oldest.unwrap_or_else(now),
+                        at.done
+                    ],
+                )?;
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+        .await?;
+    Ok(saved_posts(kept, posts))
+}
+
+/// Whether `key` is still one of the site's searches. `prepare` drops a search whose
+/// subscription was removed, with its posts, while a sync may still be reading it.
+pub(super) fn followed(c: &Connection, site: &str, key: &str) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM subscription_searches WHERE site_id=?1 AND query=?2)",
+        params![site, key],
+        |r| r.get(0),
+    )?)
+}
+pub(super) fn saved_posts(kept: bool, posts: Vec<(i64, Value)>) -> Vec<Value> {
+    if kept {
+        posts.into_iter().map(|(_, p)| p).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Reads the next older page of `row`. Returns the posts saved.
+pub(super) async fn read_older(
+    db: &Database,
+    t: &Transport,
+    site: &Site,
+    row: &Row,
+) -> Result<Vec<Value>> {
+    let read = subs::read(t, site, &row.query, &row.tail).await?;
+    let next = read.after(&row.tail);
+    let posts = dated(read.posts, row.tail_at);
+    let oldest = posts.last().map(|(date, _)| *date).or(row.tail_at);
+    let (site_id, key, saved) = (site.id.clone(), query_key(&row.query), posts.clone());
+    let (from, to) = (
+        serde_json::to_string(&row.tail).map_err(|e| Error::Storage(e.to_string()))?,
+        serde_json::to_string(&next).map_err(|e| Error::Storage(e.to_string()))?,
+    );
+    let kept = db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            if !followed(&tx, &site_id, &key)? {
+                return Ok(false);
+            }
+            // A sync that moved the tail meanwhile wins; these posts are saved either way.
+            save_posts(&tx, &site_id, &saved)?;
+            tx.execute(
+                "UPDATE subscription_searches SET tail=?4, tail_at=?5, done=?6
+             WHERE site_id=?1 AND query=?2 AND tail=?3",
+                params![site_id, key, from, to, oldest, next.done],
+            )?;
+            tx.commit()?;
+            Ok(true)
+        })
+        .await?;
+    Ok(saved_posts(kept, posts))
+}
+
+pub(super) type Work =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<Value>>> + Send>>;
+pub(super) type Job = fn(Database, Transport, Site, Row) -> Work;
+pub(super) fn sync_job(db: Database, t: Transport, site: Site, row: Row) -> Work {
+    Box::pin(async move { sync_row(&db, &t, &site, &row).await })
+}
+pub(super) fn older_job(db: Database, t: Transport, site: Site, row: Row) -> Work {
+    Box::pin(async move { read_older(&db, &t, &site, &row).await })
+}
+
+/// Runs `job` on each row, a few at a time per site. Returns the posts saved, by site index, and
+/// the first error of each site that failed. With `count`, each finished row counts in
+/// `subscription_progress`.
+pub(super) async fn run(
+    db: &Database,
+    t: &Transport,
+    sites: &[Site],
+    rows: Vec<Row>,
+    job: Job,
+    count: bool,
+) -> (Vec<(usize, Value)>, HashMap<usize, String>) {
+    let mut queued = rows.into_iter().collect::<std::collections::VecDeque<_>>();
+    let mut running = vec![0; sites.len()];
+    let mut pending = tokio::task::JoinSet::new();
+    let (mut saved, mut failed) = (Vec::new(), HashMap::new());
+    loop {
+        while pending.len() < subs::PARALLEL_SEARCHES {
+            let Some(at) = queued
+                .iter()
+                .position(|r| running[r.site] < subs::parallel_searches(&sites[r.site]))
+            else {
+                break;
+            };
+            let row = queued.remove(at).unwrap();
+            running[row.site] += 1;
+            let index = row.site;
+            let work = job(db.clone(), t.clone(), sites[index].clone(), row);
+            pending.spawn(async move { (index, work.await) });
+        }
+        let Some(done) = pending.join_next().await else {
+            break;
+        };
+        match done {
+            Ok((index, result)) => {
+                running[index] -= 1;
+                if count {
+                    if let Some((read, _)) = db
+                        .subscription_progress
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .as_mut()
+                    {
+                        *read += 1;
+                    }
+                }
+                match result {
+                    Ok(posts) => saved.extend(posts.into_iter().map(|p| (index, p))),
+                    Err(e) => {
+                        failed.entry(index).or_insert_with(|| e.to_string());
+                        // The other searches of a failing site would fail the same way.
+                        queued.retain(|r| r.site != index);
+                    }
+                }
+            }
+            // A task that panicked keeps its slot: its site has failed anyway.
+            Err(e) => eprintln!("[developer] A subscription search task failed: {e}"),
+        }
+    }
+    (saved, failed)
+}

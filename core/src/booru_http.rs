@@ -15,6 +15,7 @@ mod responses;
 pub(crate) use responses::*;
 
 mod address;
+pub use address::{local_sites_allowed, LOCAL_SITES};
 mod pacing;
 mod transport;
 use pacing::*;
