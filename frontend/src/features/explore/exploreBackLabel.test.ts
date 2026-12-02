@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { exploreBackLabel } from './useExploreDetailRoute';
+import { exploreBackLabel } from './detailBack';
 
 describe('exploreBackLabel', () => {
   it('names the page a post was opened on', () => {

@@ -7,18 +7,17 @@ import {
   automaticDuplicateFavoriteTargets,
   copiesToUnfavorite,
   drainAutomaticFavoriteQueue,
-  galleryMatchBatches,
   type AutomaticFavoriteQueueItem
 } from './automaticDuplicateFavorites';
 import { shouldAutoVote } from './autoVote';
 import { sendWhenSiteAllows } from './favoriteRetryQueue';
+import { syncFavorite } from './favoriteSync';
 import { explorePostKey } from './navSequence';
+import { useGalleryFavoriteMatches } from './useGalleryFavoriteMatches';
 import { voteDelta } from './voteDelta';
 
 import { api, type ExplorePost, type RelatedPost } from '@/api';
 import { queryKeys } from '@/lib/query-keys';
-
-const FAVORITE_SETTLE_MS = 150;
 
 /** Votes and favorites on Explore posts, including favoriting every copy that matches a Gallery file. */
 export function useExplorePostActions({
@@ -107,8 +106,6 @@ export function useExplorePostActions({
   const favoriteWorkersRef = useRef(new Map<string, Promise<void>>());
   const favoritesWaitingRef = useRef(0);
   const automaticFavoriteAttemptsRef = useRef(new Set<string>());
-  const galleryMatchAttemptsRef = useRef(new Set<string>());
-  const [galleryMatchRevision, setGalleryMatchRevision] = useState(0);
   const automaticFavoriteQueueRef = useRef<AutomaticFavoriteQueueItem[]>([]);
   const automaticFavoriteWorkerRef = useRef<Promise<void> | null>(null);
   const automaticFavoriteGenerationRef = useRef(0);
@@ -122,62 +119,54 @@ export function useExplorePostActions({
     []
   );
 
+  const { recheck: recheckGalleryMatches, forget: forgetGalleryMatches } = useGalleryFavoriteMatches({
+    enabled: favoriteEveryMatchedCopy,
+    posts,
+    setPosts,
+    isFavorited,
+    siteById,
+    generationRef: automaticFavoriteGenerationRef
+  });
+
   /** Stops the automatic favorites of the results being replaced, and lets the new ones be tried. */
   const forgetAutomaticFavorites = useCallback(() => {
     automaticFavoriteGenerationRef.current += 1;
     automaticFavoriteAttemptsRef.current.clear();
-    galleryMatchAttemptsRef.current.clear();
+    forgetGalleryMatches();
     automaticFavoriteQueueRef.current.length = 0;
-  }, []);
+  }, [forgetGalleryMatches]);
 
-  useEffect(() => {
-    if (!favoriteEveryMatchedCopy) {
-      galleryMatchAttemptsRef.current.clear();
-      return;
-    }
-    const candidates = posts.filter((post) => {
-      const key = explorePostKey(post);
-      return Boolean(
-        post.matchPreviewUrl &&
-        !post.galleryFavoriteMatch &&
-        !post.favoriteDeclined &&
-        !isFavorited(post) &&
-        siteById.get(post.siteId)?.canFavorite &&
-        !galleryMatchAttemptsRef.current.has(key)
-      );
-    });
-    if (!candidates.length) return;
-
-    for (const post of candidates) {
-      galleryMatchAttemptsRef.current.add(explorePostKey(post));
-    }
-    const generation = automaticFavoriteGenerationRef.current;
-    void (async () => {
-      for (const batch of galleryMatchBatches(candidates)) {
-        if (generation !== automaticFavoriteGenerationRef.current) return;
-        const { keys } = await api.exploreGalleryMatches(batch);
-        if (generation !== automaticFavoriteGenerationRef.current) return;
-        const matched = new Set(keys);
-        if (matched.size) {
-          setPosts((current) => current.map((post) =>
-            matched.has(explorePostKey(post))
-              ? { ...post, galleryFavoriteMatch: true }
-              : post
-          ));
-        }
+  /** Adds a favorite, waiting while the site refuses favorites for now; `null` when taken back meanwhile. */
+  const addFavorite = useCallback(
+    async (post: ExplorePost, autoVote: boolean, stillWanted: () => boolean) => {
+      let waited = false;
+      try {
+        return await sendWhenSiteAllows(
+          post.siteId,
+          () =>
+            api.exploreFavorite({
+              siteId: post.siteId,
+              remoteId: post.remoteId,
+              fileUrl: post.fileUrl ?? undefined,
+              autoVote
+            }),
+          stillWanted,
+          () => {
+            if (!waited) favoritesWaitingRef.current += 1;
+            waited = true;
+            toast.info(`${post.siteName} is not taking favorites right now`, {
+              id: 'favorites-waiting',
+              description: 'Retrying automatically…'
+            });
+          }
+        );
+      } finally {
+        // The notice stays while another favorite is still waiting.
+        if (waited && (favoritesWaitingRef.current -= 1) === 0) toast.dismiss('favorites-waiting');
       }
-    })().catch((error) => {
-      if (generation !== automaticFavoriteGenerationRef.current) return;
-      notifyActionError('Could not check your gallery for matches', error);
-    });
-  }, [
-    favoriteEveryMatchedCopy,
-    galleryMatchRevision,
-    isFavorited,
-    posts,
-    setPosts,
-    siteById
-  ]);
+    },
+    []
+  );
 
   const addToScore = useCallback((key: string, delta: number) => {
     if (delta === 0) return;
@@ -297,112 +286,47 @@ export function useExplorePostActions({
         addToScore(key, optimisticVoteDelta);
       }
       const worker = (async () => {
-        let actual = favorited;
-        let favoriteWasSent = false;
-        let remoteVote = previousVote;
-        try {
-          while (true) {
-            if (actual !== favoriteDesiredRef.current.get(key)) {
-              await new Promise((resolve) =>
-                globalThis.setTimeout(resolve, FAVORITE_SETTLE_MS)
-              );
-              if (actual === favoriteDesiredRef.current.get(key)) continue;
-              const target = favoriteDesiredRef.current.get(key)!;
-              if (target) {
-                favoriteWasSent = true;
-                let waited = false;
-                const favoriteResult = await sendWhenSiteAllows(
-                  post.siteId,
-                  () =>
-                    api.exploreFavorite({
-                      siteId: post.siteId,
-                      remoteId: post.remoteId,
-                      fileUrl: post.fileUrl ?? undefined,
-                      autoVote: optimisticAutoVote
-                    }),
-                  () => favoriteDesiredRef.current.get(key) === true,
-                  () => {
-                    if (!waited) favoritesWaitingRef.current += 1;
-                    waited = true;
-                    toast.info(`${post.siteName} is not taking favorites right now`, {
-                      id: 'favorites-waiting',
-                      description: 'Retrying automatically…'
-                    });
-                  }
-                ).finally(() => {
-                  // The notice stays while another favorite is still waiting.
-                  if (waited && (favoritesWaitingRef.current -= 1) === 0) {
-                    toast.dismiss('favorites-waiting');
-                  }
-                });
-                // Un-favorited while it waited in the queue: nothing was added.
-                if (!favoriteResult) {
-                  rollbackAutoVote();
-                  continue;
-                }
-                actual = true;
-                if (optimisticAutoVote) {
-                  remoteVote = favoriteResult.voteError ? previousVote : 1;
-                  if (
-                    favoriteResult.voteError &&
-                    !deferredFavoriteVoteRef.current.has(key)
-                  ) {
-                    rollbackAutoVote();
-                    notifyActionError(`Could not save your vote on ${post.siteName}`, favoriteResult.voteError);
-                  }
-                }
-              } else {
-                await api.exploreUnfavorite({
-                  siteId: post.siteId,
-                  remoteId: post.remoteId
-                });
-                actual = false;
-              }
-              if (desired && refreshGalleryMatches) {
-                galleryMatchAttemptsRef.current.clear();
-                setGalleryMatchRevision((current) => current + 1);
-              }
-              continue;
-            }
-
-            if (deferredFavoriteVoteRef.current.has(key)) {
-              const desiredVote = deferredFavoriteVoteRef.current.get(key)!;
-              if (desiredVote === remoteVote) break;
-              try {
-                await api.exploreVote({
-                  siteId: post.siteId,
-                  remoteId: post.remoteId,
-                  score: desiredVote ?? 0,
-                  previousScore:
-                    desiredVote === null ? remoteVote ?? undefined : undefined
-                });
-                remoteVote = desiredVote;
-                continue;
-              } catch (error) {
-                setVotedKeys((current) =>
-                  new Map(current).set(key, remoteVote)
-                );
-                addToScore(key, voteDelta(desiredVote, remoteVote ?? 0));
-                notifyActionError(`Could not save your vote on ${post.siteName}`, error);
-                deferredFavoriteVoteRef.current.delete(key);
-              }
-            }
-            break;
-          }
-        } catch (err) {
-          favoriteDesiredRef.current.set(key, actual);
-          setFavoriteOverrides((current) => new Map(current).set(key, actual));
-          recordFavorite(key, actual);
-          rollbackAutoVote();
-          notifyActionError(`Could not update the favorite on ${post.siteName}`, err);
-        } finally {
-          if (optimisticAutoVote && !favoriteWasSent && !actual) {
+        const outcome = await syncFavorite({
+          favorited,
+          vote: previousVote,
+          autoVote: optimisticAutoVote,
+          desired: () => favoriteDesiredRef.current.get(key)!,
+          deferredVote: () => deferredFavoriteVoteRef.current.get(key),
+          add: () => addFavorite(post, optimisticAutoVote, () => favoriteDesiredRef.current.get(key) === true),
+          remove: () => api.exploreUnfavorite({ siteId: post.siteId, remoteId: post.remoteId }),
+          sendVote: (vote, previous) =>
+            api.exploreVote({
+              siteId: post.siteId,
+              remoteId: post.remoteId,
+              score: vote ?? 0,
+              previousScore: vote === null ? previous ?? undefined : undefined
+            }),
+          onAbandoned: rollbackAutoVote,
+          onAutoVoteFailed: (error) => {
             rollbackAutoVote();
+            notifyActionError(`Could not save your vote on ${post.siteName}`, error);
+          },
+          onWritten: () => {
+            if (desired && refreshGalleryMatches) recheckGalleryMatches();
+          },
+          onVoteFailed: (vote, remote, error) => {
+            setVotedKeys((current) => new Map(current).set(key, remote));
+            addToScore(key, voteDelta(vote, remote ?? 0));
+            notifyActionError(`Could not save your vote on ${post.siteName}`, error);
+            deferredFavoriteVoteRef.current.delete(key);
           }
-          favoriteWorkersRef.current.delete(key);
-          deferredFavoriteVoteRef.current.delete(key);
-          setPendingFavoriteKey((current) => current === key ? null : current);
+        });
+        if ('error' in outcome) {
+          favoriteDesiredRef.current.set(key, outcome.favorited);
+          setFavoriteOverrides((current) => new Map(current).set(key, outcome.favorited));
+          recordFavorite(key, outcome.favorited);
+          rollbackAutoVote();
+          notifyActionError(`Could not update the favorite on ${post.siteName}`, outcome.error);
         }
+        if (optimisticAutoVote && !outcome.sent && !outcome.favorited) rollbackAutoVote();
+        favoriteWorkersRef.current.delete(key);
+        deferredFavoriteVoteRef.current.delete(key);
+        setPendingFavoriteKey((current) => (current === key ? null : current));
       })();
       favoriteWorkersRef.current.set(key, worker);
       await worker;
@@ -410,11 +334,13 @@ export function useExplorePostActions({
       return favoriteDesiredRef.current.get(key) === desired;
     },
     [
+      addFavorite,
       addToScore,
       autoVoteOnFavorite,
       favoriteEveryMatchedCopy,
       isFavorited,
       posts,
+      recheckGalleryMatches,
       recordFavorite,
       siteById,
       voteOf
