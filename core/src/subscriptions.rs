@@ -60,6 +60,11 @@ async fn tags(State(db): State<Database>) -> Result<Json<Value>> {
         json!({"tags":tags,"artists":artists,"aliases":aliases}),
     ))
 }
+/// Whether `search` is one plain tag, with no operator or wildcard.
+fn plain_tag(search: &str) -> bool {
+    !search.contains(|c: char| c.is_whitespace() || c == ':' || c == '*')
+        && !search.starts_with(['-', '~'])
+}
 /// The saved single-tag searches the tag vocabulary has renamed, with the tag they now go by: a
 /// site answers the old name with posts carrying only the new one.
 pub(crate) fn aliases(
@@ -68,7 +73,7 @@ pub(crate) fn aliases(
 ) -> Result<HashMap<String, String>> {
     let mut renamed = HashMap::new();
     for tag in tags {
-        if tag.contains([' ', ':', '*']) || tag.starts_with(['-', '~']) {
+        if !plain_tag(tag) {
             continue;
         }
         let now = crate::tags::canonical(c, &crate::tags::normalize(tag))?;
@@ -147,7 +152,7 @@ fn artist_searches(c: &rusqlite::Connection, tags: &[String]) -> Result<Vec<Stri
     )?;
     let mut artists = Vec::new();
     for tag in tags {
-        if tag.contains([' ', ':', '*']) || tag.starts_with(['-', '~']) {
+        if !plain_tag(tag) {
             continue;
         }
         if s.query_row([tag], |r| r.get(0))? {
@@ -577,15 +582,12 @@ pub(crate) async fn absent_searches(
     site: &Site,
     searches: &[String],
 ) -> Vec<usize> {
-    let plain = |s: &str| {
-        !s.chars().any(|c| c.is_whitespace() || c == ':' || c == '*') && !s.starts_with(['-', '~'])
-    };
     if site.engine != "danbooru" {
         return vec![];
     }
     let mut names = searches
         .iter()
-        .filter(|s| plain(s))
+        .filter(|s| plain_tag(s))
         .map(|s| s.to_lowercase())
         .collect::<Vec<_>>();
     names.sort();
@@ -623,7 +625,7 @@ pub(crate) async fn absent_searches(
     searches
         .iter()
         .enumerate()
-        .filter(|(_, s)| plain(s) && !known.contains(&s.to_lowercase()))
+        .filter(|(_, s)| plain_tag(s) && !known.contains(&s.to_lowercase()))
         .map(|(i, _)| i)
         .collect()
 }

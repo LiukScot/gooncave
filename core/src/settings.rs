@@ -111,18 +111,7 @@ pub fn update(connection: &mut Connection, section: &str, patch: Value) -> Resul
             let tags = next["tags"].as_array().expect("validated tags");
             let mut normalized = Vec::new();
             for tag in tags {
-                let tag: String = tag
-                    .as_str()
-                    .expect("validated tag")
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join("_")
-                    .chars()
-                    .filter(|character| {
-                        character.is_ascii_alphanumeric() || "_:()-".contains(*character)
-                    })
-                    .collect::<String>()
-                    .to_ascii_lowercase();
+                let tag = crate::tags::normalize(tag.as_str().expect("validated tag"));
                 if !tag.is_empty() && !normalized.contains(&tag) {
                     normalized.push(tag);
                 }

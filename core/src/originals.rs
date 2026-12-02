@@ -247,6 +247,10 @@ pub(crate) struct Job {
     /// Files whose original could not be fetched since the app started; not retried in the
     /// background until a restart.
     failed: Mutex<HashSet<String>>,
+    /// Files the sync folder did not take or give, the longest waiting first. They move after
+    /// every other file, so one the folder always refuses does not keep the rest waiting. The
+    /// error cannot tell: a server that refuses a large upload often just closes the connection.
+    postponed: Mutex<Vec<String>>,
     /// Deleted files whose booru favorites could not be removed since the app started; not
     /// retried in the background until a restart.
     unfavorite_failed: Mutex<HashSet<String>>,
@@ -321,6 +325,33 @@ async fn listing(db: &Database, folder: &Folder, fresh: bool) -> Result<Arc<List
     Ok(listing)
 }
 
+/// Puts the files that did not move last time after the others.
+fn postponed_last<T>(db: &Database, files: &mut [T], sha: impl Fn(&T) -> &str) {
+    let postponed = db
+        .originals
+        .postponed
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    files.sort_by_cached_key(|file| postponed.iter().position(|known| known == sha(file)));
+}
+
+/// Notes whether a file moved. `true` when it did not move last time either.
+fn note_move(db: &Database, sha: &str, moved: bool) -> bool {
+    let mut postponed = db
+        .originals
+        .postponed
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let known = postponed.iter().position(|known| known == sha);
+    if let Some(index) = known {
+        postponed.remove(index);
+    }
+    if !moved {
+        postponed.push(sha.to_owned());
+    }
+    known.is_some()
+}
+
 fn forget_listing(db: &Database) {
     *db.originals
         .listing
@@ -362,9 +393,12 @@ fn extension(path: &str) -> Option<String> {
     media::detect_kind(Path::new(&format!("file.{extension}"))).map(|_| extension)
 }
 
+/// The hash, path, library folder and thumbnail of a file on this device.
+type LocalFile = (String, String, String, Option<String>);
+
 /// Uploads every original and thumbnail of this device that the folder lacks.
 async fn upload(db: &Database, folder: &Folder, listing: &Listing) -> Result<()> {
-    let rows: Vec<(String, String, String, Option<String>)> = db
+    let rows: Vec<LocalFile> = db
         .call(|c| {
             let mut s = c.prepare(
                 "SELECT f.sha256, f.path, folders.path, f.thumb_path FROM files f
@@ -377,7 +411,7 @@ async fn upload(db: &Database, folder: &Folder, listing: &Listing) -> Result<()>
             Ok(rows)
         })
         .await?;
-    let missing: Vec<_> = rows
+    let mut missing: Vec<_> = rows
         .into_iter()
         .filter(|(sha, _, _, thumb)| {
             !listing.media.contains_key(sha)
@@ -391,21 +425,31 @@ async fn upload(db: &Database, folder: &Folder, listing: &Listing) -> Result<()>
     }
     folder.create_folder(MEDIA).await?;
     folder.create_folder(THUMBS).await?;
+    postponed_last(db, &mut missing, |(sha, ..)| sha);
     let total = missing.len();
-    for (done, (sha, path, root, thumb)) in missing.into_iter().enumerate() {
+    for (done, file) in missing.iter().enumerate() {
         db.originals
             .set_status(json!({"state": "uploading", "done": done, "total": total, "error": null}));
-        // A file whose original stays out of the folder keeps its thumbnail out too.
-        if !listing.media.contains_key(&sha)
-            && !upload_original(db, folder, &sha, &path, &root).await?
-        {
-            continue;
+        let (sha, path, root, thumb) = file;
+        let moved = async {
+            // A file whose original stays out of the folder keeps its thumbnail out too.
+            if !listing.media.contains_key(sha)
+                && !upload_original(db, folder, sha, path, root).await?
+            {
+                return Ok(());
+            }
+            if let Some(thumb) = thumb {
+                upload_thumbnail(db, folder, listing, sha, thumb).await?;
+            }
+            Ok(())
         }
-        if let Some(thumb) = thumb {
-            upload_thumbnail(db, folder, listing, &sha, &thumb).await?;
+        .await;
+        note_move(db, sha, moved.is_ok());
+        if moved.is_err() {
+            forget_listing(db);
+            return moved;
         }
     }
-    forget_listing(db);
     Ok(())
 }
 
@@ -421,17 +465,15 @@ async fn upload_original(
     let Some(extension) = extension(path) else {
         return Ok(false);
     };
-    let local = db
-        .library()
-        .resolve_file(Path::new(root), Path::new(path))?;
-    // A file deleted outside GoonCave since the last scan must not stop every other upload.
-    if !tokio::fs::try_exists(&local).await? {
+    // A file deleted outside GoonCave since the last scan, alone or with its folder, must not stop
+    // every other upload.
+    let Some(local) = on_disk(db, root, path).await else {
         eprintln!(
             "Skipped uploading {}: the file is no longer on this device. The next folder scan removes it.",
             &sha[..12]
         );
         return Ok(false);
-    }
+    };
     folder
         .put_file(&format!("{MEDIA}{sha}.{extension}"), &local)
         .await?;
@@ -480,10 +522,19 @@ async fn upload_thumbnail(
     Ok(())
 }
 
+/// Where the file at `path` in the library folder `root` is, or `None` when it cannot be used.
+async fn on_disk(db: &Database, root: &str, path: &str) -> Option<std::path::PathBuf> {
+    let local = db
+        .library()
+        .resolve_file(Path::new(root), Path::new(path))
+        .ok()?;
+    tokio::fs::try_exists(&local).await.ok()?.then_some(local)
+}
+
 /// Gives files missing on this device the thumbnail another device stored in the folder, or a
 /// better one than they have (see `replaces_thumbnail`).
 async fn fetch_thumbnails(db: &Database, folder: &Folder, listing: &Listing) -> Result<()> {
-    let wanted: Vec<(String, Option<String>)> = db
+    let mut wanted: Vec<(String, Option<String>)> = db
         .call(|c| {
             let mut s = c.prepare(
                 "SELECT DISTINCT sha256, thumb_path FROM files WHERE location_type = 'REMOTE'",
@@ -496,6 +547,7 @@ async fn fetch_thumbnails(db: &Database, folder: &Folder, listing: &Listing) -> 
         .await?;
     let directory = db.library().thumbnails.clone();
     tokio::fs::create_dir_all(&directory).await?;
+    postponed_last(db, &mut wanted, |(sha, _)| sha);
     for (sha, previous) in wanted {
         let Some(name) = listing
             .thumbs
@@ -512,12 +564,19 @@ async fn fetch_thumbnails(db: &Database, folder: &Folder, listing: &Listing) -> 
             let part = tempfile::Builder::new()
                 .prefix(".thumbnail-")
                 .tempfile_in(&directory)?;
-            if folder
+            let got = folder
                 .download(&format!("{THUMBS}{name}"), part.path(), MAX_THUMBNAIL_BYTES)
-                .await?
-                .is_none()
-            {
-                continue;
+                .await;
+            let postponed = note_move(db, &sha, got.is_ok());
+            match got {
+                Ok(Some(_)) => {}
+                Ok(None) => continue,
+                // Only thumbnails that failed before are left, so previews can come from sites.
+                Err(error) if postponed => {
+                    eprintln!("Cannot fetch the thumbnail of {sha}: {error}");
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
             }
             part.persist(&target).map_err(|e| Error::Io(e.error))?;
         }
@@ -1889,25 +1948,33 @@ async fn pass(db: &Database) -> Result<()> {
     purge(db, folder.as_ref()).await?;
     let settings = db.call(|c| settings(c)).await?;
     let mut known = Arc::new(Listing::default());
+    let mut moved = Ok(());
     if let Some(folder) = &folder {
-        let listing = listing(db, folder, true).await?;
-        purge_folder(db, folder, &listing).await?;
-        note_folder(db, &listing).await?;
-        recall_set_aside(db, &listing).await?;
-        if settings.upload {
-            upload(db, folder, &listing).await?;
+        known = listing(db, folder, true).await?;
+        let purged = purge_folder(db, folder, &known).await;
+        note_folder(db, &known).await?;
+        recall_set_aside(db, &known).await?;
+        let uploaded = match settings.upload {
+            true => upload(db, folder, &known).await,
+            false => Ok(()),
+        };
+        moved = purged.and(uploaded);
+        // One file the folder refuses must not stop the rest. A folder that no longer answers
+        // must: every download would fail and wait for a restart.
+        if moved.is_err() {
+            known = listing(db, folder, true).await?;
         }
-        known = listing;
     }
     // A running scan may be finding the originals of remote rows right now, for example after the
     // library moved: downloading or freeing them meanwhile would fetch copies the disk already has.
     if db.scan.running.load(std::sync::atomic::Ordering::Relaxed) {
-        return Ok(());
+        return moved;
     }
     if !settings.keep_all {
         free_space(db, &known).await?;
     }
-    download(db, settings.keep_all).await
+    download(db, settings.keep_all).await?;
+    moved
 }
 
 /// Whether the system is downloading originals for this device.
@@ -2143,9 +2210,13 @@ async fn free_space_of(db: &Database, listing: &Listing, only: Option<&str>) -> 
         let Ok(_freeing) = db.scan.lock.try_write() else {
             return Ok(());
         };
-        let local = db
+        // Its folder is gone or was replaced; the next scan sorts this file out.
+        let Ok(local) = db
             .library()
-            .resolve_file(Path::new(&root), Path::new(&path))?;
+            .resolve_file(Path::new(&root), Path::new(&path))
+        else {
+            continue;
+        };
         // The row moves to the synced copy before the file goes, so a scan never sees a LOCAL
         // row without its file. A file left behind by a failed removal is claimed again.
         db.call(move |c| {
@@ -2707,6 +2778,100 @@ mod tests {
         assert!(
             !dav.files().keys().any(|key| key.contains(&gone)),
             "nothing of the deleted file reached the folder"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_the_folder_refuses_does_not_stop_the_others() {
+        let (url, dav) = serve().await;
+        let files = fixtures();
+        let a = Device::open(
+            &url,
+            &[("one.png", &files.first), ("two.png", &files.second)],
+        )
+        .await;
+        let refused = a.value("SELECT MIN(sha256) FROM files").await.unwrap();
+        let other = a.value("SELECT MAX(sha256) FROM files").await.unwrap();
+        dav.refuse(&refused);
+        choose(&a, json!({"upload": true, "keepAll": false})).await;
+
+        pass(&a.db).await.unwrap_err();
+        pass(&a.db).await.unwrap_err();
+
+        assert!(
+            dav.files().keys().any(|key| key.contains(&other)),
+            "the other file reached the folder"
+        );
+        assert_eq!(
+            a.value("SELECT sha256 FROM files WHERE location_type = 'REMOTE'")
+                .await
+                .as_deref(),
+            Some(other.as_str()),
+            "only the uploaded file left this device"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_fails_in_a_missing_folder_does_not_stop_the_others() {
+        let (url, dav) = serve().await;
+        let files = fixtures();
+        let a = Device::open(
+            &url,
+            &[("one.png", &files.first), ("two.png", &files.second)],
+        )
+        .await;
+        let gone = a.value("SELECT MIN(sha256) FROM files").await.unwrap();
+        let other = a.value("SELECT MAX(sha256) FROM files").await.unwrap();
+        a.sql(&format!(
+            "UPDATE files SET path = 'deleted/one.png' WHERE sha256 = '{gone}'"
+        ))
+        .await;
+        choose(&a, json!({"upload": true, "keepAll": false})).await;
+
+        pass(&a.db).await.unwrap();
+
+        assert!(dav.files().keys().any(|key| key.contains(&other)));
+        assert!(
+            !dav.files().keys().any(|key| key.contains(&gone)),
+            "nothing was uploaded for the missing file"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_thumbnail_the_folder_refuses_does_not_stop_the_others() {
+        let (url, dav) = serve().await;
+        let files = fixtures();
+        let a = Device::open(
+            &url,
+            &[("one.png", &files.first), ("two.png", &files.second)],
+        )
+        .await;
+        choose(&a, json!({"upload": true, "keepAll": true})).await;
+        a.sync(Trigger::Full).await;
+        pass(&a.db).await.unwrap();
+        let b = Device::open(&url, &[]).await;
+        choose(&b, json!({"keepAll": false})).await;
+        b.sync(Trigger::Full).await;
+        pass(&b.db).await.unwrap();
+        b.sync(Trigger::Full).await;
+        let refused = b.value("SELECT MIN(sha256) FROM files").await.unwrap();
+        dav.refuse(&format!("thumbnails/{refused}"));
+
+        // The first failure may come before the others were tried.
+        let _ = previews(&b.db, true).await;
+        previews(&b.db, true)
+            .await
+            .expect("sites are asked for what the folder does not give");
+
+        assert_eq!(
+            count(
+                &b,
+                &format!(
+                    "SELECT CAST(count(*) AS TEXT) FROM files WHERE sha256 <> '{refused}' AND thumb_path IS NOT NULL"
+                )
+            )
+            .await,
+            "1"
         );
     }
 

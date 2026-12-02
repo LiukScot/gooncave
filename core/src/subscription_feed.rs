@@ -518,16 +518,25 @@ async fn sync_sites(
     if rows.is_empty() {
         return HashMap::new();
     }
-    let progress = || {
-        db.subscription_progress
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-    };
-    *progress() = Some((0, rows.len()));
+    *db.subscription_progress
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some((0, rows.len()));
+    let reported = Reported(db);
     let (saved, failed) = run(db, t, sites, rows, sync_job, true).await;
-    *progress() = None;
+    drop(reported);
     hits(db, sites, &saved).await;
     failed
+}
+/// Ends the reported progress with its sync, also when the request running it is dropped.
+struct Reported<'a>(&'a Database);
+impl Drop for Reported<'_> {
+    fn drop(&mut self) {
+        *self
+            .0
+            .subscription_progress
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
 }
 /// Only the Settings filter depends on it: a failure must not stop the feed.
 async fn hits(db: &Database, sites: &[Site], saved: &[(usize, Value)]) {
@@ -1303,6 +1312,32 @@ mod tests {
             json!({"read": null, "total": null})
         );
         task.abort();
+    }
+    #[tokio::test]
+    async fn an_opening_that_is_abandoned_no_longer_reports_progress() {
+        let app = Router::new().fallback(any(std::future::pending::<Json<Value>>));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (_dir, db) = open();
+        let site = setup(&db, "e621", &base).await;
+        subscribe(&db, json!(["fox"])).await;
+        let opening = {
+            let db = db.clone();
+            tokio::spawn(async move { page(&db, &t(), vec![site], options(None, 40, false)).await })
+        };
+        while progress(State(db.clone())).await.0["total"].is_null() {
+            assert!(!opening.is_finished(), "the opening never read the search");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The person leaves the page: its request is dropped while the site is silent.
+        opening.abort();
+        let _ = opening.await;
+        assert_eq!(
+            progress(State(db.clone())).await.0,
+            json!({"read": null, "total": null})
+        );
+        server.abort();
     }
     #[tokio::test(start_paused = true)]
     async fn launching_the_app_reads_no_search_before_the_first_period() {

@@ -43,11 +43,17 @@ struct Quirks {
     refuse_if: bool,
     /// HEAD gives no ETag.
     no_head_etag: bool,
+    /// Files whose path contains this cannot be read, written or deleted.
+    refused: Option<String>,
 }
 
 impl Dav {
     pub(crate) fn files(&self) -> HashMap<String, (Vec<u8>, u64)> {
         self.0.lock().unwrap().clone()
+    }
+
+    pub(crate) fn refuse(&self, part: &str) {
+        self.1.lock().unwrap().refused = Some(part.into());
     }
 }
 
@@ -63,6 +69,14 @@ async fn dav(
     let mut quirks = dav.1.lock().unwrap();
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     match method.as_str() {
+        "GET" | "PUT" | "DELETE"
+            if quirks
+                .refused
+                .as_ref()
+                .is_some_and(|part| path.contains(part)) =>
+        {
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
         "GET" => match files.get(&path) {
             Some((_, version)) if header("if-none-match") == Some(&format!("\"{version}\"")) => {
                 StatusCode::NOT_MODIFIED.into_response()
@@ -1949,4 +1963,3 @@ async fn another_user_at_the_same_address_is_another_folder() {
     drop(connect("bob").await.unwrap());
     assert_eq!(a.value(applied).await.as_deref(), Some("0"));
 }
-
