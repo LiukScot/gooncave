@@ -76,6 +76,37 @@ export type FileDetailControllerOutput = {
   panelProps: FileDetailPanelProps;
 };
 
+/**
+ * The files either side of the open one in the loaded gallery. `hasNext` says nothing of pages
+ * not loaded yet: the gallery's goRelative loads them itself.
+ */
+export const galleryNeighbours = (files: FileItem[], index: number) => {
+  const placed = index >= 0;
+  const prevLoadedFile = index > 0 ? (files[index - 1] ?? null) : null;
+  const nextLoadedFile = placed ? (files[index + 1] ?? null) : null;
+  return {
+    hasPrev: index > 0,
+    hasNext: placed && index < files.length - 1,
+    prevLoadedFile,
+    nextLoadedFile
+  };
+};
+
+/** How long the arrows show after a file opens, so a phone reader sees they are there. */
+const NAV_PEEK_MS = 1200;
+
+/** Whether the arrows are showing themselves off: for a moment after each file opens. */
+export function useNavPeek(fileId: string | null): boolean {
+  const [peek, setPeek] = useState(false);
+  useEffect(() => {
+    setPeek(fileId !== null);
+    if (fileId === null) return;
+    const timer = window.setTimeout(() => setPeek(false), NAV_PEEK_MS);
+    return () => window.clearTimeout(timer);
+  }, [fileId]);
+  return peek;
+}
+
 // ---------------------------------------------------------------------------
 // Hook
 // ---------------------------------------------------------------------------
@@ -123,19 +154,10 @@ export function useFileDetailController(
   const tagsLoading = tagsQuery.isLoading || tagActions.tagActionLoading;
 
   const currentVideoRef = useRef<HTMLVideoElement | null>(null);
-  const [navPeek, setNavPeek] = useState(false);
-
-  const activeIndex = gallery.currentIndex;
-  const hasPrev = activeIndex > 0;
-  // Note: galleryHasMore not available here — conservative false; App must wire
-  // goRelative that handles load-more internally.
-  const hasNext = activeIndex >= 0 && activeIndex < gallery.files.length - 1;
-  const prevLoadedFile =
-    activeIndex > 0 ? (gallery.files[activeIndex - 1] ?? null) : null;
-  const nextLoadedFile =
-    activeIndex >= 0 && activeIndex < gallery.files.length - 1
-      ? (gallery.files[activeIndex + 1] ?? null)
-      : null;
+  const { hasPrev, hasNext, prevLoadedFile, nextLoadedFile } = galleryNeighbours(
+    gallery.files,
+    gallery.currentIndex
+  );
 
   // The swipe only reports the gesture; which file it lands on is decided
   // here, once the outgoing panel has finished sliding away.
@@ -205,14 +227,7 @@ export function useFileDetailController(
   // Effects: nav peek + reset on file change
   // ---------------------------------------------------------------------------
 
-  useEffect(() => {
-    setNavPeek(false);
-    if (!selectedFile) return;
-    setNavPeek(true);
-    const timer = window.setTimeout(() => setNavPeek(false), 1200);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedFile?.id]);
+  const navPeek = useNavPeek(selectedId);
 
   useBodyScrollLock(mediaFullscreen || swipe.locked);
 

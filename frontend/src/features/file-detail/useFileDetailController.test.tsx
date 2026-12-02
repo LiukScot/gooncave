@@ -9,7 +9,9 @@ import { deleteFileConfirmation } from './fileDetailText';
 import { STAR_UNDO_WINDOW_MS } from './star';
 import { TagPills } from './TagPills';
 import {
+  galleryNeighbours,
   useFileDetailController,
+  useNavPeek,
   type FileDetailControllerOutput
 } from './useFileDetailController';
 
@@ -568,4 +570,44 @@ it('hands a file that arrived incomplete to the browser instead of sharing it', 
     Reflect.deleteProperty(navigator, 'share');
     Reflect.deleteProperty(navigator, 'canShare');
   }
+});
+
+it('finds the loaded files either side of the open one', () => {
+  const files = ['a', 'b', 'c'].map((id) => ({ id }) as FileItem);
+  expect(galleryNeighbours(files, 1)).toEqual({
+    hasPrev: true,
+    hasNext: true,
+    prevLoadedFile: files[0],
+    nextLoadedFile: files[2]
+  });
+  expect(galleryNeighbours(files, 0)).toMatchObject({ hasPrev: false, prevLoadedFile: null });
+  expect(galleryNeighbours(files, 2)).toMatchObject({ hasNext: false, nextLoadedFile: null });
+  expect(galleryNeighbours(files, -1)).toEqual({
+    hasPrev: false,
+    hasNext: false,
+    prevLoadedFile: null,
+    nextLoadedFile: null
+  });
+});
+
+it('shows the arrows for a moment after each file opens', () => {
+  vi.useFakeTimers();
+  let peek = false;
+  function Probe({ fileId }: { fileId: string | null }) {
+    peek = useNavPeek(fileId);
+    return null;
+  }
+  const peekRoot = createRoot(document.createElement('div'));
+  act(() => peekRoot.render(<Probe fileId={null} />));
+  expect(peek).toBe(false);
+  act(() => peekRoot.render(<Probe fileId="a" />));
+  expect(peek).toBe(true);
+  act(() => vi.advanceTimersByTime(1200));
+  expect(peek).toBe(false);
+  act(() => peekRoot.render(<Probe fileId="b" />));
+  expect(peek).toBe(true);
+  act(() => peekRoot.render(<Probe fileId={null} />));
+  expect(peek).toBe(false);
+  act(() => peekRoot.unmount());
+  vi.useRealTimers();
 });
