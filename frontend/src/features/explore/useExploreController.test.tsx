@@ -267,6 +267,17 @@ describe('search results', () => {
     expect(controller.loading).toBe(true);
   });
 
+  it('stops loading and asks nothing when every site is turned off', async () => {
+    await open();
+    calls = [];
+    // The reload has no request to wait for: settling its promises is enough.
+    await act(async () => controller.toggleSite('site'));
+
+    expect(controller.loading).toBe(false);
+    expect(shown()).toEqual([]);
+    expect(callsTo('/explore/posts')).toEqual([]);
+  });
+
   it('says which site failed and why', async () => {
     answers['/explore/posts'] = () => ({
       posts: [],

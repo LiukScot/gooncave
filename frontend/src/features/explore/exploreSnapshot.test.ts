@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  exploreSearchKey,
   readExploreQuery,
   readExploreSnapshot,
   rememberExploreQuery,
@@ -54,5 +55,41 @@ describe('Explore snapshot', () => {
     });
 
     expect(readExploreQuery()).toMatchObject({ sort: 'popular', popularWindow: 'week' });
+  });
+});
+
+describe('exploreSearchKey', () => {
+  const search = {
+    tagQuery: 'cat',
+    sort: 'new' as const,
+    popularWindow: 'day' as const,
+    popularDate: '2026-12-02',
+    activeSiteKey: 'a,b',
+    subscriptionKey: 's',
+    unreadOnly: false,
+    stackDuplicates: true,
+    favoriteEveryMatchedCopy: false,
+    historyTags: 'dog',
+    historyPeriod: 'week' as const
+  };
+
+  it('changes with every setting a reload depends on', () => {
+    const key = exploreSearchKey(search);
+    for (const changed of [
+      { tagQuery: 'fox' },
+      { activeSiteKey: 'a' },
+      { unreadOnly: true },
+      { stackDuplicates: false },
+      { favoriteEveryMatchedCopy: true }
+    ]) {
+      expect(exploreSearchKey({ ...search, ...changed })).not.toBe(key);
+    }
+  });
+
+  it('counts the History filters only for History', () => {
+    expect(exploreSearchKey({ ...search, historyTags: 'other' })).toBe(exploreSearchKey(search));
+    const history = { ...search, sort: 'history' as const };
+    expect(exploreSearchKey({ ...history, historyTags: 'other' })).not.toBe(exploreSearchKey(history));
+    expect(exploreSearchKey({ ...history, historyPeriod: 'all' })).not.toBe(exploreSearchKey(history));
   });
 });

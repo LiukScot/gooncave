@@ -2,7 +2,15 @@ import { historySince } from './historyPeriod';
 import type { FillOptions, MergeSort } from './mergeStream';
 import { collectSubscriptionPosts } from './subscriptionFeed';
 
-import { api, type BooruSite, type ExplorePost, type ExploreSort, type ExploreWindow } from '@/api';
+import {
+  api,
+  type BooruSite,
+  type ExplorePost,
+  type ExploreSiteError,
+  type ExploreSort,
+  type ExploreWindow
+} from '@/api';
+import { flushReadQueue } from '@/features/read-marks/readQueue';
 
 export const PAGE_SIZE = 40;
 /**
@@ -122,4 +130,50 @@ export async function loadFeedPage({
       }),
     keep
   });
+}
+
+type SiteNames = ReadonlyMap<string, Pick<BooruSite, 'name'>>;
+
+/** A merge's failed sites as the error list shows them, by name when the site is known. */
+export const namedSiteErrors = (
+  errors: { siteId: string; error: string; code?: string | null }[],
+  siteById: SiteNames
+): ExploreSiteError[] =>
+  errors.map(({ siteId, error, code }) => ({
+    siteId,
+    siteName: siteById.get(siteId)?.name ?? siteId,
+    error,
+    code
+  }));
+
+export type SlowSite = { siteId: string; siteName: string; skip: () => void };
+
+/** The slow sites after `siteId` reports: listed with its skip while slow, gone once it answers. */
+export const withSlowSite = (
+  current: SlowSite[],
+  siteId: string,
+  skip: (() => void) | null | undefined,
+  siteById: SiteNames
+): SlowSite[] => [
+  ...current.filter((site) => site.siteId !== siteId),
+  ...(skip ? [{ siteId, siteName: siteById.get(siteId)?.name ?? siteId, skip }] : [])
+];
+
+/**
+ * Sends the read marks a new search depends on: the server filters unread posts and lists
+ * History from the marks it has been told about. A no-op when nothing is queued.
+ *
+ * @returns false when `signal` aborted while they were sent
+ */
+export async function sendReadMarksFirst(
+  sort: ExploreSort,
+  unreadOnly: boolean,
+  signal: AbortSignal
+): Promise<boolean> {
+  if (unreadOnly) {
+    await flushReadQueue();
+    if (signal.aborted) return false;
+  }
+  if (sort === 'history') await flushReadQueue('post');
+  return !signal.aborted;
 }

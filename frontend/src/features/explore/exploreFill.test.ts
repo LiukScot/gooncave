@@ -1,8 +1,18 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { loadFeedPage, mergeFillOptions, PAGE_SIZE } from './exploreFill';
+import {
+  loadFeedPage,
+  mergeFillOptions,
+  namedSiteErrors,
+  PAGE_SIZE,
+  sendReadMarksFirst,
+  withSlowSite
+} from './exploreFill';
 
 import { api, type ExplorePost } from '@/api';
+import { flushReadQueue } from '@/features/read-marks/readQueue';
+
+vi.mock('@/features/read-marks/readQueue', () => ({ flushReadQueue: vi.fn(async () => true) }));
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -101,4 +111,36 @@ it('asks Subscriptions for unread posts after the cursor', async () => {
   expect(exploreSubscriptions).toHaveBeenCalledWith(
     expect.objectContaining({ siteIds: ['e6'], cursor: 'c2', limit: PAGE_SIZE, unread: true })
   );
+});
+
+it('names failed and slow sites, by id when the site is unknown', () => {
+  expect(namedSiteErrors([{ siteId: 'fa', error: 'down', code: 'x' }, { siteId: 'gone', error: 'e' }], sites)).toEqual([
+    { siteId: 'fa', siteName: 'FurAffinity', error: 'down', code: 'x' },
+    { siteId: 'gone', siteName: 'gone', error: 'e', code: undefined }
+  ]);
+  const skip = vi.fn();
+  const slow = withSlowSite([], 'e6', skip, sites);
+  expect(slow).toEqual([{ siteId: 'e6', siteName: 'e621', skip }]);
+  expect(withSlowSite(withSlowSite(slow, 'x', skip, sites), 'e6', null, sites)).toEqual([
+    { siteId: 'x', siteName: 'x', skip }
+  ]);
+});
+
+it('sends the read marks a search filters on before it starts', async () => {
+  const flush = vi.mocked(flushReadQueue);
+  flush.mockClear();
+  expect(await sendReadMarksFirst('new', false, signal)).toBe(true);
+  expect(flush).not.toHaveBeenCalled();
+
+  expect(await sendReadMarksFirst('history', true, signal)).toBe(true);
+  expect(flush.mock.calls).toEqual([[], ['post']]);
+
+  flush.mockClear();
+  const aborted = new AbortController();
+  flush.mockImplementationOnce(async () => {
+    aborted.abort();
+    return true;
+  });
+  expect(await sendReadMarksFirst('history', true, aborted.signal)).toBe(false);
+  expect(flush).toHaveBeenCalledOnce();
 });

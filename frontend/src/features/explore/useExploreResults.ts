@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 
-import { loadFeedPage, mergeFillOptions, PAGE_SIZE } from './exploreFill';
 import {
-  readExploreSnapshot,
-  rememberExploreQuery,
-  writeExploreSnapshot
-} from './exploreSnapshot';
+  loadFeedPage,
+  mergeFillOptions,
+  namedSiteErrors,
+  PAGE_SIZE,
+  sendReadMarksFirst,
+  withSlowSite,
+  type SlowSite
+} from './exploreFill';
+import { exploreSearchKey, readExploreSnapshot, type ExploreQuery } from './exploreSnapshot';
 import {
   fillPages,
   openStreams,
@@ -15,6 +19,7 @@ import {
   type SiteStream
 } from './mergeStream';
 import { explorePostKey } from './navSequence';
+import { useExploreSnapshotOnLeave } from './useExploreSnapshotOnLeave';
 import { useNewSubscriptionPosts } from './useNewSubscriptionPosts';
 import { withVisualMatches } from './visualMatch';
 
@@ -31,8 +36,7 @@ import { isBlacklisted } from '@/features/settings/blacklist';
 import {
   EXPLORE_SCROLL_KEY,
   forgetListPlace,
-  seedListPlace,
-  takeListScrollY
+  seedListPlace
 } from '@/features/shell/windowScroll';
 import { isOnline } from '@/lib/online';
 
@@ -104,7 +108,7 @@ export function useExploreResults({
   sitesReady: boolean;
   forgetAutomaticFavorites: () => void;
   /** The search to resume on return, saved when the view unmounts. */
-  query: Parameters<typeof rememberExploreQuery>[0];
+  query: ExploreQuery;
 }) {
   /**
    * Whether this search actually dropped anything as read. Without it an empty
@@ -119,9 +123,7 @@ export function useExploreResults({
     postsRef.current = posts;
   }, [posts]);
   const [siteErrors, setSiteErrors] = useState<ExploreSiteError[]>([]);
-  const [slowSites, setSlowSites] = useState<
-    { siteId: string; siteName: string; skip: () => void }[]
-  >([]);
+  const [slowSites, setSlowSites] = useState<SlowSite[]>([]);
   const [loading, setLoading] = useState(false);
   const [hasMore, setHasMore] = useState(false);
 
@@ -202,12 +204,7 @@ export function useExploreResults({
         popularWindow,
         popularDate,
         onSlowSite: (siteId, skip) =>
-          setSlowSites((current) => [
-            ...current.filter((site) => site.siteId !== siteId),
-            ...(skip
-              ? [{ siteId, siteName: siteById.get(siteId)?.name ?? siteId, skip }]
-              : [])
-          ]),
+          setSlowSites((current) => withSlowSite(current, siteId, skip, siteById)),
         signal
       }),
     [keepPost, mergeSort, popularDate, popularWindow, remotePageLimit, siteById, tagQuery]
@@ -248,12 +245,7 @@ export function useExploreResults({
         posts: result.posts,
         prepared,
         hasMore: result.hasMore,
-        siteErrors: result.errors.map(({ siteId, error, code }) => ({
-          siteId,
-          siteName: siteById.get(siteId)?.name ?? siteId,
-          error,
-          code
-        }))
+        siteErrors: namedSiteErrors(result.errors, siteById)
       };
     },
     [activeSiteIds, fillOptions, loadFeed, preparePosts, siteById, sort]
@@ -286,18 +278,8 @@ export function useExploreResults({
     setSiteErrors([]);
     setHasMore(false);
     setLoading(true);
-    // Same reason as the gallery: the server filters on marks it has been
-    // told about, so a search started seconds after a scroll has to wait for
-    // them. A no-op when nothing is queued.
-    if (effectiveUnreadOnly) {
-      await flushReadQueue();
-      if (controller.signal.aborted) return;
-    }
-    if (sort === 'history') {
-      // History lists what the server has been told, so the last marks go first.
-      await flushReadQueue('post');
-      if (controller.signal.aborted) return;
-    } else if (!activeSiteIds.length) {
+    if (!(await sendReadMarksFirst(sort, effectiveUnreadOnly, controller.signal))) return;
+    if (sort !== 'history' && !activeSiteIds.length) {
       setLoading(false);
       return;
     }
@@ -319,18 +301,19 @@ export function useExploreResults({
   );
 
   /** Identity of the search on screen — exactly what a reload depends on. */
-  const searchKey = [
+  const searchKey = exploreSearchKey({
     tagQuery,
     sort,
     popularWindow,
     popularDate,
     activeSiteKey,
     subscriptionKey,
-    effectiveUnreadOnly ? 'unread' : 'all',
-    exploreStackDuplicates ? 'stacked' : 'separate',
-    favoriteEveryMatchedCopy ? 'favorite-matches' : 'leave-matches',
-    sort === 'history' ? `${historyTags}\u0001${historyPeriod}` : ''
-  ].join('\u0000');
+    unreadOnly: effectiveUnreadOnly,
+    stackDuplicates: exploreStackDuplicates,
+    favoriteEveryMatchedCopy,
+    historyTags,
+    historyPeriod
+  });
 
   // Wait for the site list and the blacklist before the first fetch: without
   // the sites it would search none, without the blacklist it would show what
@@ -371,55 +354,28 @@ export function useExploreResults({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sitesReady, searchKey]);
 
-  const isHistory = sort === 'history';
-  // Kept in a ref because the unmount cleanup below would otherwise close
-  // over whatever these were on first render.
-  const latestRef = useRef({
-    searchKey,
-    isHistory,
-    query,
-    posts,
-    siteErrors,
-    hasMore,
-    subscriptionNewestAt
-  });
-  latestRef.current = {
-    searchKey,
-    isHistory,
-    query,
-    posts,
-    siteErrors,
-    hasMore,
-    subscriptionNewestAt
-  };
-
-  useEffect(
-    () => () => {
+  useExploreSnapshotOnLeave(
+    {
+      searchKey,
+      isHistory: sort === 'history',
+      query,
+      posts,
+      siteErrors,
+      hasMore,
+      subscriptionNewestAt
+    },
+    () => {
       requestRef.current?.abort();
       // The search this mount served is forgotten along with the request, so
       // that StrictMode's simulated remount runs it again rather than
       // skipping it and leaving the view loading a request it just aborted.
       servedKeyRef.current = null;
-      const latest = latestRef.current;
-      const scrollY = takeListScrollY(EXPLORE_SCROLL_KEY);
-      rememberExploreQuery(latest.query);
-      // An empty list is not worth coming back to, and would only stop the
-      // next visit from searching.
-      if (!latest.posts.length) return;
-      writeExploreSnapshot({
-        key: latest.searchKey,
-        isHistory: latest.isHistory,
-        posts: latest.posts,
-        siteErrors: latest.siteErrors,
-        hasMore: latest.hasMore,
+      return {
         streams: streamsRef.current,
         subscriptionCursor: subscriptionCursorRef.current,
-        subscriptionNewestAt: latest.subscriptionNewestAt,
-        seen: seenRef.current,
-        scrollY
-      });
-    },
-    []
+        seen: seenRef.current
+      };
+    }
   );
 
   const loadMore = useCallback(async (): Promise<ExplorePost[]> => {
