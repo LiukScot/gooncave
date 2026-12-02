@@ -10,6 +10,7 @@ import { ratingLabel } from './rating';
 import { RemoteImage } from './RemoteImage';
 
 import { LIBRARY_SITE_ID, type ExplorePost } from '@/api';
+import { FileInfoSection } from '@/features/file-detail/DetailLayer';
 import type { TagEntry, TagGroup } from '@/features/file-detail/fileDetailTypes';
 import { TagPills } from '@/features/file-detail/TagPills';
 import { rewindVideoBeforeEnd, restartVideoLoop } from '@/features/file-detail/videoLoop';
@@ -388,27 +389,23 @@ export function PostInfoSection({
     ['Tags', String(tagCount)]
   ];
   return (
-    <>
-      <div className="file-detail-section-divider" />
-      <div className="file-detail-section mb-4">
-        <SectionTitle>File info</SectionTitle>
-        {/* The rows e621 puts on a post page, minus the ones no other
-            booru reports. A row whose engine sends nothing is dropped
-            rather than printed as "unknown". */}
-        {active ? (
-          <div className="file-detail-info text-muted-foreground text-sm">
-            {infoRows.map(([label, value]) => (
-              <React.Fragment key={label}>
-                <span className="font-semibold file-detail-label">
-                  {label}:
-                </span>{' '}
-                {value}
-                <br />
-              </React.Fragment>
-            ))}
-          </div>
-        ) : null}
-      </div>
-    </>
+    <FileInfoSection>
+      {/* The rows e621 puts on a post page, minus the ones no other
+          booru reports. A row whose engine sends nothing is dropped
+          rather than printed as "unknown". */}
+      {active ? (
+        <div className="file-detail-info text-muted-foreground text-sm">
+          {infoRows.map(([label, value]) => (
+            <React.Fragment key={label}>
+              <span className="font-semibold file-detail-label">
+                {label}:
+              </span>{' '}
+              {value}
+              <br />
+            </React.Fragment>
+          ))}
+        </div>
+      ) : null}
+    </FileInfoSection>
   );
 }

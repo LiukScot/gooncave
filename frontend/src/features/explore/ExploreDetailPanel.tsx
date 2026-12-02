@@ -5,24 +5,22 @@ import { toast } from 'sonner';
 
 import { ExploreComments } from './ExploreComments';
 import { FullMediaStatus, groupPostTags, PostInfoSection, PostMedia, PostTagsSection, useCopiedPostLink, usePostDetails } from './ExploreDetailParts';
-import { cssImageUrl, displayUrlFor, isVideoUrl } from './exploreMedia';
+import { displayUrlFor, isVideoUrl } from './exploreMedia';
 import { preloadAdjacentFurAffinityImages } from './explorePostDetails';
+import { layerTags, NeighbourThumb, postLayerMedia } from './postLayer';
 import { PostMoreMenu } from './PostMoreMenu';
 import { prefetchNeighbors } from './prefetchNeighbors';
-import { RemoteImage } from './RemoteImage';
 
 import type { ExplorePost } from '@/api';
-import { layerClass, mediaWrapClass, mediaWrapStyle } from '@/features/file-detail/detailLayer';
+import { DetailLayer, EmptyLayer, OpenItemSections } from '@/features/file-detail/DetailLayer';
 import { FullscreenButton, OverlayButton, WindowBarBack } from '@/features/file-detail/DetailSections';
-import { PhoneActions } from '@/features/file-detail/PhoneActions';
-import { RelatedPostsSection } from '@/features/file-detail/RelatedPostsSection';
 import { shareLink } from '@/features/file-detail/share';
-import { SourceTextSection, useExplorePostText } from '@/features/file-detail/SourceTextSection';
+import { useExplorePostText } from '@/features/file-detail/SourceTextSection';
+import { NavArrows } from '@/features/file-detail/StarControls';
 import { useDetailKeyboard } from '@/features/file-detail/useDetailKeyboard';
 import { useDetailMedia } from '@/features/file-detail/useDetailMedia';
 import { useBodyScrollLock, useDetailSwipe } from '@/features/file-detail/useDetailSwipe';
 import { useRelatedPosts } from '@/features/file-detail/useRelatedPosts';
-import { PoolNavigators } from '@/features/pools/PoolNavigators';
 import { usePoolNavigators } from '@/features/pools/usePoolNavigators';
 import { withShortcutHint } from '@/features/shortcuts/shortcuts';
 import { useShortcuts } from '@/features/shortcuts/useShortcuts';
@@ -233,156 +231,87 @@ export function ExploreDetailPanel({
     />
   );
 
-  // The open post and its two neighbours are drawn by this one function, so
-  // a control added here is on all three: the neighbour that slides in during
-  // a swipe cannot lack a button the post it becomes will have. A neighbour
-  // is `inert` and made of its thumbnail and, when it is a full post, its tags.
+  // A neighbour is made of its thumbnail and, when it is a full post, its tags.
   const shows = useShowsSection();
   const renderLayer = (
     layer: ExplorePost | NeighbourPreview | null,
     direction: 'prev' | 'next' | null
   ) => {
-    if (!layer) {
-      return (
-        <div
-          className={`file-detail-panel file-detail-panel-preview file-detail-panel-${direction}`}
-          aria-hidden="true"
-        />
-      );
-    }
+    if (!layer) return <EmptyLayer direction={direction} />;
     const active = direction === null;
-    const media = {
-      isVideo: active ? isVideo : 'fileUrl' in layer && isVideoUrl(layer.fileUrl),
-      width: layer.width,
-      height: layer.height,
-      poster: layer.previewUrl ? cssImageUrl(layer.previewUrl) : null
-    };
     const siteName = 'siteName' in layer ? layer.siteName : post.siteName;
-    const layerTagGroups = active
-      ? tagGroups
-      : 'tags' in layer
-        ? groupPostTags(layer.tags, siteName)
-        : [];
     return (
-        <div
-          className={layerClass(media, direction)}
-          aria-hidden={active ? undefined : true}
-          inert={active ? undefined : true}
-        >
-          <div
-            ref={active ? zoom.wrapRef : undefined}
-            className={mediaWrapClass(media, {
-              active,
-              fullscreen: mediaFullscreen,
-              zoomed: zoom.zoomed,
-              shapeLoaded: Boolean(mediaShape.aspect)
-            })}
-            {...(active ? zoom.handlers : {})}
-            {...(active ? doubleTap : {})}
-            {...(active ? mediaShape.handlers : {})}
-            style={mediaWrapStyle(media, active ? { zoom: zoom.transform, aspect: mediaShape.aspect } : null)}
-          >
-            {active && !mediaFullscreen ? (
-              <>
-                <button
-                  className="file-detail-nav file-detail-nav-left"
-                  onClick={() => onGoRelative(-1)}
-                  disabled={!hasPrev}
-                  aria-label="Previous"
-                  title={withShortcutHint('Previous post', shortcuts.prev)}
-                >
-                  ‹
-                </button>
-                <button
-                  className="file-detail-nav file-detail-nav-right"
-                  onClick={() => onGoRelative(1)}
-                  disabled={!hasNext}
-                  aria-label="Next"
-                  title={withShortcutHint('Next post', shortcuts.next)}
-                >
-                  ›
-                </button>
-              </>
-            ) : null}
-            {!active ? (
-              // The thumbnail only: a neighbour is off-screen until the
-              // gesture starts, and pulling three full files per open post
-              // is what the gallery already refuses to do.
-              layer.previewUrl ? (
-                <RemoteImage
-                  src={layer.previewUrl}
-                  alt=""
-                  className="file-detail-media"
-                  decoding="async"
-                  referrerPolicy="origin"
-                  fallback={null}
-                />
-              ) : null
-            ) : (
-              <PostMedia
-                post={post}
-                postKey={postKey}
-                mediaUrl={mediaUrl}
-                isVideo={isVideo}
-                online={online}
-                videoSkipSeconds={videoSkipSeconds}
-                videoRef={currentVideoRef}
-              />
-            )}
-            {mediaFullscreen ? null : backButton}
-            {!active || (mediaFullscreen && !fullscreenActions) ? null : (
-              <PhoneActions>
-                <PostMoreMenu
-                  menuOnly={mediaFullscreen}
-                  favorite={favoriteButton}
-                  shareTitle={shareTitle}
-                  onShare={() => void sharePostLink()}
-                  vote={supportsVote ? {
-                    voted,
-                    disabled: voteBusy || !canVote,
-                    upTitle: voteUpTitle,
-                    downTitle: voteDownTitle,
-                    onVote
-                  } : undefined}
-                />
-              </PhoneActions>
-            )}
-            {mediaFullscreen ? null : fullscreenToggle}
-          </div>
-
-          <div className={`container file-detail-body${active ? '' : ' file-detail-preview-body'}`}>
-            {active && needsFullMedia && !resolvedFileUrl ? (
-              <FullMediaStatus loading={fullMediaLoading} error={fullMediaError} onRetry={retryFullMedia} />
-            ) : null}
-            {active ? (
-              <>
-                {shows('pools') ? <PoolNavigators pools={pools.pools} /> : null}
-                {shows('related') ? <RelatedPostsSection
-                  posts={related.posts}
-                  loading={related.loading}
-                  expected={Boolean(post.parentId) || post.hasChildren}
-                  onOpen={onOpenRelated}
-                /> : null}
-                {shows('description') ? <SourceTextSection {...postTexts} /> : null}
-              </>
-            ) : null}
-            {shows('tags') ? (
-              <PostTagsSection groups={layerTagGroups} siteName={siteName} onSelectTag={onSelectTag} />
-            ) : null}
-
-            {active && shows('comments') ? <ExploreComments post={post} /> : null}
-
-            {shows('info') ? (
-              <PostInfoSection
-                post={post}
-                tagCount={tags.length}
-                active={active}
-                copied={postLink.copied}
-                onCopy={() => void postLink.copy()}
-              />
-            ) : null}
-          </div>
-        </div>
+      <DetailLayer
+        media={postLayerMedia(layer, active ? isVideo : null)}
+        direction={direction}
+        fullscreen={mediaFullscreen}
+        gestures={{ zoom, mediaShape, doubleTap }}
+        arrows={
+          <NavArrows
+            peek={false}
+            hasPrev={hasPrev}
+            hasNext={hasNext}
+            prevTitle={withShortcutHint('Previous post', shortcuts.prev)}
+            nextTitle={withShortcutHint('Next post', shortcuts.next)}
+            onGo={onGoRelative}
+          />
+        }
+        picture={active ? (
+          <PostMedia
+            post={post}
+            postKey={postKey}
+            mediaUrl={mediaUrl}
+            isVideo={isVideo}
+            online={online}
+            videoSkipSeconds={videoSkipSeconds}
+            videoRef={currentVideoRef}
+          />
+        ) : <NeighbourThumb url={layer.previewUrl} />}
+        back={backButton}
+        actions={
+          <PostMoreMenu
+            menuOnly={mediaFullscreen}
+            favorite={favoriteButton}
+            shareTitle={shareTitle}
+            onShare={() => void sharePostLink()}
+            vote={supportsVote ? {
+              voted,
+              disabled: voteBusy || !canVote,
+              upTitle: voteUpTitle,
+              downTitle: voteDownTitle,
+              onVote
+            } : undefined}
+          />
+        }
+        actionsInFullscreen={fullscreenActions}
+        fullscreenToggle={fullscreenToggle}
+      >
+        {active && needsFullMedia && !resolvedFileUrl ? (
+          <FullMediaStatus loading={fullMediaLoading} error={fullMediaError} onRetry={retryFullMedia} />
+        ) : null}
+        {active ? (
+          <OpenItemSections
+            pools={pools.pools}
+            related={related}
+            relatedExpected={Boolean(post.parentId) || post.hasChildren}
+            onOpenRelated={onOpenRelated}
+            texts={postTexts}
+          />
+        ) : null}
+        {shows('tags') ? (
+          <PostTagsSection groups={active ? tagGroups : layerTags(layer, siteName)} siteName={siteName} onSelectTag={onSelectTag} />
+        ) : null}
+        {active && shows('comments') ? <ExploreComments post={post} /> : null}
+        {shows('info') ? (
+          <PostInfoSection
+            post={post}
+            tagCount={tags.length}
+            active={active}
+            copied={postLink.copied}
+            onCopy={() => void postLink.copy()}
+          />
+        ) : null}
+      </DetailLayer>
     );
   };
 

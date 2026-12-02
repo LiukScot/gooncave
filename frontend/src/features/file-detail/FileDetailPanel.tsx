@@ -2,7 +2,8 @@ import { ChevronLeft } from 'lucide-react';
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { fileLayerMedia, layerClass, mediaWrapClass, mediaWrapStyle } from './detailLayer';
+import { fileLayerMedia } from './detailLayer';
+import { DetailLayer, EmptyLayer, FileInfoSection, OpenItemSections } from './DetailLayer';
 import {
   FileInfoList,
   FullscreenButton,
@@ -12,10 +13,8 @@ import {
 import type { FetchState, PreviewSections, ProviderHighlight, ProviderMeta, TagEntry, TagGroup } from './fileDetailTypes';
 import { FileMoreMenu } from './FileMoreMenu';
 import { FileTagsSection } from './FileTagsSection';
-import { PhoneActions } from './PhoneActions';
-import { RelatedPostsSection } from './RelatedPostsSection';
 import { SourcesDialog } from './SourcesDialog';
-import { SourceTextSection, useFileSourceText } from './SourceTextSection';
+import { useFileSourceText } from './SourceTextSection';
 import { NavArrows, StarOverlay, StarUndo } from './StarControls';
 import { useDetailMedia } from './useDetailMedia';
 import { useFileSiteInfo } from './useFileSiteInfo';
@@ -29,13 +28,23 @@ import {
 } from '@/api';
 import { FileComments } from '@/features/explore/ExploreComments';
 import { useOpenBooruPost } from '@/features/explore/useOpenBooruPost';
-import { PoolNavigators } from '@/features/pools/PoolNavigators';
 import { usePoolNavigators } from '@/features/pools/usePoolNavigators';
 import { withShortcutHint } from '@/features/shortcuts/shortcuts';
 import { useShortcuts } from '@/features/shortcuts/useShortcuts';
 import { useExtraSettings } from '@/hooks/settings';
 import { useShowsSection } from '@/stores/appearanceStore';
 import { useExploreUiStore } from '@/stores/exploreUiStore';
+
+/**
+ * A neighbour's thumbnail, never the original: these off-screen neighbours are decorative and
+ * used to pull the full file (three per open, more on every swipe), which is unusable on a
+ * metered connection. Not lazy: they sit outside the viewport, and in fullscreen they are
+ * display:none, so a lazy image would never load and a swipe would wait on the network.
+ */
+function NeighbourThumb({ file }: { file: FileItem }) {
+  if (!file.thumbUrl) return null;
+  return <img src={`${API_BASE}${file.thumbUrl}`} alt="" className="file-detail-media" decoding="async" />;
+}
 
 export type Props = {
   // Core file
@@ -236,138 +245,78 @@ export function FileDetailPanel(props: Props): React.ReactElement {
     />
   );
 
-  // The open file and its two neighbours are drawn by this one function, so
-  // a control added here is on all three: the neighbour that slides in during
-  // a swipe cannot lack a button the file it becomes will have. A neighbour
-  // is `inert` and made of its thumbnail and already-fetched tags.
+  // A neighbour is made of its thumbnail and already-fetched tags.
   const shows = useShowsSection();
   const renderLayer = (
     file: FileItem | null,
     direction: 'prev' | 'next' | null,
     sections: PreviewSections
   ) => {
-    if (!file) {
-      return (
-        <div
-          className={`file-detail-panel file-detail-panel-preview file-detail-panel-${direction}`}
-          aria-hidden="true"
-        />
-      );
-    }
+    if (!file) return <EmptyLayer direction={direction} />;
     const active = direction === null;
-    const media = fileLayerMedia(file);
     return (
-        <div
-          className={layerClass(media, direction)}
-          aria-hidden={active ? undefined : true}
-          inert={active ? undefined : true}
-        >
-          <div
-            ref={active ? zoom.wrapRef : undefined}
-            className={mediaWrapClass(media, {
-              active,
-              fullscreen: mediaFullscreen,
-              zoomed: zoom.zoomed,
-              shapeLoaded: Boolean(mediaShape.aspect)
-            })}
-            {...(active ? zoom.handlers : {})}
-            {...(active ? doubleTap : {})}
-            {...(active ? mediaShape.handlers : {})}
-            style={mediaWrapStyle(media, active ? { zoom: zoom.transform, aspect: mediaShape.aspect } : null)}
-          >
-            {active && !mediaFullscreen ? (
-              <NavArrows
-                peek={navPeek}
-                hasPrev={hasPrev}
-                hasNext={hasNext}
-                prevTitle={withShortcutHint('Previous file', shortcuts.prev)}
-                nextTitle={withShortcutHint('Next file', shortcuts.next)}
-                onGo={onGoRelative}
-              />
-            ) : null}
+      <DetailLayer
+        media={fileLayerMedia(file)}
+        direction={direction}
+        fullscreen={mediaFullscreen}
+        gestures={{ zoom, mediaShape, doubleTap }}
+        arrows={
+          <NavArrows
+            peek={navPeek}
+            hasPrev={hasPrev}
+            hasNext={hasNext}
+            prevTitle={withShortcutHint('Previous file', shortcuts.prev)}
+            nextTitle={withShortcutHint('Next file', shortcuts.next)}
+            onGo={onGoRelative}
+          />
+        }
+        picture={active ? renderFileMedia(file) : <NeighbourThumb file={file} />}
+        back={backButton}
+        actions={moreMenu}
+        actionsInFullscreen={fullscreenActions}
+        fullscreenToggle={fullscreenToggle}
+      >
+        {active ? (
+          <OpenItemSections
+            pools={pools.pools}
+            related={related}
+            relatedExpected={Boolean(file.hasRelations)}
+            onOpenRelated={openBooruPost}
+            texts={sourceTexts}
+          />
+        ) : null}
+        {shows('tags') ? (
+          <FileTagsSection
+            active={active}
+            groups={sections.tagGroups}
+            sourceSummary={sections.tagSourceSummary}
+            implied={impliedTags}
+            editing={tagsEditing}
+            loading={tagsLoading}
+            refreshStatus={tagRefreshStatus}
+            manualTagInput={manualTagInput}
+            manualTagCategory={manualTagCategory}
+            onManualTagInputChange={onManualTagInputChange}
+            onManualTagCategoryChange={onManualTagCategoryChange}
+            onAddManualTag={() => void onAddManualTag()}
+            onToggleEditing={onToggleTagsEditing}
+            onRefresh={() => void onRefreshTags()}
+            onRemoveTag={onRemoveTag}
+            onSelectTag={onSelectTag}
+          />
+        ) : null}
+        {active && shows('comments') ? <FileComments fileId={file.id} /> : null}
+        {shows('info') ? (
+          <FileInfoSection>
             {active ? (
-              renderFileMedia(file)
-            ) : file.thumbUrl ? (
-              // Thumbnail, never the original: these off-screen neighbours are
-              // decorative and used to pull the full file (three per open, more
-              // on every swipe), which is unusable on a metered connection.
-              // Not lazy: they sit outside the viewport, and in fullscreen they
-              // are display:none, so a lazy image would never load and a swipe
-              // would wait on the network.
-              <img
-                src={`${API_BASE}${file.thumbUrl}`}
-                alt=""
-                className="file-detail-media"
-                decoding="async"
-              />
+              <FileInfoList file={file} siteInfo={siteInfo} starsEnabled={starsEnabled} testId="star-count" />
             ) : null}
-            {mediaFullscreen ? null : backButton}
-            {!active || (mediaFullscreen && !fullscreenActions) ? null : (
-              <PhoneActions>
-                {moreMenu}
-              </PhoneActions>
-            )}
-            {mediaFullscreen ? null : fullscreenToggle}
-          </div>
-          <div className={`container file-detail-body${active ? '' : ' file-detail-preview-body'}`}>
-            {active ? (
-              <>
-                {shows('pools') ? <PoolNavigators pools={pools.pools} /> : null}
-                {shows('related') ? <RelatedPostsSection
-                  posts={related.posts}
-                  loading={related.loading}
-                  expected={Boolean(file.hasRelations)}
-                  onOpen={openBooruPost}
-                /> : null}
-                {shows('description') ? <SourceTextSection {...sourceTexts} /> : null}
-              </>
-            ) : null}
-            {shows('tags') ? (
-              <FileTagsSection
-                active={active}
-                groups={sections.tagGroups}
-                sourceSummary={sections.tagSourceSummary}
-                implied={impliedTags}
-                editing={tagsEditing}
-                loading={tagsLoading}
-                refreshStatus={tagRefreshStatus}
-                manualTagInput={manualTagInput}
-                manualTagCategory={manualTagCategory}
-                onManualTagInputChange={onManualTagInputChange}
-                onManualTagCategoryChange={onManualTagCategoryChange}
-                onAddManualTag={() => void onAddManualTag()}
-                onToggleEditing={onToggleTagsEditing}
-                onRefresh={() => void onRefreshTags()}
-                onRemoveTag={onRemoveTag}
-                onSelectTag={onSelectTag}
-              />
-            ) : null}
-            {active && shows('comments') ? <FileComments fileId={file.id} /> : null}
-            {shows('info') ? (<>
-            <div className="file-detail-section-divider" />
-            <div className="file-detail-section mb-4">
-              <div className="file-detail-section-head">
-                <div className="uppercase font-semibold file-detail-section-title">
-                  File info
-                </div>
-              </div>
-              {active ? (
-                <FileInfoList
-                  file={file}
-                  siteInfo={siteInfo}
-                  starsEnabled={starsEnabled}
-                  testId="star-count"
-                />
-              ) : null}
-            </div>
-            </>) : null}
-            {active && starState.error ? (
-              <div className="text-destructive text-sm mb-2">
-                {starState.error}
-              </div>
-            ) : null}
-          </div>
-        </div>
+          </FileInfoSection>
+        ) : null}
+        {active && starState.error ? (
+          <div className="text-destructive text-sm mb-2">{starState.error}</div>
+        ) : null}
+      </DetailLayer>
     );
   };
 
