@@ -2,16 +2,17 @@ import { useLocation } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
-import { needsDuplicateRescan } from './galleryDuplicateStacks';
-import { GALLERY_MAX_LIMIT, GALLERY_PAGE_SIZE, mergeGalleryRefresh, rememberGalleryList, resetFetchLimit } from './galleryPaging';
+import { EMPTY_LIST, buildGalleryCacheKey, mediaFilter, nextGalleryList, withoutFiles, type GalleryList } from './galleryList';
+import { GALLERY_MAX_LIMIT, GALLERY_PAGE_SIZE, rememberGalleryList, resetFetchLimit } from './galleryPaging';
 import type {
   FetchState,
   GallerySort,
   GalleryViewProps
 } from './GalleryView';
 import { TAG_SEARCH_DELAY_MS } from './tagInputTokens';
+import { useDuplicateGroups } from './useDuplicateGroups';
 
-import { api, type BooruSite, type DeviceProfile, type DuplicateGroup, type FileItem } from '@/api';
+import { api, type BooruSite, type DeviceProfile, type FileItem } from '@/api';
 import { useOpenPostOverGallery } from '@/features/explore/useOpenBooruPost';
 import { useOpenPostLink } from '@/features/explore/useOpenPostLink';
 import { applyBlacklistToQuery } from '@/features/settings/blacklist';
@@ -19,45 +20,6 @@ import { useBooruSites } from '@/hooks/booru-sites';
 import { useBlacklistSettings, useExtraSettings } from '@/hooks/settings';
 import { useOnline } from '@/lib/online';
 import { makeRandomSeed, useGalleryUiStore } from '@/stores/galleryUiStore';
-
-// ---------------------------------------------------------------------------
-// Constants & helpers (verbatim from App.tsx)
-// ---------------------------------------------------------------------------
-
-type GalleryCacheKeyOptions = {
-  sort: GallerySort;
-  tagQuery: string;
-  randomSeed: string;
-  filterKey: string;
-};
-
-/** A list as the server gave it. Files hidden after a delete stay in it, so undo needs no refetch. */
-type GalleryList = { files: FileItem[]; total: number; offset: number; hasMore: boolean };
-
-const EMPTY_LIST: GalleryList = { files: [], total: 0, offset: 0, hasMore: false };
-
-const withoutFiles = (list: GalleryList, gone: ReadonlySet<string>): GalleryList => {
-  const files = list.files.filter((file) => !gone.has(file.id));
-  const removed = list.files.length - files.length;
-  return { ...list, files, total: list.total - removed, offset: list.offset - removed };
-};
-
-/**
- * A random order is as cacheable as any other because the seed is part of
- * the key: a new seed is a different key, never a stale hit. Skipping the
- * cache here meant every return from the detail view refetched page 1 alone
- * and threw away everything scrolled past it (issue #304).
- */
-const buildGalleryCacheKey = ({
-  sort,
-  tagQuery,
-  randomSeed,
-  filterKey
-}: GalleryCacheKeyOptions): string => {
-  return sort === 'random'
-    ? `${sort}:${tagQuery}:${randomSeed}:${filterKey}`
-    : `${sort}:${tagQuery}:${filterKey}`;
-};
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -155,60 +117,13 @@ export function useGalleryController(
   const onGalleryRoute = useLocation({
     select: (state) => state.pathname === '/app/gallery'
   });
-  const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[] | null>(null);
-  const [duplicateScanError, setDuplicateScanError] = useState<string | null>(null);
   // Stacking needs the duplicate scan, which a core without duplicate matching does not offer.
-  const duplicateScanUserId =
-    authUser?.capabilities?.duplicates === false ? undefined : authUser?.id;
-
-  useEffect(() => {
-    setDuplicateGroups(null);
-    setDuplicateScanError(null);
-  }, [duplicateScanUserId]);
-
-  useEffect(() => {
-    if (onGalleryRoute) return;
-    setDuplicateGroups(null);
-    setDuplicateScanError(null);
-  }, [onGalleryRoute]);
-
-  useEffect(() => {
-    if (
-      !duplicateScanUserId ||
-      !onGalleryRoute ||
-      galleryFiles.length === 0 ||
-      duplicateGroups !== null
-    ) return;
-    setDuplicateScanError(null);
-    let active = true;
-    const fail = (error: unknown) => {
-      if (active) setDuplicateScanError(error instanceof Error ? error.message : String(error));
-    };
-    void api.getDuplicateScanStatus().then((status) => {
-      if (!active) return;
-      // A rescan keeps the previous result, so its stacks hold until the new one is done.
-      if (status.result) {
-        setDuplicateGroups(status.result.groups);
-        if (status.result.stats.comparisons >= 100_000) {
-          setDuplicateScanError('Comparison limit reached; some visual copies may remain separate.');
-        }
-      } else {
-        // Never hold the gallery behind work over the entire library. Applying
-        // groups after cards are visible would also move the reader's current
-        // position, so this run warms the result for the next gallery visit.
-        setDuplicateGroups([]);
-      }
-      if (!needsDuplicateRescan(status)) return;
-      void api.startDuplicateScan({
-        intent: 'automatic',
-        mediaType: 'ALL',
-        maxComparisons: 100_000
-      }).catch(fail);
-    }).catch(fail);
-    return () => {
-      active = false;
-    };
-  }, [duplicateScanUserId, onGalleryRoute, galleryFiles.length, duplicateGroups]);
+  const duplicates = useDuplicateGroups(
+    authUser?.capabilities?.duplicates === false ? undefined : authUser?.id,
+    onGalleryRoute,
+    galleryFiles.length > 0
+  );
+  const resetDuplicates = duplicates.reset;
   const gallerySort = useGalleryUiStore((state) => state.gallerySort);
   const galleryFilters = useGalleryUiStore((state) => state.galleryFilters);
   const galleryRandomSeed = useGalleryUiStore(
@@ -292,14 +207,7 @@ export function useGalleryController(
   // Derived values
   // -------------------------------------------------------------------------
 
-  const galleryMediaFilter =
-    galleryFilters.photos && galleryFilters.videos
-      ? 'ALL'
-      : galleryFilters.photos
-        ? 'IMAGE'
-        : galleryFilters.videos
-          ? 'VIDEO'
-          : 'NONE';
+  const galleryMediaFilter = mediaFilter(galleryFilters);
   const online = useOnline();
   const galleryLocation = galleryFilters.downloaded || !online ? 'LOCAL' : undefined;
   const galleryFilterKey = `${galleryMediaFilter}:${galleryLocation ?? 'ALL'}`;
@@ -409,18 +317,13 @@ export function useGalleryController(
           }
         }
         // Read again: a star given while the page loaded changed the kept list.
-        const base = options.reset ? EMPTY_LIST : loadedList();
-        const loadedIds = new Set(base.files.map((file) => file.id));
-        const newFiles = nextFiles.filter((file) => !loadedIds.has(file.id));
-        const nextOffset = base.offset + newFiles.length;
-        const list: GalleryList = {
-          files: options.reset && options.preserveOrder && cached
-            ? mergeGalleryRefresh(cached.files, nextFiles)
-            : [...base.files, ...newFiles],
+        const list = nextGalleryList({
+          base: options.reset ? EMPTY_LIST : loadedList(),
+          fresh: nextFiles,
           total,
-          offset: nextOffset,
-          hasMore: newFiles.length > 0 && nextOffset - hiddenFilesRef.current.size < total
-        };
+          keepOrderOf: options.reset && options.preserveOrder ? cached ?? null : null,
+          hidden: hiddenFilesRef.current.size
+        });
         setGalleryList(list);
         setGalleryFilesLocation(galleryLocation);
         rememberGalleryList(galleryCacheRef.current, cacheKey, list);
@@ -618,10 +521,9 @@ export function useGalleryController(
   }, []);
 
   const reloadGallery = useCallback(async (options: { preserveOrder?: boolean } = {}) => {
-    setDuplicateGroups(null);
-    setDuplicateScanError(null);
+    resetDuplicates();
     await loadGalleryPage({ reset: true, ...options });
-  }, [loadGalleryPage]);
+  }, [loadGalleryPage, resetDuplicates]);
 
   // Not reloadGallery: dropping the duplicate groups each time would ask for a
   // new scan of the library per file a sync adds.
@@ -648,8 +550,8 @@ export function useGalleryController(
   const viewProps: Omit<GalleryViewProps, 'onFileOpen'> = {
     // state
     galleryFiles,
-    duplicateGroups,
-    duplicateScanError,
+    duplicateGroups: duplicates.groups,
+    duplicateScanError: duplicates.error,
     sourceSites,
     galleryHasMore,
     galleryLocation,
