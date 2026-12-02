@@ -5,10 +5,11 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { ExploreCard } from './ExploreCard';
 import { ExploreDetailPanel } from './ExploreDetailPanel';
 import { ExploreFeedNotices, ExploreFeedStatus } from './ExploreFeedStatus';
+import { feedDaysOf, parentIdsOf } from './exploreGrid';
 import { ExploreReadFooter } from './ExploreReadFooter';
 import { exploreNarrowing, ExploreSearchPanel } from './ExploreSearchPanel';
 import { PopularPeriodNote } from './PopularPeriodNote';
-import { groupFeedByDay, subscriptionReasons } from './subscriptionFeed';
+import { subscriptionReasons } from './subscriptionFeed';
 import { useColumnCount } from './useColumnCount';
 import { explorePostKey, useExploreController } from './useExploreController';
 import { useExploreSelectionActions } from './useExploreSelectionActions';
@@ -17,7 +18,6 @@ import { useSubscriptionProgress } from './useSubscriptionProgress';
 
 import { LIBRARY_SITE_ID, type ExploreFeed, type ExplorePost } from '@/api';
 import { gallerySourceIconForSite } from '@/features/library/gallerySourceIcons';
-import { distributeIntoColumns } from '@/features/library/masonry';
 import { useScrolledPastRead } from '@/features/read-marks/useScrolledPastRead';
 import { SelectionBar } from '@/features/selection/SelectionBar';
 import { SelectionLayer } from '@/features/selection/SelectionLayer';
@@ -68,19 +68,7 @@ export function ExploreView({
     columnCount
   );
 
-  // Gelbooru-style APIs send a post's parent and never say whether a post
-  // *has* children, so a parent looks like a lone post. Siblings are uploaded
-  // together and land on the same page, so a post another one on screen calls
-  // its parent is one — no request, and never a guess.
-  const parentIdsOnScreen = useMemo(
-    () =>
-      new Set(
-        ctl.posts
-          .map((post) => post.parentId)
-          .filter((id): id is string => Boolean(id))
-      ),
-    [ctl.posts]
-  );
+  const parentIdsOnScreen = useMemo(() => parentIdsOf(ctl.posts), [ctl.posts]);
 
   const stacks = ctl.stacks;
   const stackByFirstKey = useMemo(
@@ -88,21 +76,10 @@ export function ExploreView({
     [stacks]
   );
 
-  // Subscriptions read like a photo timeline: one grid per day, under its date.
-  const feedDays = useMemo(() => {
-    const heads = stacks.map((stack) => stack[0]);
-    const days = ctl.sort === 'subscribed'
-      ? groupFeedByDay(heads)
-      : [{ key: null, monthLabel: null, dayLabel: null, posts: heads }];
-    return days.map((day) => ({
-      ...day,
-      columns: distributeIntoColumns(day.posts, columnCount, (post) =>
-        post.previewUrl && post.width && post.height
-          ? post.width / post.height
-          : null
-      )
-    }));
-  }, [stacks, columnCount, ctl.sort]);
+  const feedDays = useMemo(
+    () => feedDaysOf(stacks, ctl.sort, columnCount),
+    [stacks, columnCount, ctl.sort]
+  );
 
   const selection = useGridSelection();
   const { exit: exitSelection } = selection;
