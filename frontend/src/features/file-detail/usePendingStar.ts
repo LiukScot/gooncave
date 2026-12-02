@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 
-import type { FetchState } from './FileDetailPanel';
+import type { FetchState } from './fileDetailTypes';
 import { canGiveStar, STAR_COOLDOWN_MS, STAR_UNDO_WINDOW_MS } from './star';
 
 import type { FileItem } from '@/api';

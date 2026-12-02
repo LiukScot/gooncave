@@ -1,7 +1,7 @@
 import { Pencil, RefreshCw } from 'lucide-react';
 
 import { TagPills } from './DetailSections';
-import type { TagEntry, TagGroup } from './FileDetailPanel';
+import type { TagEntry, TagGroup } from './fileDetailTypes';
 
 import type { FileTagRefreshStatus } from '@/api';
 

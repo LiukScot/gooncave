@@ -1,11 +1,8 @@
-import {
-  ChevronLeft,
-  Clock,
-  Star
-} from 'lucide-react';
+import { ChevronLeft } from 'lucide-react';
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 
+import { layerClass, mediaWrapClass, mediaWrapStyle } from './detailLayer';
 import {
   FileInfoList,
   FullscreenButton,
@@ -13,12 +10,14 @@ import {
   RelatedPostsSection,
   WindowBarBack
 } from './DetailSections';
+import type { FetchState, PreviewSections, ProviderHighlight, ProviderMeta, TagEntry, TagGroup } from './fileDetailTypes';
 import { FileMoreMenu } from './FileMoreMenu';
 import { FileTagsSection } from './FileTagsSection';
 import { useFullscreenFlip } from './fullscreenFlip';
 import { PhoneActions } from './PhoneActions';
 import { SourcesDialog } from './SourcesDialog';
 import { SourceTextSection, useFileSourceText } from './SourceTextSection';
+import { NavArrows, StarOverlay, StarUndo } from './StarControls';
 import { useDoubleTapFullscreen } from './useDoubleTapFullscreen';
 import { useFileSiteInfo } from './useFileSiteInfo';
 import { useFullscreenPull } from './useFullscreenPull';
@@ -42,54 +41,6 @@ import { useShortcuts } from '@/features/shortcuts/useShortcuts';
 import { useExtraSettings } from '@/hooks/settings';
 import { useShowsSection } from '@/stores/appearanceStore';
 import { useExploreUiStore } from '@/stores/exploreUiStore';
-
-export type FetchState = {
-  loading: boolean;
-  error: string | null;
-};
-
-export type TagEntry = {
-  /** What the pill shows: the tag every original in the group collapses to. */
-  tag: string;
-  /**
-   * The stored tags behind the pill. More than one means an alias merged
-   * them, and removing the pill has to take all of them.
-   */
-  originals: readonly string[];
-  category: string;
-  sources: ReadonlySet<string>;
-  score: number | null;
-  /**
-   * The file gets this tag for free, from an implication of one it actually
-   * carries. Nothing stored it, so there is nothing for the pen to remove.
-   */
-  implied?: boolean;
-};
-
-export type TagGroup = {
-  category: string;
-  tags: readonly TagEntry[];
-};
-
-export type ProviderHighlight = {
-  id: string;
-  provider: string;
-  sourceUrl: string;
-  sourceName: string;
-  score: number | null;
-  distance: number | null;
-};
-
-export type PreviewSections = {
-  tagGroups: readonly TagGroup[];
-  tagSourceSummary: string;
-};
-
-export type ProviderMeta = {
-  hasRuns: boolean;
-  missingProviders: readonly string[];
-  latestRunAt: string | null;
-};
 
 export type Props = {
   // Core file
@@ -258,28 +209,15 @@ export function FileDetailPanel(props: Props): React.ReactElement {
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const sourceTexts = useFileSourceText(selectedFile.id);
   const siteInfo = useFileSiteInfo(selectedFile.id);
-  // A cooldown takes the pair's place as a clock, two buttons wide, only while
-  // the star can be undone. After that the corner is free; File info says the time left.
-  const starOverlay = !starsEnabled || (starCooldownText && !pendingStar) ? null : starCooldownText ? (
-    <div
-      className="file-detail-overlay-btn file-detail-overlay-cooldown"
-      role="group"
-      aria-label="Star"
-      title={`Can get a star again in ${starCooldownText}`}
-    >
-      <Clock className="file-detail-overlay-icon" aria-hidden="true" />
-      {starCooldownText}
-    </div>
-  ) : (
-    <div className="file-detail-overlay-group" role="group" aria-label="Star">
-      <OverlayButton
-        icon={Star}
-        label="Give a star"
-        title={withShortcutHint('Give a star', shortcuts.voteUp)}
-        disabled={starState.loading}
-        onClick={onGiveStar}
-      />
-    </div>
+  const starOverlay = (
+    <StarOverlay
+      starsEnabled={starsEnabled}
+      cooldownText={starCooldownText}
+      pending={pendingStar}
+      busy={starState.loading}
+      title={withShortcutHint('Give a star', shortcuts.voteUp)}
+      onGive={onGiveStar}
+    />
   );
 
   const openedFromHistory = useExploreUiStore((state) => state.fileOpensFromHistory);
@@ -338,59 +276,32 @@ export function FileDetailPanel(props: Props): React.ReactElement {
     const active = direction === null;
     return (
         <div
-          className={`file-detail-panel ${
-            active ? 'file-detail-panel-current' : `file-detail-panel-preview file-detail-panel-${direction}`
-          } file-detail-layer${active ? '' : ' file-detail-preview-shell'} text-foreground${file.mediaType === 'VIDEO' ? ' is-video' : ''}`}
+          className={layerClass(file, direction)}
           aria-hidden={active ? undefined : true}
           inert={active ? undefined : true}
         >
           <div
             ref={active ? zoom.wrapRef : undefined}
-            className={`file-detail-media-wrap${active && mediaFullscreen ? ' is-fullscreen' : ''}${active && zoom.zoomed ? ' is-zoomed' : ''}${active && mediaShape.aspect && file.mediaType !== 'VIDEO' ? ' is-media-loaded' : ''}${file.width && file.height ? '' : ' is-shape-guessed'}`}
+            className={mediaWrapClass(file, {
+              active,
+              fullscreen: mediaFullscreen,
+              zoomed: zoom.zoomed,
+              shapeLoaded: Boolean(mediaShape.aspect)
+            })}
             {...(active ? zoom.handlers : {})}
             {...(active ? doubleTap : {})}
             {...(active ? mediaShape.handlers : {})}
-            style={
-              {
-                '--file-detail-zoom': (active && zoom.transform) || 'none',
-                // Stand-in while the original decodes; the preview panels
-                // already put this thumbnail in cache.
-                '--file-detail-poster': file.thumbUrl
-                  ? `url("${encodeURI(`${API_BASE}${file.thumbUrl}`)}")`
-                  : 'none',
-                // Reserve the box in the file's real shape. A fixed
-                // min-height reserves the wrong shape, so the placeholder is
-                // letterboxed differently from the original and the picture
-                // visibly resizes once it loads.
-                '--file-detail-aspect':
-                  (active && mediaShape.aspect) ||
-                  (file.width && file.height
-                      ? `${file.width} / ${file.height}`
-                      : '4 / 3')
-              } as React.CSSProperties
-            }
+            style={mediaWrapStyle(file, active ? { zoom: zoom.transform, aspect: mediaShape.aspect } : null)}
           >
             {active && !mediaFullscreen ? (
-              <>
-                <button
-                  className={`file-detail-nav file-detail-nav-left${navPeek ? ' file-detail-nav-peek' : ''}`}
-                  onClick={() => onGoRelative(-1)}
-                  disabled={!hasPrev}
-                  aria-label="Previous"
-                  title={withShortcutHint('Previous file', shortcuts.prev)}
-                >
-                  ‹
-                </button>
-                <button
-                  className={`file-detail-nav file-detail-nav-right${navPeek ? ' file-detail-nav-peek' : ''}`}
-                  onClick={() => onGoRelative(1)}
-                  disabled={!hasNext}
-                  aria-label="Next"
-                  title={withShortcutHint('Next file', shortcuts.next)}
-                >
-                  ›
-                </button>
-              </>
+              <NavArrows
+                peek={navPeek}
+                hasPrev={hasPrev}
+                hasNext={hasNext}
+                prevTitle={withShortcutHint('Previous file', shortcuts.prev)}
+                nextTitle={withShortcutHint('Next file', shortcuts.next)}
+                onGo={onGoRelative}
+              />
             ) : null}
             {active ? (
               renderFileMedia(file)
@@ -478,20 +389,7 @@ export function FileDetailPanel(props: Props): React.ReactElement {
     );
   };
 
-  // On the page body like PhoneActions: the frame is a layout container, and a fixed
-  // box inside one is placed against the frame. In fullscreen the frame is the screen.
-  const starUndo = pendingStar ? (
-    <div className="floating-capsule file-detail-star-undo" role="status">
-      <span>Star given</span>
-      <button
-        type="button"
-        className="btn btn-link btn-sm p-0"
-        onClick={onUndoStar}
-      >
-        Undo
-      </button>
-    </div>
-  ) : null;
+  const starUndo = pendingStar ? <StarUndo onUndo={onUndoStar} /> : null;
 
   return (
     <div

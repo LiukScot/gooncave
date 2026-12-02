@@ -1,7 +1,7 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import type { TagEntry } from './FileDetailPanel';
+import type { TagEntry } from './fileDetailTypes';
 
 import type { FileTagRefreshStatus } from '@/api';
 import { useChoose, useConfirm } from '@/components/confirm-dialog';

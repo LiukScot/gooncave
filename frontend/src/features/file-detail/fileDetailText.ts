@@ -1,4 +1,4 @@
-import type { ProviderMeta } from './FileDetailPanel';
+import type { ProviderMeta } from './fileDetailTypes';
 import type { ProviderKind } from './sections';
 
 import type { BooruSite, NextSearch, ProviderRun } from '@/api';

@@ -10,13 +10,9 @@ import {
   type SyntheticEvent
 } from 'react';
 
-import type {
-  FetchState,
-  Props as FileDetailPanelProps,
-  ProviderMeta,
-  TagEntry
-} from './FileDetailPanel';
+import type { Props as FileDetailPanelProps } from './FileDetailPanel';
 import { buildProviderMeta, formatNextSearch } from './fileDetailText';
+import type { FetchState, ProviderMeta, TagEntry } from './fileDetailTypes';
 import { OriginalMedia } from './OriginalMedia';
 import {
   buildProviderHighlights,

@@ -2,7 +2,7 @@ import { Copy, Download, Globe2, Share } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
-import type { ProviderHighlight, ProviderMeta } from './FileDetailPanel';
+import type { ProviderHighlight, ProviderMeta } from './fileDetailTypes';
 import { shareLink } from './share';
 
 import type { FavoriteSourceLink } from '@/api';

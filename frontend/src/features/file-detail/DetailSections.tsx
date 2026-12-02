@@ -3,7 +3,7 @@ import { Ban, ChevronLeft, Maximize, Minimize, UserRound } from 'lucide-react';
 import React from 'react';
 import { createPortal } from 'react-dom';
 
-import type { TagEntry, TagGroup } from './FileDetailPanel';
+import type { TagEntry, TagGroup } from './fileDetailTypes';
 import { sortTagGroups, withImpliedTags } from './sections';
 import { formatStarCooldown, useNow } from './star';
 import {

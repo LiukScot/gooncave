@@ -1,4 +1,4 @@
-import type { FetchState } from './FileDetailPanel';
+import type { FetchState } from './fileDetailTypes';
 
 import { api, type FileItem } from '@/api';
 

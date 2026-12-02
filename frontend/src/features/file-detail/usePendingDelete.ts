@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
-import type { FetchState } from './FileDetailPanel';
 import { deleteFileConfirmation } from './fileDetailText';
+import type { FetchState } from './fileDetailTypes';
 
 import type { BooruSite, FileItem } from '@/api';
 import { useConfirm } from '@/components/confirm-dialog';

@@ -1,4 +1,4 @@
-import type { ProviderHighlight, TagEntry, TagGroup } from './FileDetailPanel';
+import type { ProviderHighlight, TagEntry, TagGroup } from './fileDetailTypes';
 import { resolveSourceLabel, resolveTopMatchSourceName } from './sourceLabels';
 
 import type { FileTag, ProviderRun } from '@/api';
