@@ -421,30 +421,7 @@ async fn matching_keys(db: &Database, t: &Transport, posts: Vec<Post>) -> Result
     let mut matches = Vec::new();
     let mut local_signatures = HashMap::new();
     while !unmatched.is_empty() {
-        for index in (0..unmatched.len()).rev() {
-            let candidates: Vec<&Fingerprint> = page
-                .iter()
-                .filter(|local| plausible(&unmatched[index], local))
-                .collect();
-            if candidates.is_empty() {
-                continue;
-            }
-            let Some(remote_signature) = &unmatched[index].signature else {
-                unmatched.remove(index);
-                continue;
-            };
-            let mut matched = false;
-            for local in candidates {
-                let local_signature = local_signature(db, &mut local_signatures, local).await;
-                if local_signature.is_some_and(|l| same_picture(remote_signature, &l)) {
-                    matched = true;
-                    break;
-                }
-            }
-            if matched {
-                matches.push(unmatched.remove(index).key);
-            }
-        }
+        matches.extend(match_page(db, &mut local_signatures, &page, &mut unmatched).await);
         if page.len() < FINGERPRINT_PAGE_SIZE {
             break;
         }
@@ -455,6 +432,51 @@ async fn matching_keys(db: &Database, t: &Transport, posts: Vec<Post>) -> Result
         }
     }
     Ok(matches)
+}
+
+/// Takes out of `unmatched` the posts that show a picture of this page of fingerprints and
+/// returns their keys. A post with a plausible candidate but no samples of its own can never
+/// match, so it is taken out too, without a key.
+async fn match_page(
+    db: &Database,
+    local_signatures: &mut HashMap<PathBuf, Option<Vec<u8>>>,
+    page: &[Fingerprint],
+    unmatched: &mut Vec<Remote>,
+) -> Vec<String> {
+    let mut matches = Vec::new();
+    for index in (0..unmatched.len()).rev() {
+        let candidates: Vec<&Fingerprint> = page
+            .iter()
+            .filter(|local| plausible(&unmatched[index], local))
+            .collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        let Some(remote_signature) = &unmatched[index].signature else {
+            unmatched.remove(index);
+            continue;
+        };
+        if shows_any(db, local_signatures, remote_signature, candidates).await {
+            matches.push(unmatched.remove(index).key);
+        }
+    }
+    matches
+}
+
+/// Whether one of the library files shows the remote picture, reading each file's samples once.
+async fn shows_any(
+    db: &Database,
+    local_signatures: &mut HashMap<PathBuf, Option<Vec<u8>>>,
+    remote_signature: &[u8],
+    candidates: Vec<&Fingerprint>,
+) -> bool {
+    for local in candidates {
+        let local_signature = local_signature(db, local_signatures, local).await;
+        if local_signature.is_some_and(|l| same_picture(remote_signature, &l)) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
