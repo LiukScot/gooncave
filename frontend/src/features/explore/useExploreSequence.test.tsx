@@ -182,6 +182,37 @@ describe('useExploreSequence', () => {
     expect(selected).toEqual({ ...next, localFileId: null });
   });
 
+  it('asks nothing for a pool page already in hand and steps straight to it', async () => {
+    const first = post('1');
+    const next = post('2');
+    const fetchPost = vi.spyOn(api, 'explorePost');
+    let sequence: ExploreSequence | null = null;
+    let selected: ExplorePost | null = null;
+
+    function Harness() {
+      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(first);
+      sequence = useExploreSequence({
+        posts: [],
+        poolContext: { siteId: 'site', poolId: 'pool', postIds: ['1', '2'], posts: [first, next] },
+        setPoolContext: () => {},
+        selectedPost,
+        setSelectedPost,
+        hasMore: false,
+        loading: false,
+        loadMore: vi.fn(async () => [])
+      });
+      selected = selectedPost;
+      return null;
+    }
+
+    root = createRoot(document.createElement('div'));
+    await act(async () => root?.render(<Harness />));
+    expect(sequence!.nextPost).toBe(next);
+    act(() => sequence?.goRelative(1));
+    expect(selected).toBe(next);
+    expect(fetchPost).not.toHaveBeenCalled();
+  });
+
   it('retries a pool page when its early request failed', async () => {
     const first = post('1');
     const next = { ...post('2'), localFileId: null };

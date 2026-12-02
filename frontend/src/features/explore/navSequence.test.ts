@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { anchorIndexOf, relativeStep } from './navSequence';
+import { anchorIndexOf, firstLoadedHead, relativeStep, sequenceKeys } from './navSequence';
+
+import { LIBRARY_SITE_ID, type ExplorePost } from '@/api';
 
 const results = ['s:1', 's:2', 's:3', 's:4'];
 
@@ -47,5 +49,31 @@ describe('relativeStep', () => {
   it('stops at the real end of the sequence', () => {
     expect(relativeStep(39, 1, 40, false)).toBeNull();
     expect(relativeStep(0, -1, 40, true)).toBeNull();
+  });
+});
+
+const p = (siteId: string, remoteId: string) => ({ siteId, remoteId }) as ExplorePost;
+
+describe('sequenceKeys', () => {
+  it('steps a pool page by page, whatever the results hold', () => {
+    const keys = sequenceKeys({ siteId: 'e', postIds: ['1', '2'] }, [[p('s', '9')]]);
+    expect(keys.navKeys).toEqual(['e:1', 'e:2']);
+    expect(keys.groupKeyOf.size).toBe(0);
+  });
+
+  it('steps the results from group to group, passing over Gallery files', () => {
+    const keys = sequenceKeys(null, [[p('s', '1'), p('t', '7')], [p(LIBRARY_SITE_ID, 'f')], [p('s', '2')]]);
+    expect(keys.navKeys).toEqual(['s:1', 's:2']);
+    expect(keys.groupKeyOf.get('t:7')).toBe('s:1');
+    expect(keys.groupKeyOf.get(`${LIBRARY_SITE_ID}:f`)).toBe(`${LIBRARY_SITE_ID}:f`);
+  });
+});
+
+describe('firstLoadedHead', () => {
+  it('lands on the first new group in grid order, not on a copy or a Gallery file', () => {
+    const loaded = [p(LIBRARY_SITE_ID, 'f'), p('t', '7'), p('s', '3')];
+    const stacks = [[p('s', '1'), p('t', '7')], [p(LIBRARY_SITE_ID, 'f')], [p('s', '3')]];
+    expect(firstLoadedHead(stacks, loaded)).toBe(stacks[2][0]);
+    expect(firstLoadedHead(stacks, [])).toBeUndefined();
   });
 });
