@@ -42,78 +42,89 @@ pub struct Server {
     database: Database,
 }
 
+/// Listens on the port saved by the last run, or a free one it then saves, so the app keeps
+/// one origin and its site data across runs.
+fn saved_port_listener(connection: &mut rusqlite::Connection) -> Result<TcpListener> {
+    let transaction =
+        connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let saved: Option<String> = transaction
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'core.http_port'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let port = match saved {
+        Some(value) => value
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or_else(|| Error::Storage("Invalid saved local HTTP port.".into()))?,
+        None => 0,
+    };
+    let socket = TcpSocket::new_v4()?;
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AddrInUse {
+            Error::Storage("GoonCave's saved local port is in use. Close another running copy of GoonCave or the application using that port, then open GoonCave again.".into())
+        } else { Error::Io(error) }
+    })?;
+    let listener = socket.listen(LOCAL_HTTP_BACKLOG)?;
+    transaction.execute(
+        "INSERT INTO meta (key, value) VALUES ('core.http_port', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [listener.local_addr()?.port().to_string()],
+    )?;
+    transaction.commit()?;
+    Ok(listener)
+}
+
+/// The app's own pages and assets for a GET or HEAD outside the API; the app's routes are its
+/// index page.
+async fn serve_frontend(frontend: Arc<Frontend>, request: Request) -> Response {
+    let path = request.uri().path();
+    if !is_frontend_path(path)
+        || !matches!(
+            *request.method(),
+            axum::http::Method::GET | axum::http::Method::HEAD
+        )
+    {
+        return unavailable().await.into_response();
+    }
+    match frontend.as_ref() {
+        Frontend::Embedded(assets) => match assets(path) {
+            Some((bytes, mime)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
+        Frontend::Directory(directory) => {
+            if path == "/" || path == "/app" || path.starts_with("/app/") {
+                ServeFile::new(directory.join("index.html"))
+                    .oneshot(request)
+                    .await
+                    .unwrap_or_else(|never| match never {})
+                    .into_response()
+            } else {
+                ServeDir::new(directory)
+                    .oneshot(request)
+                    .await
+                    .unwrap_or_else(|never| match never {})
+                    .into_response()
+            }
+        }
+    }
+}
+
 impl Server {
     pub async fn bind(database: Database, port: u16, frontend: Frontend) -> Result<Self> {
         let listener = if port == 0 {
-            database.call(|connection| {
-                let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                let saved: Option<String> = transaction.query_row(
-                    "SELECT value FROM meta WHERE key = 'core.http_port'", [], |row| row.get(0),
-                ).optional()?;
-                let port = match saved {
-                    Some(value) => value.parse::<u16>().ok().filter(|port| *port != 0)
-                        .ok_or_else(|| Error::Storage("Invalid saved local HTTP port.".into()))?,
-                    None => 0,
-                };
-                let socket = TcpSocket::new_v4()?;
-                #[cfg(unix)]
-                socket.set_reuseaddr(true)?;
-                socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).map_err(|error| {
-                    if error.kind() == std::io::ErrorKind::AddrInUse {
-                        Error::Storage("GoonCave's saved local port is in use. Close another running copy of GoonCave or the application using that port, then open GoonCave again.".into())
-                    } else { Error::Io(error) }
-                })?;
-                let listener = socket.listen(LOCAL_HTTP_BACKLOG)?;
-                transaction.execute(
-                    "INSERT INTO meta (key, value) VALUES ('core.http_port', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    [listener.local_addr()?.port().to_string()],
-                )?;
-                transaction.commit()?;
-                Ok(listener)
-            }).await?
+            database.call(saved_port_listener).await?
         } else {
             TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?
         };
         let authority = listener.local_addr()?.to_string();
         let origin = format!("http://{authority}");
         let frontend = Arc::new(frontend);
-        let frontend = any(move |request: Request| {
-            let frontend = frontend.clone();
-            async move {
-                let path = request.uri().path();
-                if !is_frontend_path(path)
-                    || !matches!(
-                        *request.method(),
-                        axum::http::Method::GET | axum::http::Method::HEAD
-                    )
-                {
-                    return unavailable().await.into_response();
-                }
-                match frontend.as_ref() {
-                    Frontend::Embedded(assets) => match assets(path) {
-                        Some((bytes, mime)) => {
-                            ([(header::CONTENT_TYPE, mime)], bytes).into_response()
-                        }
-                        None => StatusCode::NOT_FOUND.into_response(),
-                    },
-                    Frontend::Directory(directory) => {
-                        if path == "/" || path == "/app" || path.starts_with("/app/") {
-                            ServeFile::new(directory.join("index.html"))
-                                .oneshot(request)
-                                .await
-                                .unwrap_or_else(|never| match never {})
-                                .into_response()
-                        } else {
-                            ServeDir::new(directory)
-                                .oneshot(request)
-                                .await
-                                .unwrap_or_else(|never| match never {})
-                                .into_response()
-                        }
-                    }
-                }
-            }
-        });
+        let frontend = any(move |request: Request| serve_frontend(frontend.clone(), request));
         let router = routes(database.clone())
             .fallback(frontend)
             .layer(middleware::from_fn(
