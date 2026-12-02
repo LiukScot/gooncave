@@ -4,6 +4,8 @@ const { BaseWindow, WebContentsView, session } = require('electron');
 
 /** How long the worker lives after the last request. */
 const IDLE_MS = 60_000;
+/** How long a hidden load or fetch may take, as long as the core's own requests. */
+const REQUEST_MS = 25_000;
 /** Height of the explanation above a check or sign-in page. */
 const HEADER = 64;
 /** What the worker does not load: its scripts only fetch pages. Cloudflare's check loads in full. */
@@ -80,6 +82,7 @@ class Engine {
     this.domain = '';
     this.busy = 0;
     this.idle = null;
+    this.requestMs = REQUEST_MS;
     /** One fetch at a time, so a check window never sees a second request. */
     this.queue = Promise.resolve();
     this.session.webRequest.onBeforeRequest((details, reply) => reply({ cancel: this.blocks(details) }));
@@ -114,6 +117,27 @@ class Engine {
       if (this.worker === worker) this.drop();
     });
     return worker;
+  }
+
+  /**
+   * Waits for `promise`, a load or fetch of the hidden worker. One that never answers, such as
+   * on a connection the site stopped acknowledging, would hold every later request in the
+   * queue, so the worker is dropped after `requestMs`, which ends its loads and fetches.
+   */
+  async within(promise, url) {
+    let timer;
+    const expired = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        console.error(`[developer] ${new URL(url).hostname} did not answer GoonCave's browser in ${this.requestMs / 1000} seconds`);
+        this.drop();
+        reject(new Error(UNREACHABLE));
+      }, this.requestMs);
+    });
+    try {
+      return await Promise.race([promise, expired]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Ends the worker and every process it started; the next request makes a new one. */
@@ -184,8 +208,12 @@ class Engine {
     // A text page is enough to run the fetches and costs a fraction of a site's home page.
     // When a fetch still meets the check, the home page earns a new clearance.
     view.webContents.loadURL(`${origin}${force ? '/' : '/robots.txt'}`).catch(logLoad);
-    const loaded = await loading.next();
-    loading.dispose();
+    let loaded;
+    try {
+      loaded = await this.within(loading.next(), origin);
+    } finally {
+      loading.dispose();
+    }
     if (loaded !== 'loaded') throw new Error(UNREACHABLE);
     if (!(await this.challenged())) return;
     this.hidden.contentView.removeChildView(view);
@@ -234,7 +262,7 @@ class Engine {
         let force = false;
         for (;;) {
           await this.ready(origin, check, force);
-          const page = await this.run(this.view().webContents, this.scripts.fetch, url);
+          const page = await this.within(this.run(this.view().webContents, this.scripts.fetch, url), url);
           if (page?.challenged === true && !force) {
             // The clearance expired since the worker's page loaded; get a new one.
             force = true;
@@ -264,7 +292,7 @@ class Engine {
         let force = false;
         for (;;) {
           await this.ready(origin, check, force);
-          const file = await this.run(this.view().webContents, this.scripts.file, url);
+          const file = await this.within(this.run(this.view().webContents, this.scripts.file, url), url);
           if (file?.challenged === true && !force) {
             // The clearance expired since the worker's page loaded; get a new one.
             force = true;

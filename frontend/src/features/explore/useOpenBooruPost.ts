@@ -66,10 +66,8 @@ export const useOpenExcursionPost = (): ((post: LibraryAwarePost) => void) =>
  * Used by the related-posts strip, which hands the reader posts that are not
  * in the current results.
  */
-export const useOpenBooruPost = (): ((post: LibraryAwarePost) => void) => {
-  const showAside = useShowPostInExplore(false);
-  return showAside;
-};
+export const useOpenBooruPost = (): ((post: LibraryAwarePost) => void) =>
+  useShowPostInExplore(false);
 
 /**
  * Opens a page from the pool gallery, with the pool as the sequence the

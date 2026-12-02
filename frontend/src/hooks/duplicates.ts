@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { api } from '@/api';
+import { api, type DuplicatePolicyRun } from '@/api';
 import { queryKeys } from '@/lib/query-keys';
 
 export function useDuplicateSettings(options: { enabled?: boolean } = {}) {
@@ -30,14 +30,19 @@ export function useDuplicatePolicyStatus(
     queryKey: queryKeys.duplicates.policyStatus(),
     queryFn: () => api.getDuplicatePolicyStatus(),
     enabled: options.enabled ?? true,
-    refetchInterval: (query) =>
-      query.state.data?.queued || query.state.data?.latestRun?.status === 'running'
-        ? 800
-        : options.watch
-          ? 30_000
-          : false
+    refetchInterval: (query) => policyStatusInterval(query.state.data, options.watch ?? false)
   });
 }
+
+/**
+ * How often the policy status is asked again: often while a run is queued or running, so its
+ * progress moves, slowly while the page watches for runs started elsewhere, otherwise never.
+ */
+export const policyStatusInterval = (
+  status: { queued: boolean; latestRun: Pick<DuplicatePolicyRun, 'status'> | null } | undefined,
+  watch: boolean
+): number | false =>
+  status?.queued || status?.latestRun?.status === 'running' ? 800 : watch ? 30_000 : false;
 
 export function usePreviewDuplicatePolicy() {
   return useMutation({ mutationFn: api.previewDuplicatePolicy });
