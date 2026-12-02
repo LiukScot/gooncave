@@ -5,9 +5,9 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { TagPills } from './DetailSections';
 import { deleteFileConfirmation } from './fileDetailText';
 import { STAR_UNDO_WINDOW_MS } from './star';
+import { TagPills } from './TagPills';
 import {
   useFileDetailController,
   type FileDetailControllerOutput

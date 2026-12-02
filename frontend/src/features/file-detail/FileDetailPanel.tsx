@@ -7,13 +7,13 @@ import {
   FileInfoList,
   FullscreenButton,
   OverlayButton,
-  RelatedPostsSection,
   WindowBarBack
 } from './DetailSections';
 import type { FetchState, PreviewSections, ProviderHighlight, ProviderMeta, TagEntry, TagGroup } from './fileDetailTypes';
 import { FileMoreMenu } from './FileMoreMenu';
 import { FileTagsSection } from './FileTagsSection';
 import { PhoneActions } from './PhoneActions';
+import { RelatedPostsSection } from './RelatedPostsSection';
 import { SourcesDialog } from './SourcesDialog';
 import { SourceTextSection, useFileSourceText } from './SourceTextSection';
 import { NavArrows, StarOverlay, StarUndo } from './StarControls';

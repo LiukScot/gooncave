@@ -13,8 +13,9 @@ import { RemoteImage } from './RemoteImage';
 
 import type { ExplorePost } from '@/api';
 import { layerClass, mediaWrapClass, mediaWrapStyle } from '@/features/file-detail/detailLayer';
-import { FullscreenButton, OverlayButton, RelatedPostsSection, WindowBarBack } from '@/features/file-detail/DetailSections';
+import { FullscreenButton, OverlayButton, WindowBarBack } from '@/features/file-detail/DetailSections';
 import { PhoneActions } from '@/features/file-detail/PhoneActions';
+import { RelatedPostsSection } from '@/features/file-detail/RelatedPostsSection';
 import { shareLink } from '@/features/file-detail/share';
 import { SourceTextSection, useExplorePostText } from '@/features/file-detail/SourceTextSection';
 import { useDetailKeyboard } from '@/features/file-detail/useDetailKeyboard';

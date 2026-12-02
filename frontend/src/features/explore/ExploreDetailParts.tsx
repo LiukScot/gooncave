@@ -10,8 +10,8 @@ import { ratingLabel } from './rating';
 import { RemoteImage } from './RemoteImage';
 
 import { LIBRARY_SITE_ID, type ExplorePost } from '@/api';
-import { TagPills } from '@/features/file-detail/DetailSections';
 import type { TagEntry, TagGroup } from '@/features/file-detail/fileDetailTypes';
+import { TagPills } from '@/features/file-detail/TagPills';
 import { rewindVideoBeforeEnd, restartVideoLoop } from '@/features/file-detail/videoLoop';
 import { readVideoSound, writeVideoSound } from '@/features/file-detail/videoVolume';
 import { formatDateTime } from '@/lib/format';

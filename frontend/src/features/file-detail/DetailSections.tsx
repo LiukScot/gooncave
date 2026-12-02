@@ -1,10 +1,8 @@
 import type { LucideIcon } from 'lucide-react';
-import { Ban, ChevronLeft, Maximize, Minimize, UserRound } from 'lucide-react';
+import { ChevronLeft, Maximize, Minimize } from 'lucide-react';
 import React from 'react';
 import { createPortal } from 'react-dom';
 
-import type { TagEntry, TagGroup } from './fileDetailTypes';
-import { sortTagGroups, withImpliedTags } from './sections';
 import { formatStarCooldown, useNow } from './star';
 import {
   fileTypeFromPath,
@@ -13,20 +11,9 @@ import {
   formatSizeMb
 } from './utils';
 
-import type { FileItem, FileSiteInfo, RelatedPost } from '@/api';
-import { FoldedBox } from '@/components/FoldedBox';
+import type { FileItem, FileSiteInfo } from '@/api';
 import { ratingLabel } from '@/features/explore/rating';
-import { RemoteImage } from '@/features/explore/RemoteImage';
-import { subscriptionActionState } from '@/features/explore/subscriptionFeed';
-import { normalizeTag } from '@/features/settings/blacklist';
 import { withShortcutHint } from '@/features/shortcuts/shortcuts';
-import { useBlacklistSettings, useSubscriptionTags } from '@/hooks/settings';
-
-/**
- * The tag pills and match cards, shared by the detail panel and the swipe
- * preview. The preview passes no handlers and gets the same list without the
- * remove controls; keeping one copy is what stops the two drifting.
- */
 
 /**
  * One of the controls that float on top of the media: the back button, and
@@ -187,201 +174,5 @@ export function FileInfoList({
         </>
       ) : null}
     </div>
-  );
-}
-
-export function TagPills({
-  groups,
-  implied,
-  sourceSummary,
-  emptyLabel = 'No tags yet.',
-  editing = false,
-  onRemoveTag,
-  onSelectTag
-}: {
-  groups: readonly TagGroup[];
-  /** Tags derived from the stored ones; shown apart and never removable. */
-  implied?: readonly string[];
-  sourceSummary: string;
-  emptyLabel?: string;
-  /** Pen mode: every pill grows a remove control. */
-  editing?: boolean;
-  onRemoveTag?: (entry: TagEntry) => void;
-  onSelectTag?: (tag: string, category: string) => void;
-}): React.ReactElement {
-  // Sorted here, where every tag list passes: the callers build their
-  // groups in different ways, and implied tags can add a group at the end.
-  const shown = sortTagGroups(
-    implied ? withImpliedTags(groups, implied) : groups
-  );
-  const subscriptionTags = useSubscriptionTags();
-  const subscribedTags = [
-    ...(subscriptionTags.data?.tags ?? []),
-    ...(subscriptionTags.data?.artists ?? [])
-  ];
-  const blacklist = useBlacklistSettings();
-  const renderGroup = (group: TagGroup) => (
-    <div key={group.category} className="mb-2">
-      <div
-        className="text-sm font-semibold uppercase mb-1 file-detail-subtitle file-tag-heading"
-        data-category={group.category}
-      >
-        {group.category}
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {group.tags.map((tag) => {
-          const sources = Array.from(tag.sources).join(', ');
-          const scoreText =
-            tag.score !== null ? `score ${tag.score}` : 'score n/a';
-          const merged = tag.originals.length > 1;
-          const title = tag.implied
-            ? 'Implied by another tag on this file'
-            : merged
-              ? `${tag.originals.join(' + ')} • ${sources} • ${scoreText}`
-              : `${sources} • ${scoreText}`;
-          return (
-            <span
-              key={`${group.category}-${tag.tag}`}
-              className="badge file-tag-pill"
-              data-category={group.category}
-              title={title}
-            >
-              {editing && onRemoveTag && !tag.implied ? (
-                <button
-                  className="btn btn-link btn-sm p-0 mr-2 file-tag-remove"
-                  type="button"
-                  onClick={() => onRemoveTag(tag)}
-                  aria-label={`Remove ${tag.tag}`}
-                >
-                  ×
-                </button>
-              ) : null}
-              {onSelectTag && !editing ? (
-                <button
-                  className="file-tag-select"
-                  type="button"
-                  onClick={() => onSelectTag(tag.tag, group.category)}
-                >
-                  {tag.tag}
-                  {subscriptionActionState(tag.tag, subscribedTags).subscribed ? (
-                    <UserRound size={12} aria-label="Subscribed" />
-                  ) : null}
-                  {blacklist.tags.includes(normalizeTag(tag.tag)) ? (
-                    <Ban size={12} aria-label="Blacklisted" />
-                  ) : null}
-                </button>
-              ) : (
-                tag.tag
-              )}
-            </span>
-          );
-        })}
-      </div>
-    </div>
-  );
-  return (
-    <FoldedBox maxHeight="64rem">
-      {shown.length === 0 ? (
-        <div className="text-muted-foreground text-sm">{emptyLabel}</div>
-      ) : (
-        shown.map(renderGroup)
-      )}
-      <div className="text-muted-foreground text-sm mt-2">
-        <span className="file-detail-label">Sources:</span> {sourceSummary}
-      </div>
-    </FoldedBox>
-  );
-}
-
-/**
- * The parent/child group of the open post, as a strip of thumbnails: the
- * parent first, then its children, with the post already on screen marked.
- *
- * Nothing is rendered when the post stands alone, so the section never shows
- * an empty box on the many files that have no relatives.
- */
-function RelationThumb({ post }: { post: RelatedPost }): React.ReactElement {
-  const url = post.previewUrl ?? post.sampleUrl;
-  const blank = <span className="file-detail-relation-blank">no preview</span>;
-  if (!url) return blank;
-  return (
-    <RemoteImage
-      src={url}
-      alt={`Post ${post.remoteId}`}
-      loading="lazy"
-      decoding="async"
-      // danbooru's CDN answers 403 without a Referer; `origin` sends the host
-      // and never the path.
-      referrerPolicy="origin"
-      fallback={blank}
-    />
-  );
-}
-
-export function RelatedPostsSection({
-  posts,
-  loading,
-  expected,
-  onOpen
-}: {
-  posts: readonly RelatedPost[];
-  /** The booru is still answering. */
-  loading: boolean;
-  /**
-   * Whether relatives are known to exist before the answer arrives — the
-   * grid already knows, so the strip can hold its place instead of appearing
-   * under the reader's eyes and pushing the tags down.
-   */
-  expected: boolean;
-  /** Opens one inside GoonCave: the library file, or the post in explore. */
-  onOpen: (post: RelatedPost) => void;
-}): React.ReactElement | null {
-  const pending = loading && expected && posts.length === 0;
-  if (!posts.length && !pending) return null;
-  return (
-    <>
-      <div className="file-detail-section-divider" />
-      <div className="file-detail-section mb-4">
-        <div className="file-detail-section-head">
-          <div className="uppercase font-semibold file-detail-section-title">
-            Related posts
-          </div>
-        </div>
-        <div className="file-detail-relations" data-test-id="related-posts">
-          {pending
-            ? [0, 1].map((slot) => (
-                <span
-                  key={slot}
-                  className="file-detail-relation is-pending"
-                  aria-hidden="true"
-                />
-              ))
-            : posts.map((post) => (
-                <button
-                  type="button"
-                  key={post.remoteId}
-                  className={`file-detail-relation${post.isCurrent ? ' is-current' : ''}`}
-                  onClick={() => onOpen(post)}
-                  disabled={post.isCurrent}
-                  // Colour alone would not say which one is open, and the
-                  // label below is the only one a screen reader gets.
-                  aria-current={post.isCurrent ? 'true' : undefined}
-                  title={
-                    post.isCurrent
-                      ? `Post ${post.remoteId} — the one you are looking at`
-                      : post.localFileId
-                        ? `Open post ${post.remoteId} in your library`
-                        : `Open post ${post.remoteId} in explore`
-                  }
-                >
-                  <RelationThumb post={post} />
-                  <span className="file-detail-relation-label">
-                    {post.isParent ? 'parent' : `#${post.remoteId}`}
-                  </span>
-                </button>
-              ))}
-        </div>
-      </div>
-    </>
   );
 }
