@@ -1,16 +1,16 @@
 import { useLocation, useNavigate, useRouter } from '@tanstack/react-router';
-import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import { detailBack, detailNavControls } from './detailBack';
 import { explorePostKey } from './navSequence';
+import { useExploreEdgeSwipeBack } from './useExploreEdgeSwipeBack';
+import { useExplorePostUrlSync } from './useExplorePostUrlSync';
 
 import { LIBRARY_SITE_ID, type ExploreFeed, type ExplorePost, type ExploreSort } from '@/api';
-import { getDetailUrlSyncAction } from '@/features/shell/galleryDetailSync';
 import { EXPLORE_SCROLL_KEY, rememberListPlace } from '@/features/shell/windowScroll';
-import { useEdgeSwipeBack } from '@/lib/edgeSwipeBack';
 import { isOnline } from '@/lib/online';
 import { transitionView } from '@/lib/viewTransitions';
-import { useExploreUiStore, type GalleryExcursionNav } from '@/stores/exploreUiStore';
+import { useExploreUiStore } from '@/stores/exploreUiStore';
 
 type PoolContext = ReturnType<typeof useExploreUiStore.getState>['poolContext'];
 
@@ -73,9 +73,6 @@ export function useExploreDetailRoute({
     [navigate, rememberSearch, setPoolContext, sort, stepTo, tagQuery]
   );
 
-  // The open post is mirrored into `?post=`, so the browser's back button
-  // returns to the results instead of leaving explore. Same single-action
-  // rule as the gallery, so a change can never bounce between the two sides.
   const router = useRouter();
   const pendingPost = useExploreUiStore((state) => state.pendingPost);
   const setPendingPost = useExploreUiStore((state) => state.setPendingPost);
@@ -85,7 +82,6 @@ export function useExploreDetailRoute({
   );
   const urlPostKey = (useLocation().search as { post?: string }).post;
 
-  const previousUrlPostKeyRef = useRef<string | undefined>(undefined);
   // Tracks whether we pushed the entry, so closing pops it rather than
   // stacking a replace: otherwise every open/close cycle adds history.
   const detailEntryPushedRef = useRef(false);
@@ -165,69 +161,18 @@ export function useExploreDetailRoute({
     leave: () => closeDetail(false)
   });
 
-  useEffect(() => {
-    if (!onExploreRoute) return;
-    if (
-      pendingPost &&
-      explorePostKey(pendingPost.post) === urlPostKey
-    ) {
-      return;
-    }
-    const action = getDetailUrlSyncAction({
-      urlFileId: urlPostKey,
-      previousUrlFileId: previousUrlPostKeyRef.current,
-      selectedFileId: selectedPost ? explorePostKey(selectedPost) : undefined
-    });
-
-    if (action.type === 'open') {
-      const match = posts.find(
-        (post) => explorePostKey(post) === action.fileId
-      );
-      // The results may not hold this post yet (a reload lands here before
-      // the first page arrives); leave the ref so the next update retries.
-      if (!match) {
-        const swiped = swipedPostRef.current;
-        if (!swiped || explorePostKey(swiped) !== action.fileId) return;
-        setSelectedPost(swiped);
-      } else {
-        stepTo(match);
-      }
-    } else if (action.type === 'close') {
-      detailEntryPushedRef.current = false;
-      if (closeRequestedRef.current) {
-        closeRequestedRef.current = false;
-        transitionView('detail-close', () => setSelectedPost(null));
-      } else {
-        setSelectedPost(null);
-      }
-    } else if (action.type === 'mirror-url') {
-      if (action.mode === 'push') detailEntryPushedRef.current = true;
-      void navigate({
-        to: '/app/explore',
-        replace: action.mode === 'replace',
-        search: (previous) => ({ ...previous, post: action.fileId })
-      });
-    } else if (action.type === 'clear-url') {
-      detailEntryPushedRef.current = false;
-      void navigate({
-        to: '/app/explore',
-        replace: true,
-        search: (previous) => ({ ...previous, post: undefined })
-      });
-    }
-
-    previousUrlPostKeyRef.current = urlPostKey;
-  }, [
-    setSelectedPost,
-    navigate,
-    onExploreRoute,
+  useExplorePostUrlSync({
+    enabled: onExploreRoute,
+    urlPostKey,
     pendingPost,
     posts,
     selectedPost,
+    setSelectedPost,
     stepTo,
     swipedPostRef,
-    urlPostKey
-  ]);
+    entryPushedRef: detailEntryPushedRef,
+    closeRequestedRef
+  });
 
   // A post handed over from somewhere else opens on arrival. It travels as an
   // object because the current results may not contain it; its identity is
@@ -301,95 +246,4 @@ export function useExploreDetailRoute({
     backLabel,
     excursionNav
   };
-}
-
-/**
- * The swipe from the left edge over an open post: back where the close button goes, or, when
- * that is a plain history step, the browser's own back. A short swipe that returns forward puts
- * the post and its context back. Returns the post the last swipe started on.
- */
-export function useExploreEdgeSwipeBack({
-  enabled,
-  feed,
-  selectedPost,
-  setSelectedPost,
-  poolContext,
-  setPoolContext,
-  excursionNav,
-  setExcursionNav,
-  setPendingPost,
-  anchorKey,
-  entryPushedRef,
-  leave
-}: {
-  enabled: boolean;
-  feed?: ExploreFeed;
-  selectedPost: ExplorePost | null;
-  setSelectedPost: (post: ExplorePost | null) => void;
-  poolContext: PoolContext;
-  setPoolContext: (context: PoolContext) => void;
-  excursionNav: GalleryExcursionNav | null;
-  setExcursionNav: (nav: GalleryExcursionNav | null) => void;
-  setPendingPost: ReturnType<typeof useExploreUiStore.getState>['setPendingPost'];
-  anchorKey: string | null;
-  /** Whether opening the post pushed a history entry; a swipe forward pushes it again. */
-  entryPushedRef: MutableRefObject<boolean>;
-  leave: () => void;
-}) {
-  const navigate = useNavigate();
-  const router = useRouter();
-  const swipedPostRef = useRef<ExplorePost | null>(null);
-
-  useEdgeSwipeBack(
-    () => {
-      if (!enabled || !selectedPost) return false;
-      // The panel owns this state, and fullscreen is left with its own button.
-      if (document.querySelector('.file-detail-media-wrap.is-fullscreen')) return false;
-      const post = selectedPost;
-      swipedPostRef.current = post;
-      const back = detailBack({
-        inPool: Boolean(poolContext),
-        excursion: excursionNav,
-        entryPushed: entryPushedRef.current
-      });
-      switch (back.to) {
-        case 'pushed':
-          return true;
-        case 'grid':
-          return { leave, stay: () => setSelectedPost(post) };
-        case 'excursion':
-          if (back.byHistory) return true;
-          break;
-        case 'pool':
-          break;
-      }
-      return {
-        leave,
-        stay: () => {
-          setPoolContext(poolContext);
-          setExcursionNav(excursionNav);
-          setPendingPost({
-            post,
-            anchors: false,
-            place: poolContext?.posts.find((each) => explorePostKey(each) === anchorKey)
-          });
-          // Leaving for a pool pushed an entry, and the excursions replaced theirs.
-          if (poolContext) {
-            router.history.back();
-            return;
-          }
-          void navigate({
-            to: '/app/explore',
-            replace: true,
-            search: { post: explorePostKey(post), feed }
-          });
-        }
-      };
-    },
-    () => {
-      entryPushedRef.current = true;
-    }
-  );
-
-  return swipedPostRef;
 }
