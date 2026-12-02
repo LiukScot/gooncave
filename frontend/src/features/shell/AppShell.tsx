@@ -2,7 +2,6 @@ import {
   Outlet,
   useLocation,
   useNavigate,
-  useRouter,
   useSearch
 } from '@tanstack/react-router';
 import {
@@ -21,21 +20,21 @@ import { listenForToastFloor } from './toastFloor';
 import { useDetailAnchor } from './useDetailAnchor';
 import { useDetailHistory } from './useDetailHistory';
 import { useDetailUrlSync, useMirrorOpenFile } from './useDetailUrlSync';
+import { useGalleryEdgeSwipeBack } from './useGalleryEdgeSwipeBack';
 import { useGalleryExploreBridge } from './useGalleryExploreBridge';
 import { useGalleryFollowsLibrary } from './useGalleryFollowsLibrary';
+import { useOpenLibraryAside } from './useOpenLibraryAside';
 import { GALLERY_SCROLL_KEY, rememberListPlace } from './windowScroll';
 
-import { api, type DeviceProfile, type FileItem } from '@/api';
+import type { DeviceProfile, FileItem } from '@/api';
 import { useDuplicatesController } from '@/features/duplicates/useDuplicatesController';
 import { useSourceFavoritesController } from '@/features/favorites-source/useSourceFavoritesController';
 import { useFileDetailController } from '@/features/file-detail/useFileDetailController';
 import { useFileImport } from '@/features/folders/useFileImport';
 import { useFoldersController } from '@/features/folders/useFoldersController';
 import { useGalleryController } from '@/features/library/useGalleryController';
-import { poolBack } from '@/features/pools/PoolHeaderActions';
 import { useDeviceProfile } from '@/hooks/device';
 import { useLibraryVersion } from '@/hooks/files';
-import { useEdgeSwipeBack } from '@/lib/edgeSwipeBack';
 import { galleryTileImage, transitionView } from '@/lib/viewTransitions';
 import { useExploreUiStore } from '@/stores/exploreUiStore';
 
@@ -152,7 +151,6 @@ function DeviceAppShell({ authUser }: { authUser: DeviceProfile }) {
   // The gallery route owns `fileId` and `fs`, but the detail controller lives
   // here, so read the search
   // params loosely rather than binding to the gallery route.
-  const router = useRouter();
   const { pathname } = useLocation();
   const search = useSearch({ strict: false }) as {
     fileId?: string;
@@ -200,61 +198,20 @@ function DeviceAppShell({ authUser }: { authUser: DeviceProfile }) {
   const selectedId = fileDetailCtl.selectedFile?.id ?? null;
   trackAnchor(selectedId);
 
-  const setOpenLibraryAside = useExploreUiStore(
-    (state) => state.setOpenLibraryAside
-  );
   const { openFile: openDetailFile } = fileDetailCtl;
-  useEffect(() => {
-    if (!onGalleryRoute || !selectedId) {
-      setOpenLibraryAside(null);
-      return;
-    }
-    setOpenLibraryAside(async (fileId) => {
-      const file =
-        galleryCtl.galleryFiles.find((item) => item.id === fileId) ??
-        (await api.getFile(fileId));
-      if (!file) return false;
-      markAside(file.id);
-      openDetailFile(file);
-      return true;
-    });
-    return () => setOpenLibraryAside(null);
-  }, [galleryCtl.galleryFiles, markAside, onGalleryRoute, openDetailFile, selectedId, setOpenLibraryAside]);
+  useOpenLibraryAside({
+    enabled: onGalleryRoute && Boolean(selectedId),
+    galleryFiles: galleryCtl.galleryFiles,
+    markAside,
+    openFile: openDetailFile
+  });
 
-  useEdgeSwipeBack(
-    () => {
-      if (!onGalleryRoute || !selectedFileRef.current || fullscreen) return false;
-      if (detailEntryPushedRef.current) return true;
-      const fileId = selectedFileRef.current.id;
-      return {
-        leave: closeGalleryDetailUrl,
-        stay: () => {
-          void navigate({
-            to: '/app/gallery',
-            replace: true,
-            search: { fileId, fs: undefined }
-          });
-        }
-      };
-    },
-    // Going forward again reopens the file from the URL, which is not a push.
-    () => {
-      detailEntryPushedRef.current = true;
-    }
-  );
-
-  // A pool's back leads to the grid it was opened from (PoolBackButton), not to
-  // the post before it in history. Here and not in the pool page: the hook has
-  // to outlive the page, or the release of the finger finds no listener.
-  useEdgeSwipeBack(() => {
-    if (pathname !== '/app/pool') return false;
-    const { to, search } = poolBack(useExploreUiStore.getState().poolOrigin);
-    return {
-      leave: () => {
-        void navigate({ to, search });
-      },
-      stay: () => router.history.back()
-    };
+  useGalleryEdgeSwipeBack({
+    pathname,
+    fullscreen,
+    selectedFileRef,
+    entryPushedRef: detailEntryPushedRef,
+    closeDetail: closeGalleryDetailUrl
   });
 
   // The URL follows from the sync effect below, which is the only place that
