@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm, type UseFormRegister } from 'react-hook-form';
 
 import {
@@ -15,6 +15,7 @@ import {
   SESSION_COOKIE_HELP,
   credentialFieldsForSchema
 } from './shared';
+import { siteEngine, useEngineDetection, type SitePrefill } from './useEngineDetection';
 
 import type {
   BooruCredentialSchema,
@@ -31,13 +32,7 @@ type AddBooruSiteFormProps = {
     payload: ReturnType<typeof toBooruSiteCreatePayload>
   ) => Promise<void>;
   onDetect: (baseUrl: string) => Promise<BooruDetectionResult>;
-  prefill?: {
-    name: string;
-    baseUrl: string;
-    engine: BooruEngineType;
-    credentialSchema: BooruCredentialSchema;
-    supportsSessionCookie: boolean;
-  } | null;
+  prefill?: SitePrefill | null;
 };
 
 function DetectionFailure({
@@ -222,12 +217,8 @@ export function AddBooruSiteForm({
   onDetect,
   prefill
 }: AddBooruSiteFormProps) {
-  const [detection, setDetection] = useState<BooruDetectionResult | null>(null);
-  const [detecting, setDetecting] = useState(false);
-  const [detectError, setDetectError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [addingBusy, setAddingBusy] = useState(false);
-  const onDetectRef = useRef(onDetect);
   const form = useForm<
     BooruSiteAddFormInput,
     unknown,
@@ -254,84 +245,23 @@ export function AddBooruSiteForm({
   } = form;
   const baseUrl = watch('baseUrl');
   const normalizedBaseUrl = ensureHttps(baseUrl);
-  const detectedEngine = useMemo(() => {
-    if (detection && 'engine' in detection) {
-      return detection.engine;
-    }
-    return null;
-  }, [detection]);
-  const prefillBaseUrl = ensureHttps(prefill?.baseUrl ?? '');
-  const prefillMatchesBaseUrl =
-    !!prefill && !!normalizedBaseUrl && normalizedBaseUrl === prefillBaseUrl;
-  const selectedEngine =
-    detectedEngine ??
-    (prefillMatchesBaseUrl ? (prefill?.engine ?? null) : null);
-  const selectedSchema: BooruCredentialSchema =
-    detection && 'engine' in detection
-      ? detection.credentialSchema
-      : prefillMatchesBaseUrl
-        ? (prefill?.credentialSchema ?? 'none')
-        : 'none';
-  const supportsSessionCookie =
-    detection && 'engine' in detection
-      ? detection.supportsSessionCookie
-      : prefillMatchesBaseUrl
-        ? (prefill?.supportsSessionCookie ?? false)
-        : false;
-
-  useEffect(() => {
-    onDetectRef.current = onDetect;
-  }, [onDetect]);
+  const { detection, detecting, detectError, clear: clearDetection } = useEngineDetection(
+    normalizedBaseUrl,
+    onDetect
+  );
+  const {
+    engine: selectedEngine,
+    schema: selectedSchema,
+    supportsSessionCookie
+  } = siteEngine(detection, prefill, normalizedBaseUrl, ensureHttps(prefill?.baseUrl ?? ''));
 
   useEffect(() => {
     if (!prefill) return;
     setValue('name', prefill.name, { shouldValidate: true });
     setValue('baseUrl', prefill.baseUrl, { shouldValidate: true });
     setSubmitError(null);
-    setDetectError(null);
-    setDetection(null);
-  }, [prefill, setValue]);
-
-  useEffect(() => {
-    setDetection(null);
-    setDetecting(false);
-    setDetectError(null);
-    if (!normalizedBaseUrl) return;
-    let replaced = false;
-    const timeoutId = window.setTimeout(async () => {
-      setDetecting(true);
-      try {
-        const nextDetection = await new Promise<BooruDetectionResult>(
-          (resolve, reject) => {
-            const failTimerId = window.setTimeout(
-              () => reject(new Error('Engine detection timed out. Try again.')),
-              8_000
-            );
-            onDetectRef
-              .current(normalizedBaseUrl)
-              .then((result) => {
-                window.clearTimeout(failTimerId);
-                resolve(result);
-              })
-              .catch((error: unknown) => {
-                window.clearTimeout(failTimerId);
-                reject(error);
-              });
-          }
-        );
-        if (!replaced) setDetection(nextDetection);
-      } catch (error) {
-        if (!replaced) setDetectError((error as Error).message);
-      } finally {
-        if (!replaced) setDetecting(false);
-      }
-    }, 600);
-
-    return () => {
-      replaced = true;
-      window.clearTimeout(timeoutId);
-    };
-  }, [normalizedBaseUrl]);
+    clearDetection();
+  }, [clearDetection, prefill, setValue]);
 
   return (
     <form
@@ -354,11 +284,10 @@ export function AddBooruSiteForm({
         setSubmitError(null);
         try {
           await onCreate(
-            toBooruSiteCreatePayload(values, selectedEngine as BooruEngineType)
+            toBooruSiteCreatePayload(values, selectedEngine)
           );
           reset();
-          setDetection(null);
-          setDetectError(null);
+          clearDetection();
         } catch (error) {
           setSubmitError((error as Error).message);
         } finally {
@@ -465,8 +394,7 @@ export function AddBooruSiteForm({
           className="btn btn-sm btn-outline-light"
           onClick={() => {
             reset();
-            setDetection(null);
-            setDetectError(null);
+            clearDetection();
             setSubmitError(null);
           }}
         >
