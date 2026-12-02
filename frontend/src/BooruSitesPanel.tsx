@@ -1,4 +1,3 @@
-import { Plus } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -10,22 +9,20 @@ import {
 } from './api';
 
 import { useChoose, useConfirm } from '@/components/confirm-dialog';
-import { HelpPopover } from '@/components/HelpPopover';
-import { BooruSiteCredentialForm } from '@/features/booru-sites/BooruSiteCredentialForm';
 import { AddBooruSiteForm } from '@/features/booru-sites/BooruSiteForms';
 import {
-  SITE_SETTING_HELP_TEXT,
-  SITE_SETTING_LABELS,
   SUGGESTION_PRESETS,
   type SiteSettingKey
 } from '@/features/booru-sites/BooruSitesPanelText';
-import type { BooruCredentialUpdatePayload } from '@/features/booru-sites/formSchemas';
 import {
-  ENGINE_LABELS,
-  credentialFieldsForSchema
-} from '@/features/booru-sites/shared';
+  ConfiguredSiteCard,
+  type SiteFeatures,
+  type SiteTestLine
+} from '@/features/booru-sites/ConfiguredSiteCard';
+import type { BooruCredentialUpdatePayload } from '@/features/booru-sites/formSchemas';
 import { askSiteRemoval } from '@/features/booru-sites/siteRemoval';
-import { SiteLogo } from '@/features/file-detail/SourcesDialog';
+import { SiteSuggestions, type SuggestionPreset } from '@/features/booru-sites/SiteSuggestions';
+import { moved, siteTestLines } from '@/features/booru-sites/siteTest';
 import {
   useBooruEngineCatalog,
   useBooruSites,
@@ -40,7 +37,6 @@ import {
   useUpdateBooruSite
 } from '@/hooks/booru-sites';
 import { useDeviceProfile } from '@/hooks/device';
-import { scrollSidewaysOnWheel } from '@/lib/scrollSidewaysOnWheel';
 
 type Props = {
   className?: string;
@@ -57,6 +53,13 @@ export const BooruSitesPanel = ({
   const autoFavoriteAvailable = capabilities?.autoFavorite !== false;
   const tagRefreshAvailable = capabilities?.tagRefresh !== false;
   const signInAvailable = capabilities?.browserSignIn === true;
+  const features: SiteFeatures = {
+    favorites: favoritesAvailable,
+    automaticFavorites: automaticFavoritesAvailable,
+    autoFavorite: autoFavoriteAvailable,
+    tagRefresh: tagRefreshAvailable,
+    signIn: signInAvailable
+  };
   const [signingInId, setSigningInId] = useState<string | null>(null);
   const sitesQuery = useBooruSites();
   const catalogQuery = useBooruEngineCatalog();
@@ -71,7 +74,6 @@ export const BooruSitesPanel = ({
   const [tagRefreshWatched, setTagRefreshWatched] = useState(false);
   const tagRefresh = useBooruTagRefresh(tagRefreshWatched);
   const refreshProgress = tagRefresh.data ?? null;
-  const refreshRunning = refreshProgress?.status === 'running';
   const testSiteMutation = useTestBooruSite();
   const reorderSitesMutation = useReorderBooruSites();
   const detectEngineMutation = useDetectBooruEngine();
@@ -84,9 +86,7 @@ export const BooruSitesPanel = ({
     (catalogQuery.error as Error | null)?.message ??
     null;
   const [testingId, setTestingId] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<
-    Record<string, { ok: boolean; label: string }[]>
-  >({});
+  const [testResults, setTestResults] = useState<Record<string, SiteTestLine[]>>({});
   const [formPrefill, setFormPrefill] = useState<{
     name: string;
     baseUrl: string;
@@ -154,7 +154,7 @@ export const BooruSitesPanel = ({
   };
 
   // In the desktop app FurAffinity needs no form: add it, then open its sign-in window.
-  const addFurAffinity = async (preset: (typeof SUGGESTION_PRESETS)[number]) => {
+  const addFurAffinity = async (preset: SuggestionPreset) => {
     try {
       const site =
         sites.find((existing) => existing.engine === 'furaffinity') ??
@@ -217,25 +217,7 @@ export const BooruSitesPanel = ({
   const testSite = async (site: BooruSite) => {
     setTestingId(site.id);
     try {
-      const res = await testSiteMutation.mutateAsync(site.id);
-      const lines = [
-        {
-          ok: res.ok,
-          label: res.ok
-            ? `Credentials: OK (HTTP ${res.status ?? '200'})`
-            : `Credentials: ${res.error ?? `HTTP ${res.status ?? '?'}`}`
-        }
-      ];
-      // The cookie line only appears when the backend actually tested it
-      // (cookie saved + engine supports it) — otherwise it stays hidden.
-      if (res.cookie) {
-        lines.push({
-          ok: res.cookie.ok,
-          label: res.cookie.ok
-            ? 'Session cookie: OK'
-            : `Session cookie: ${res.cookie.error ?? 'failed'}`
-        });
-      }
+      const lines = siteTestLines(await testSiteMutation.mutateAsync(site.id));
       setTestResults((prev) => ({ ...prev, [site.id]: lines }));
     } catch (err) {
       setTestResults((prev) => ({
@@ -248,17 +230,10 @@ export const BooruSitesPanel = ({
   };
 
   const moveSite = async (site: BooruSite, direction: -1 | 1) => {
-    const sorted = [...sites].sort((a, b) => a.sortOrder - b.sortOrder);
-    const idx = sorted.findIndex((s) => s.id === site.id);
-    const targetIdx = idx + direction;
-    if (targetIdx < 0 || targetIdx >= sorted.length) return;
-    const reordered = [...sorted];
-    [reordered[idx], reordered[targetIdx]] = [
-      reordered[targetIdx],
-      reordered[idx]
-    ];
+    const order = moved(sites, site.id, direction);
+    if (!order) return;
     try {
-      await reorderSitesMutation.mutateAsync(reordered.map((s) => s.id));
+      await reorderSitesMutation.mutateAsync(order);
     } catch (err) {
       setLocalError((err as Error).message);
     }
@@ -271,19 +246,23 @@ export const BooruSitesPanel = ({
     (baseUrl: string) => detectEngineMutation.mutateAsync(baseUrl),
     [detectEngineMutation]
   );
-  const renderToggleLabel = (id: string, text: string, helpText: string) => (
-    <span className="favorites-switch-label-wrap">
-      <label
-        className="form-check-label text-muted-foreground text-sm"
-        htmlFor={id}
-      >
-        {text}
-      </label>
-      <HelpPopover text={helpText} />
-    </span>
-  );
-
   if (loading) return <div className={className}>Loading booru sites…</div>;
+
+  const pickSuggestion = (preset: SuggestionPreset) => {
+    if (preset.engine === 'furaffinity' && signInAvailable) {
+      void addFurAffinity(preset);
+      return;
+    }
+    const engine = catalog?.engines.find((entry) => entry.type === preset.engine);
+    setFormPrefill({
+      name: preset.name,
+      baseUrl: preset.baseUrl,
+      engine: preset.engine,
+      credentialSchema: engine?.credentialSchema ?? 'none',
+      supportsSessionCookie: engine?.supportsSessionCookie ?? false
+    });
+    setShowAddSiteForm(true);
+  };
 
   const suggestionCards = SUGGESTION_PRESETS.filter((preset) =>
     catalog?.presets.some((existingPreset) => existingPreset.key === preset.key)
@@ -311,75 +290,16 @@ export const BooruSitesPanel = ({
           <p className="text-muted-foreground text-sm mb-3">
             Unsupported sites may behave unexpectedly.
           </p>
-          <div
-            className="file-detail-source-carousel favorites-suggestions-row"
-            ref={scrollSidewaysOnWheel}
-          >
-            {suggestionCards.map((preset) => (
-              <div key={preset.key} className="file-detail-source-card">
-              <button
-                type="button"
-                className="file-detail-source-card-link favorites-suggestion-button"
-                disabled={furAffinityBusy && preset.engine === 'furaffinity'}
-                aria-busy={furAffinityBusy && preset.engine === 'furaffinity'}
-                onClick={() => {
-                  if (preset.engine === 'furaffinity' && signInAvailable) {
-                    void addFurAffinity(preset);
-                    return;
-                  }
-                  const schema =
-                    catalog?.engines.find(
-                      (entry) => entry.type === preset.engine
-                    )?.credentialSchema ?? 'none';
-                  const supportsSessionCookie =
-                    catalog?.engines.find(
-                      (entry) => entry.type === preset.engine
-                    )?.supportsSessionCookie ?? false;
-                  setFormPrefill({
-                    name: preset.name,
-                    baseUrl: preset.baseUrl,
-                    engine: preset.engine,
-                    credentialSchema: schema,
-                    supportsSessionCookie
-                  });
-                  setShowAddSiteForm(true);
-                }}
-              >
-                <SiteLogo url={preset.baseUrl} />
-                <span className="file-detail-source-card-body">
-                  <span className="text-muted-foreground text-xs uppercase">Suggested</span>
-                  <span className="font-semibold truncate">{preset.name}</span>
-                  <span className="text-muted-foreground text-sm truncate">
-                    {new URL(preset.baseUrl).host}
-                  </span>
-                </span>
-              </button>
-              </div>
-            ))}
-            <div className="file-detail-source-card">
-              <button
-                type="button"
-                className="file-detail-source-card-link favorites-suggestion-button"
-                onClick={() => {
-                  setFormPrefill(null);
-                  setShowAddSiteForm(true);
-                  setAddFormInstance((current) => current + 1);
-                }}
-              >
-                <span
-                  className="file-detail-source-logo favorites-suggestion-new"
-                  aria-hidden="true"
-                >
-                  <Plus />
-                </span>
-                <span className="file-detail-source-card-body">
-                  <span className="text-muted-foreground text-xs uppercase">Custom</span>
-                  <span className="font-semibold truncate">New site</span>
-                  <span className="text-muted-foreground text-sm">Any booru address</span>
-                </span>
-              </button>
-            </div>
-          </div>
+          <SiteSuggestions
+            presets={suggestionCards}
+            busyEngine={furAffinityBusy ? 'furaffinity' : null}
+            onPick={pickSuggestion}
+            onCustom={() => {
+              setFormPrefill(null);
+              setShowAddSiteForm(true);
+              setAddFormInstance((current) => current + 1);
+            }}
+          />
           {showAddSiteForm ? (
             <div className="mt-4">
               <h5 className="text-foreground">Add custom booru site</h5>
@@ -411,215 +331,28 @@ export const BooruSitesPanel = ({
           <div className="mt-3 mb-6 flex flex-col gap-3">
             {[...sites]
               .sort((a, b) => a.sortOrder - b.sortOrder)
-              .map((site) => {
-                const schema = credentialSchemaFor(site);
-                const fields = credentialFieldsForSchema(schema);
-                const test = testResults[site.id];
-                return (
-                  <div
-                    key={site.id}
-                    className="border border-secondary rounded p-4 text-foreground"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="min-w-0 grow basis-full sm:basis-0">
-                        <strong>{site.name}</strong>{' '}
-                        <span className="text-muted-foreground text-sm [overflow-wrap:anywhere]">
-                          {ENGINE_LABELS[site.engine]} · {site.baseUrl}
-                          {site.isPreset ? ' · preset' : ''}
-                        </span>
-                      </div>
-                      <div className="ms-auto flex shrink-0 items-center gap-2">
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-light"
-                          onClick={() => moveSite(site, -1)}
-                          title="Move up"
-                        >
-                          ↑
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-light"
-                          onClick={() => moveSite(site, 1)}
-                          title="Move down"
-                        >
-                          ↓
-                        </button>
-                        <div className="form-check form-switch favorites-site-switch favorites-site-switch--tight m-0">
-                          <input
-                            className="form-check-input"
-                            type="checkbox"
-                            id={`enabled-${site.id}`}
-                            checked={site.enabled}
-                            onChange={() => toggleEnabled(site)}
-                          />
-                          <label
-                            className="form-check-label text-muted-foreground text-sm"
-                            htmlFor={`enabled-${site.id}`}
-                          >
-                            enabled
-                          </label>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="favorites-site-toggle-grid mt-2">
-                      <div className="favorites-site-toggle-col">
-                        <div className="form-check form-switch favorites-site-switch">
-                          <input
-                            className="form-check-input"
-                            type="checkbox"
-                            id={`${site.id}-site-auto-sync-midnight`}
-                            checked={site.siteAutoSyncMidnight}
-                            disabled={!automaticFavoritesAvailable}
-                            onChange={() =>
-                              void toggleSiteSetting(
-                                site,
-                                'siteAutoSyncMidnight'
-                              )
-                            }
-                          />
-                          {renderToggleLabel(
-                            `${site.id}-site-auto-sync-midnight`,
-                            SITE_SETTING_LABELS.siteAutoSyncMidnight,
-                            SITE_SETTING_HELP_TEXT.siteAutoSyncMidnight
-                          )}
-                        </div>
-                      </div>
-                      <div className="favorites-site-toggle-col">
-                        <div className="form-check form-switch favorites-site-switch">
-                          <input
-                            className="form-check-input"
-                            type="checkbox"
-                            id={`${site.id}-site-reverse-sync-enabled`}
-                            checked={site.siteReverseSyncEnabled}
-                            disabled={!favoritesAvailable}
-                            onChange={() =>
-                              void toggleSiteSetting(
-                                site,
-                                'siteReverseSyncEnabled'
-                              )
-                            }
-                          />
-                          {renderToggleLabel(
-                            `${site.id}-site-reverse-sync-enabled`,
-                            SITE_SETTING_LABELS.siteReverseSyncEnabled,
-                            SITE_SETTING_HELP_TEXT.siteReverseSyncEnabled
-                          )}
-                        </div>
-                      </div>
-                      <div className="favorites-site-toggle-col">
-                        <div className="form-check form-switch favorites-site-switch">
-                          <input
-                            className="form-check-input"
-                            type="checkbox"
-                            id={`${site.id}-site-auto-fav-enabled`}
-                            checked={site.siteAutoFavEnabled}
-                            disabled={!favoritesAvailable || !autoFavoriteAvailable}
-                            onChange={() =>
-                              void toggleSiteSetting(site, 'siteAutoFavEnabled')
-                            }
-                          />
-                          {renderToggleLabel(
-                            `${site.id}-site-auto-fav-enabled`,
-                            SITE_SETTING_LABELS.siteAutoFavEnabled,
-                            SITE_SETTING_HELP_TEXT.siteAutoFavEnabled
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {!automaticFavoritesAvailable ? (
-                      <p className="text-muted-foreground text-sm mt-2" role="status">
-                        Daily automatic sync is not available in this build. Use Sync favorites above to import your accounts now.
-                      </p>
-                    ) : null}
-                    {fields.username || fields.apiKey ? (
-                      <BooruSiteCredentialForm
-                        site={site}
-                        schema={schema}
-                        loading={updateSiteMutation.isPending}
-                        testing={testingId === site.id}
-                        tagRefreshAvailable={tagRefreshAvailable}
-                        onSignIn={
-                          signInAvailable && site.browserSignIn
-                            ? () => signIn(site)
-                            : undefined
-                        }
-                        signingIn={signingInId === site.id}
-                        onSave={(payload) => saveCredentials(site, payload)}
-                        onTest={() => testSite(site)}
-                        onClearTags={() => void refreshSiteTags(site)}
-                        onDelete={() => void deleteSite(site)}
-                      />
-                    ) : null}
-
-                    {/* A re-read is one paced request per post, so it runs for
-                        minutes on a real library: without a count the button
-                        reads as broken. */}
-                    {refreshProgress && refreshProgress.siteId === site.id ? (
-                      <div className="mt-2 flex flex-wrap items-center gap-3 text-muted-foreground text-sm">
-                        <span>
-                          {refreshRunning ? 'Re-reading tags' : 'Re-read'}{' '}
-                          {refreshProgress.processed}/{refreshProgress.total} ·{' '}
-                          {refreshProgress.updated} updated
-                          {refreshProgress.failed > 0
-                            ? ` · ${refreshProgress.failed} failed`
-                            : ''}
-                        </span>
-                        {refreshRunning ? (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-light shrink-0"
-                            onClick={() =>
-                              void cancelTagRefreshMutation.mutateAsync()
-                            }
-                          >
-                            Stop
-                          </button>
-                        ) : null}
-                      </div>
-                    ) : null}
-
-                    {!fields.username && !fields.apiKey ? (
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
-                          onClick={() => testSite(site)}
-                          disabled={testingId === site.id}
-                        >
-                          {testingId === site.id
-                            ? 'Testing…'
-                            : 'Test connection'}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-danger shrink-0 whitespace-nowrap"
-                          onClick={() => void deleteSite(site)}
-                        >
-                          Delete site
-                        </button>
-                      </div>
-                    ) : null}
-
-                    {test ? (
-                      <div className="text-sm mt-2">
-                        {test.map((line) => (
-                          <div
-                            key={line.label}
-                            className={
-                              line.ok ? 'text-success' : 'text-destructive'
-                            }
-                          >
-                            {line.ok ? '✓ ' : '✗ '} {line.label}
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
+              .map((site) => (
+                <ConfiguredSiteCard
+                  key={site.id}
+                  site={site}
+                  schema={credentialSchemaFor(site)}
+                  features={features}
+                  test={testResults[site.id]}
+                  testing={testingId === site.id}
+                  saving={updateSiteMutation.isPending}
+                  signingIn={signingInId === site.id}
+                  refresh={refreshProgress?.siteId === site.id ? refreshProgress : null}
+                  onMove={(direction) => void moveSite(site, direction)}
+                  onToggleEnabled={() => void toggleEnabled(site)}
+                  onToggleSetting={(key) => void toggleSiteSetting(site, key)}
+                  onSignIn={() => signIn(site)}
+                  onSave={(payload) => saveCredentials(site, payload)}
+                  onTest={() => testSite(site)}
+                  onRefreshTags={() => void refreshSiteTags(site)}
+                  onStopRefresh={() => void cancelTagRefreshMutation.mutateAsync()}
+                  onDelete={() => void deleteSite(site)}
+                />
+              ))}
           </div>
         )}
       </div>
