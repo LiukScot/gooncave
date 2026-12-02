@@ -34,8 +34,10 @@ export function useDetailKeyboard(
         if (togglePlayback(videoRef.current)) e.preventDefault();
         return;
       }
+      const run = handlers[action];
+      if (!run) return;
       e.preventDefault();
-      handlers[action]?.();
+      run();
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);

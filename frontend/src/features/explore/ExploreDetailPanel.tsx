@@ -12,11 +12,13 @@ import { prefetchNeighbors } from './prefetchNeighbors';
 import { RemoteImage } from './RemoteImage';
 
 import type { ExplorePost } from '@/api';
+import { layerClass, mediaWrapClass, mediaWrapStyle } from '@/features/file-detail/detailLayer';
 import { FullscreenButton, OverlayButton, RelatedPostsSection, WindowBarBack } from '@/features/file-detail/DetailSections';
 import { useFullscreenFlip } from '@/features/file-detail/fullscreenFlip';
 import { PhoneActions } from '@/features/file-detail/PhoneActions';
 import { shareLink } from '@/features/file-detail/share';
 import { SourceTextSection, useExplorePostText } from '@/features/file-detail/SourceTextSection';
+import { useDetailKeyboard } from '@/features/file-detail/useDetailKeyboard';
 import { useBodyScrollLock, useDetailSwipe } from '@/features/file-detail/useDetailSwipe';
 import { useDoubleTapFullscreen } from '@/features/file-detail/useDoubleTapFullscreen';
 import { useFullscreenPull } from '@/features/file-detail/useFullscreenPull';
@@ -24,11 +26,10 @@ import { useLoadedMediaShape } from '@/features/file-detail/useLoadedMediaShape'
 import { useMediaZoom } from '@/features/file-detail/useMediaZoom';
 import { useRelatedPosts } from '@/features/file-detail/useRelatedPosts';
 import { useTouchOverlay } from '@/features/file-detail/useTouchOverlay';
-import { togglePlayback } from '@/features/file-detail/videoLoop';
 import { PoolNavigators } from '@/features/pools/PoolNavigators';
 import { usePoolNavigators } from '@/features/pools/usePoolNavigators';
-import { actionForKey, isBindableEvent, targetOwnsKey, withShortcutHint } from '@/features/shortcuts/shortcuts';
-import { dialogOwnsKey, useShortcuts } from '@/features/shortcuts/useShortcuts';
+import { withShortcutHint } from '@/features/shortcuts/shortcuts';
+import { useShortcuts } from '@/features/shortcuts/useShortcuts';
 import { useDeviceProfile } from '@/hooks/device';
 import { useExtraSettings } from '@/hooks/settings';
 import { useOnline } from '@/lib/online';
@@ -147,65 +148,18 @@ export function ExploreDetailPanel({
   const mediaUrl = displayUrlFor(mediaPost);
   const isVideo = isVideoUrl(mediaPost.fileUrl);
 
-  // The same keys the gallery detail binds, read from the same user
-  // bindings: Esc leaves fullscreen first and only then the post, so one
-  // press never does both.
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if (dialogOwnsKey(event) || !isBindableEvent(event)) return;
-      if (
-        targetOwnsKey(
-          event.target instanceof HTMLElement ? event.target : null,
-          event.key
-        )
-      ) {
-        return;
-      }
-      const action = actionForKey(shortcuts, 'detail', event.key);
-      if (!action) return;
-      if (action === 'playPause') {
-        // Swallowed only when there was a video to toggle: on a picture the
-        // space bar must still scroll the panel.
-        if (togglePlayback(currentVideoRef.current)) event.preventDefault();
-        return;
-      }
-      if (action === 'prev') {
-        event.preventDefault();
-        onGoRelative(-1);
-      } else if (action === 'next') {
-        event.preventDefault();
-        onGoRelative(1);
-      } else if (action === 'close') {
-        event.preventDefault();
-        if (mediaFullscreen) setMediaFullscreen(false);
-        else onClose();
-      } else if (action === 'fullscreen') {
-        event.preventDefault();
-        setMediaFullscreen(!mediaFullscreen);
-      } else if (action === 'voteUp' && canVote) {
-        event.preventDefault();
-        onVote(1);
-      } else if (action === 'voteDown' && canVote) {
-        event.preventDefault();
-        onVote(-1);
-      } else if (action === 'favorite' && canFavorite) {
-        event.preventDefault();
-        onFavorite();
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [
-    shortcuts,
-    mediaFullscreen,
-    setMediaFullscreen,
-    onClose,
-    onGoRelative,
-    onVote,
-    canVote,
-    canFavorite,
-    onFavorite
-  ]);
+  // The same keys the gallery detail binds, read from the same user bindings: Esc leaves
+  // fullscreen first and only then the post, so one press never does both.
+  const keyHandlers = useMemo(() => ({
+    prev: () => onGoRelative(-1),
+    next: () => onGoRelative(1),
+    close: () => (mediaFullscreen ? setMediaFullscreen(false) : onClose()),
+    fullscreen: () => setMediaFullscreen(!mediaFullscreen),
+    voteUp: canVote ? () => onVote(1) : undefined,
+    voteDown: canVote ? () => onVote(-1) : undefined,
+    favorite: canFavorite ? onFavorite : undefined
+  }), [canFavorite, canVote, mediaFullscreen, onClose, onFavorite, onGoRelative, onVote]);
+  useDetailKeyboard(true, currentVideoRef, keyHandlers);
 
   useEffect(() => {
     // Fire and forget: preloading must never delay rendering the open post.
@@ -315,7 +269,12 @@ export function ExploreDetailPanel({
       );
     }
     const active = direction === null;
-    const layerIsVideo = active ? isVideo : 'fileUrl' in layer && isVideoUrl(layer.fileUrl);
+    const media = {
+      isVideo: active ? isVideo : 'fileUrl' in layer && isVideoUrl(layer.fileUrl),
+      width: layer.width,
+      height: layer.height,
+      poster: layer.previewUrl ? cssImageUrl(layer.previewUrl) : null
+    };
     const siteName = 'siteName' in layer ? layer.siteName : post.siteName;
     const layerTagGroups = active
       ? tagGroups
@@ -324,39 +283,22 @@ export function ExploreDetailPanel({
         : [];
     return (
         <div
-          className={`file-detail-panel ${
-            active
-              ? 'file-detail-panel-current'
-              : `file-detail-panel-preview file-detail-panel-${direction}`
-          } file-detail-layer${active ? '' : ' file-detail-preview-shell'} text-foreground${
-            layerIsVideo ? ' is-video' : ''
-          }`}
+          className={layerClass(media, direction)}
           aria-hidden={active ? undefined : true}
           inert={active ? undefined : true}
         >
           <div
             ref={active ? zoom.wrapRef : undefined}
-            className={`file-detail-media-wrap${active && mediaFullscreen ? ' is-fullscreen' : ''}${
-              active && zoom.zoomed ? ' is-zoomed' : ''
-            }${active && mediaShape.aspect && !isVideo ? ' is-media-loaded' : ''}${
-              layer.width && layer.height ? '' : ' is-shape-guessed'
-            }`}
+            className={mediaWrapClass(media, {
+              active,
+              fullscreen: mediaFullscreen,
+              zoomed: zoom.zoomed,
+              shapeLoaded: Boolean(mediaShape.aspect)
+            })}
             {...(active ? zoom.handlers : {})}
             {...(active ? doubleTap : {})}
             {...(active ? mediaShape.handlers : {})}
-            style={
-              {
-                '--file-detail-zoom': (active && zoom.transform) || 'none',
-                '--file-detail-poster': layer.previewUrl
-                  ? cssImageUrl(layer.previewUrl)
-                  : 'none',
-                '--file-detail-aspect':
-                  (active && mediaShape.aspect) ||
-                  (layer.width && layer.height
-                      ? `${layer.width} / ${layer.height}`
-                      : '4 / 3')
-              } as React.CSSProperties
-            }
+            style={mediaWrapStyle(media, active ? { zoom: zoom.transform, aspect: mediaShape.aspect } : null)}
           >
             {active && !mediaFullscreen ? (
               <>

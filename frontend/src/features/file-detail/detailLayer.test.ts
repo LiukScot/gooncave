@@ -1,11 +1,11 @@
 import { expect, it } from 'vitest';
 
-import { layerClass, mediaWrapClass, mediaWrapStyle } from './detailLayer';
+import { fileLayerMedia, layerClass, mediaWrapClass, mediaWrapStyle } from './detailLayer';
 
 import { API_BASE, type FileItem } from '@/api';
 
-const picture = { id: 'f', mediaType: 'IMAGE', width: 300, height: 200, thumbUrl: '/thumbs/a b.jpg' } as FileItem;
-const video = { ...picture, mediaType: 'VIDEO', width: null, height: null, thumbUrl: null } as unknown as FileItem;
+const picture = fileLayerMedia({ id: 'f', mediaType: 'IMAGE', width: 300, height: 200, thumbUrl: '/thumbs/a b.jpg' } as FileItem);
+const video = fileLayerMedia({ id: 'v', mediaType: 'VIDEO', width: null, height: null, thumbUrl: null } as unknown as FileItem);
 
 it('marks the open panel and each neighbour as an inert preview', () => {
   expect(layerClass(picture, null)).toBe('file-detail-panel file-detail-panel-current file-detail-layer text-foreground');

@@ -2,7 +2,7 @@ import { ChevronLeft } from 'lucide-react';
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { layerClass, mediaWrapClass, mediaWrapStyle } from './detailLayer';
+import { fileLayerMedia, layerClass, mediaWrapClass, mediaWrapStyle } from './detailLayer';
 import {
   FileInfoList,
   FullscreenButton,
@@ -274,15 +274,16 @@ export function FileDetailPanel(props: Props): React.ReactElement {
       );
     }
     const active = direction === null;
+    const media = fileLayerMedia(file);
     return (
         <div
-          className={layerClass(file, direction)}
+          className={layerClass(media, direction)}
           aria-hidden={active ? undefined : true}
           inert={active ? undefined : true}
         >
           <div
             ref={active ? zoom.wrapRef : undefined}
-            className={mediaWrapClass(file, {
+            className={mediaWrapClass(media, {
               active,
               fullscreen: mediaFullscreen,
               zoomed: zoom.zoomed,
@@ -291,7 +292,7 @@ export function FileDetailPanel(props: Props): React.ReactElement {
             {...(active ? zoom.handlers : {})}
             {...(active ? doubleTap : {})}
             {...(active ? mediaShape.handlers : {})}
-            style={mediaWrapStyle(file, active ? { zoom: zoom.transform, aspect: mediaShape.aspect } : null)}
+            style={mediaWrapStyle(media, active ? { zoom: zoom.transform, aspect: mediaShape.aspect } : null)}
           >
             {active && !mediaFullscreen ? (
               <NavArrows
