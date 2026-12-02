@@ -144,49 +144,45 @@ export const sortTagGroups = (
     return idxA - idxB;
   });
 
+type TagRow = { tag: string; category: string };
+
+/** Every stored row filed under one canonical tag. */
+type TagBucket = {
+  tag: string;
+  /** Every stored row in the group, kept so the category can be picked once the whole group is known. */
+  members: TagRow[];
+  manual: TagRow[];
+  sources: Set<string>;
+  score: number | null;
+};
+
+const addToBucket = (bucket: TagBucket, tag: FileTag) => {
+  const row = { tag: tag.tag, category: tag.category };
+  bucket.sources.add(tag.source);
+  if (tag.source === 'MANUAL') bucket.manual.push(row);
+  if (!bucket.members.some((member) => member.tag === row.tag && member.category === row.category)) {
+    bucket.members.push(row);
+  }
+  if (typeof tag.score === 'number' && (bucket.score === null || tag.score > bucket.score)) {
+    bucket.score = tag.score;
+  }
+};
+
 export const buildTagGroups = (
   fileTags: readonly FileTag[]
 ): readonly TagGroup[] => {
-  const map = new Map<
-    string,
-    {
-      tag: string;
-      /** Every stored row in the group, kept so the category can be picked
-       *  once the whole group is known. */
-      members: { tag: string; category: string }[];
-      manual: { tag: string; category: string }[];
-      sources: Set<string>;
-      score: number | null;
-    }
-  >();
+  const map = new Map<string, TagBucket>();
   for (const tag of fileTags) {
     const canonical = tag.canonicalTag || tag.tag;
     // Keyed on the canonical tag alone. Including the category would split
     // the group whenever two providers filed alias-equivalent tags
     // differently — two pills reading `female`, each removing half of it.
-    const existing = map.get(canonical);
-    const score = typeof tag.score === 'number' ? tag.score : null;
-    if (existing) {
-      existing.sources.add(tag.source);
-      if (tag.source === 'MANUAL') existing.manual.push({ tag: tag.tag, category: tag.category });
-      if (!existing.members.some((member) => member.tag === tag.tag && member.category === tag.category)) {
-        existing.members.push({ tag: tag.tag, category: tag.category });
-      }
-      if (
-        score !== null &&
-        (existing.score === null || score > existing.score)
-      ) {
-        existing.score = score;
-      }
-    } else {
-      map.set(canonical, {
-        tag: canonical,
-        members: [{ tag: tag.tag, category: tag.category }],
-        manual: tag.source === 'MANUAL' ? [{ tag: tag.tag, category: tag.category }] : [],
-        sources: new Set([tag.source]),
-        score
-      });
+    let bucket = map.get(canonical);
+    if (!bucket) {
+      bucket = { tag: canonical, members: [], manual: [], sources: new Set(), score: null };
+      map.set(canonical, bucket);
     }
+    addToBucket(bucket, tag);
   }
   const grouped = Array.from(map.values())
     .map((entry) => ({
@@ -275,9 +271,47 @@ export type HighlightContext = {
   booruSiteNameById: Readonly<Record<string, string>>;
 };
 
+type RunResult = {
+  sourceUrl?: string | null;
+  sourceName?: string | null;
+  score?: number | null;
+  distance?: number | null;
+};
+
+/** A run's matches; an older run kept only its best one on the run itself. */
+const runResults = (run: ProviderRun): RunResult[] =>
+  Array.isArray(run.results) && run.results.length > 0
+    ? run.results
+    : [{ sourceUrl: run.sourceUrl ?? null, score: run.score ?? null, sourceName: null, distance: null }];
+
+/** One match as a highlight, or null when it has no link, is filtered out or scores too low. */
+const highlightFor = (
+  run: ProviderRun,
+  provider: ProviderKind,
+  result: RunResult,
+  { displayFilterActive, displaySet, booruSiteNameById }: HighlightContext
+): ProviderHighlight | null => {
+  if (!result?.sourceUrl) return null;
+  const sourceKey = sourceKeyFromResult(result.sourceUrl, result.sourceName ?? null);
+  if (displayFilterActive && (!sourceKey || !displaySet.has(sourceKey))) return null;
+  const score = resolveProviderScore(provider, result);
+  if (score === null || score < (providerScoreThresholds[provider] ?? 0)) return null;
+  return {
+    id: `${run.id}-${result.sourceUrl}`,
+    provider,
+    sourceUrl: result.sourceUrl,
+    sourceName: resolveTopMatchSourceName(
+      { sourceKey, sourceName: result.sourceName, provider },
+      booruSiteNameById
+    ),
+    score,
+    distance: typeof result.distance === 'number' ? result.distance : Math.max(0, Math.round(100 - score))
+  };
+};
+
 export const buildProviderHighlights = (
   providerInfo: readonly ProviderRun[],
-  { displayFilterActive, displaySet, booruSiteNameById }: HighlightContext
+  context: HighlightContext
 ): readonly ProviderHighlight[] => {
   const latestByProvider = new Map<string, ProviderRun>();
   providerInfo.forEach((run) => {
@@ -288,63 +322,7 @@ export const buildProviderHighlights = (
       latestByProvider.set(run.provider, run);
     }
   });
-
-  const highlights: ProviderHighlight[] = [];
-
-  for (const [provider, run] of latestByProvider.entries()) {
-    const threshold = providerScoreThresholds[provider as ProviderKind] ?? 0;
-    const results: Array<{
-      sourceUrl?: string | null;
-      sourceName?: string | null;
-      score?: number | null;
-      distance?: number | null;
-    }> =
-      Array.isArray(run.results) && run.results.length > 0
-        ? run.results
-        : [
-            {
-              sourceUrl: run.sourceUrl ?? null,
-              score: run.score ?? null,
-              sourceName: null,
-              distance: null
-            }
-          ];
-    for (const result of results) {
-      if (!result?.sourceUrl) continue;
-      if (displayFilterActive) {
-        const key = sourceKeyFromResult(
-          result.sourceUrl,
-          result.sourceName ?? null
-        );
-        if (!key || !displaySet.has(key)) continue;
-      }
-      const score = resolveProviderScore(provider as ProviderKind, result);
-      if (score === null || score < threshold) continue;
-      const distance =
-        typeof result.distance === 'number'
-          ? result.distance
-          : Math.max(0, Math.round(100 - score));
-      const sourceKey = sourceKeyFromResult(
-        result.sourceUrl,
-        result.sourceName ?? null
-      );
-      highlights.push({
-        id: `${run.id}-${result.sourceUrl}`,
-        provider,
-        sourceUrl: result.sourceUrl,
-        sourceName: resolveTopMatchSourceName(
-          {
-            sourceKey,
-            sourceName: result.sourceName,
-            provider
-          },
-          booruSiteNameById
-        ),
-        score,
-        distance
-      });
-    }
-  }
-
-  return highlights;
+  return [...latestByProvider].flatMap(([provider, run]) =>
+    runResults(run).flatMap((result) => highlightFor(run, provider as ProviderKind, result, context) ?? [])
+  );
 };

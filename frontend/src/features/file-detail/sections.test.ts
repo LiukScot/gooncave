@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildProviderHighlights,
+  sourceKeyFromResult,
   buildTagGroups,
   buildTagSourceSummary,
   sortTagGroups,
@@ -205,5 +206,31 @@ describe('buildProviderHighlights', () => {
     expect(highlights.map((item) => item.sourceUrl)).toEqual([
       'https://e621.net/posts/1'
     ]);
+  });
+
+  it('reads the best match an older scan kept on the run itself', () => {
+    const [only] = buildProviderHighlights(
+      [run({ sourceUrl: 'https://e621.net/posts/2', score: 92, results: null } as unknown as Partial<ProviderRun>)],
+      context
+    );
+    expect(only).toMatchObject({ sourceUrl: 'https://e621.net/posts/2', score: 92, distance: 8 });
+  });
+
+  it('leaves out matches without a link, under the threshold or outside the sources shown', () => {
+    const results = [
+      { sourceUrl: null, score: 99 },
+      { sourceUrl: 'https://e621.net/posts/3', score: 89 },
+      { sourceUrl: 'https://e621.net/posts/4', score: 95 },
+      { sourceUrl: 'https://danbooru.donmai.us/posts/5', score: 95 }
+    ];
+    const shown = (filter: Set<string> | null) =>
+      buildProviderHighlights([run({ results } as unknown as Partial<ProviderRun>)], {
+        ...context,
+        displayFilterActive: filter !== null,
+        displaySet: filter ?? new Set()
+      }).map((item) => item.sourceUrl);
+    expect(shown(null)).toEqual(['https://e621.net/posts/4', 'https://danbooru.donmai.us/posts/5']);
+    const e621 = sourceKeyFromResult('https://e621.net/posts/4', null) ?? '';
+    expect(shown(new Set([e621]))).toEqual(['https://e621.net/posts/4']);
   });
 });
