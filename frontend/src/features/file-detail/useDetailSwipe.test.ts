@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   blocksDetailSwipeStart,
+  followOffset,
+  followTouchesOf,
   swipeAxis,
+  swipeTarget,
   swipeVerdict
 } from './useDetailSwipe';
 
@@ -143,5 +146,54 @@ describe('blocksDetailSwipeStart', () => {
     field.focus();
     expect(blocksDetailSwipeStart(field)).toBe(true);
     field.remove();
+  });
+});
+
+describe('followOffset', () => {
+  it('follows the finger towards a neighbour', () => {
+    expect(followOffset(100, true, true)).toBe(100);
+    expect(followOffset(-100, true, true)).toBe(-100);
+  });
+
+  it('holds back past an end of the list', () => {
+    expect(followOffset(100, false, true)).toBeCloseTo(28);
+    expect(followOffset(-100, true, false)).toBeCloseTo(-28);
+  });
+});
+
+describe('swipeTarget', () => {
+  it('moves only towards a neighbour that exists', () => {
+    expect(swipeTarget(-1, true, false)).toBe(-1);
+    expect(swipeTarget(1, false, true)).toBe(1);
+    expect(swipeTarget(-1, false, true)).toBeNull();
+    expect(swipeTarget(1, true, false)).toBeNull();
+    expect(swipeTarget(0, true, true)).toBeNull();
+  });
+});
+
+describe('followTouchesOf', () => {
+  const touchMove = () => new Event('touchmove') as unknown as globalThis.TouchEvent;
+
+  it('reports moves only once the element has left the page, and every release', () => {
+    const target = document.createElement('div');
+    document.body.append(target);
+    const onMove = vi.fn();
+    const onEnd = vi.fn();
+    const stop = followTouchesOf(target, onMove, onEnd);
+
+    target.dispatchEvent(touchMove());
+    expect(onMove).not.toHaveBeenCalled();
+    target.remove();
+    target.dispatchEvent(touchMove());
+    expect(onMove).toHaveBeenCalledTimes(1);
+    target.dispatchEvent(new Event('touchend'));
+    target.dispatchEvent(new Event('touchcancel'));
+    expect(onEnd).toHaveBeenCalledTimes(2);
+
+    stop();
+    target.dispatchEvent(touchMove());
+    target.dispatchEvent(new Event('touchend'));
+    expect(onMove).toHaveBeenCalledTimes(1);
+    expect(onEnd).toHaveBeenCalledTimes(2);
   });
 });

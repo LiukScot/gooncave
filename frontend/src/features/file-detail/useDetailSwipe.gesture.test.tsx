@@ -15,13 +15,13 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function Frame() {
+function Frame({ canNext = true, onCommit = vi.fn() }: { canNext?: boolean; onCommit?: (delta: -1 | 1) => void }) {
   const swipe = useDetailSwipe({
     open: true,
     itemKey: 'post',
     canPrev: true,
-    canNext: true,
-    onCommit: vi.fn()
+    canNext,
+    onCommit
   });
   return (
     <div
@@ -32,6 +32,7 @@ function Frame() {
       onTouchEnd={swipe.onTouchEnd}
     >
       <input id="seek" type="range" aria-label="Seek" />
+      <div id="picture" />
     </div>
   );
 }
@@ -42,6 +43,48 @@ const touch = (target: Element, type: string, clientX: number) =>
     Object.assign(event, { touches: [{ clientX, clientY: 400 }] });
     target.dispatchEvent(event);
   });
+
+const mount = (frame: React.ReactElement) => {
+  const container = document.body.appendChild(document.createElement('div'));
+  act(() => {
+    root = createRoot(container);
+    root.render(frame);
+  });
+};
+
+it('moves to the next item once a long swipe left has slid away', () => {
+  vi.useFakeTimers();
+  const onCommit = vi.fn();
+  mount(<Frame onCommit={onCommit} />);
+  const picture = document.querySelector('#picture')!;
+  touch(picture, 'touchstart', 300);
+  touch(picture, 'touchmove', 100);
+  expect(document.querySelector<HTMLElement>('#frame')!.dataset.offset).toBe('-200');
+  // The picture under the finger is replaced mid-swipe; its release still counts.
+  picture.remove();
+  touch(picture, 'touchmove', 80);
+  expect(document.querySelector<HTMLElement>('#frame')!.dataset.offset).toBe('-220');
+  touch(picture, 'touchend', 80);
+  expect(onCommit).not.toHaveBeenCalled();
+  act(() => vi.runAllTimers());
+  expect(onCommit).toHaveBeenCalledWith(1);
+  vi.useRealTimers();
+});
+
+it('snaps back from the last item', () => {
+  vi.useFakeTimers();
+  const onCommit = vi.fn();
+  mount(<Frame canNext={false} onCommit={onCommit} />);
+  const frame = document.querySelector<HTMLElement>('#frame')!;
+  touch(frame, 'touchstart', 300);
+  touch(frame, 'touchmove', 100);
+  expect(Number(frame.dataset.offset)).toBeCloseTo(-56);
+  touch(frame, 'touchend', 100);
+  act(() => vi.runAllTimers());
+  expect(onCommit).not.toHaveBeenCalled();
+  expect(frame.dataset.offset).toBe('0');
+  vi.useRealTimers();
+});
 
 it('forgets a gesture whose release an edge swipe swallowed', () => {
   const container = document.body.appendChild(document.createElement('div'));

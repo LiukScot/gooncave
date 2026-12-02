@@ -82,6 +82,68 @@ export const swipeVerdict = (
   return 0;
 };
 
+/**
+ * How far the track follows a finger: all the way towards a neighbour, about a
+ * quarter of the way past an end of the list, so the end reads as a wall.
+ */
+export const followOffset = (dx: number, canPrev: boolean, canNext: boolean): number =>
+  (dx > 0 && !canPrev) || (dx < 0 && !canNext) ? dx * 0.28 : dx;
+
+/** The neighbour a finished swipe moves to, or null when it snaps back. */
+export const swipeTarget = (
+  verdict: -1 | 0 | 1,
+  canPrev: boolean,
+  canNext: boolean
+): -1 | 1 | null => {
+  if (verdict === -1 && canPrev) return -1;
+  if (verdict === 1 && canNext) return 1;
+  return null;
+};
+
+/**
+ * Keeps a touch reporting after the element it started on leaves the page.
+ * A touch reports to that element only, and a preview becoming the full
+ * picture removes it under the finger: its events then reach neither the frame
+ * nor React's root, so the picture would stay where the finger left it.
+ *
+ * @returns a function that stops listening
+ */
+export const followTouchesOf = (
+  target: HTMLElement,
+  onMove: (event: globalThis.TouchEvent) => void,
+  onEnd: () => void
+): (() => void) => {
+  const move = (moved: globalThis.TouchEvent) => {
+    if (!target.isConnected) onMove(moved);
+  };
+  target.addEventListener('touchmove', move, { passive: false });
+  target.addEventListener('touchend', onEnd);
+  target.addEventListener('touchcancel', onEnd);
+  return () => {
+    target.removeEventListener('touchmove', move);
+    target.removeEventListener('touchend', onEnd);
+    target.removeEventListener('touchcancel', onEnd);
+  };
+};
+
+type Gesture = {
+  active: boolean;
+  startX: number;
+  startY: number;
+  lastX: number;
+  startedAt: number;
+  axis: SwipeAxis;
+};
+
+const idleGesture = (): Gesture => ({
+  active: false,
+  startX: 0,
+  startY: 0,
+  lastX: 0,
+  startedAt: 0,
+  axis: 'idle'
+});
+
 const TEXT_FIELD =
   'input:not([type]), input[type="text"], input[type="search"], textarea';
 
@@ -144,21 +206,7 @@ export function useDetailSwipe({
   const frameRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<number | null>(null);
   const stopFollowingTouchedRef = useRef<(() => void) | null>(null);
-  const gestureRef = useRef<{
-    active: boolean;
-    startX: number;
-    startY: number;
-    lastX: number;
-    startedAt: number;
-    axis: SwipeAxis;
-  }>({
-    active: false,
-    startX: 0,
-    startY: 0,
-    lastX: 0,
-    startedAt: 0,
-    axis: 'idle'
-  });
+  const gestureRef = useRef<Gesture>(idleGesture());
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -175,14 +223,7 @@ export function useDetailSwipe({
   const reset = useCallback(() => {
     clearTimer();
     stopFollowingTouched();
-    gestureRef.current = {
-      active: false,
-      startX: 0,
-      startY: 0,
-      lastX: 0,
-      startedAt: 0,
-      axis: 'idle'
-    };
+    gestureRef.current = idleGesture();
     setLocked(false);
     setTransitioning(false);
     setOffset(0);
@@ -251,24 +292,13 @@ export function useDetailSwipe({
         axis: 'idle'
       };
       setTransitioning(false);
-      // A touch keeps reporting to the element it started on, and a preview
-      // becoming the full picture removes that element under the finger. Events
-      // of a removed element reach neither the frame nor React's root, so the
-      // picture would stay where the finger left it.
       stopFollowingTouched();
       if (!target) return;
-      const move = (moved: globalThis.TouchEvent) => {
-        if (!target.isConnected) onTouchMoveRef.current(moved);
-      };
-      const end = () => onTouchEndRef.current();
-      target.addEventListener('touchmove', move, { passive: false });
-      target.addEventListener('touchend', end);
-      target.addEventListener('touchcancel', end);
-      stopFollowingTouchedRef.current = () => {
-        target.removeEventListener('touchmove', move);
-        target.removeEventListener('touchend', end);
-        target.removeEventListener('touchcancel', end);
-      };
+      stopFollowingTouchedRef.current = followTouchesOf(
+        target,
+        (moved) => onTouchMoveRef.current(moved),
+        () => onTouchEndRef.current()
+      );
     },
     [clearTimer, settle, stopFollowingTouched, transitioning]
   );
@@ -288,12 +318,8 @@ export function useDetailSwipe({
       if (gesture.axis !== 'x') return;
       setLocked(true);
       event.preventDefault();
-      let nextOffset = dx;
-      if ((dx > 0 && !canPrev) || (dx < 0 && !canNext)) {
-        nextOffset *= 0.28;
-      }
       setTransitioning(false);
-      setOffset(nextOffset);
+      setOffset(followOffset(dx, canPrev, canNext));
     },
     [canNext, canPrev]
   );
@@ -331,15 +357,9 @@ export function useDetailSwipe({
       performance.now() - gesture.startedAt,
       width
     );
-    if (verdict === -1 && canPrev) {
-      commit(-1);
-      return;
-    }
-    if (verdict === 1 && canNext) {
-      commit(1);
-      return;
-    }
-    settle();
+    const target = swipeTarget(verdict, canPrev, canNext);
+    if (target === null) settle();
+    else commit(target);
   }, [canNext, canPrev, commit, settle, stopFollowingTouched]);
   const onTouchEndRef = useRef(onTouchEnd);
   onTouchEndRef.current = onTouchEnd;
