@@ -280,33 +280,31 @@ fn body(
     }
     Ok(v)
 }
-async fn start(
-    State(db): State<Database>,
-    p: std::result::Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Result<Json<Value>> {
-    let v = body(p)?;
-    if v.get("deleteMissing").is_some_and(|v| !v.is_boolean()) {
-        return Err(Error::Invalid(
-            "deleteMissing must be true or false.".into(),
-        ));
+/// The providers a sync was asked for: every one when the field is absent, otherwise 1 to 32
+/// site or provider IDs.
+fn wanted_providers(providers: Option<&Value>) -> Result<Option<HashSet<String>>> {
+    match providers {
+        None => Ok(None),
+        Some(Value::Array(values)) if !values.is_empty() && values.len() <= 32 => values
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 100)
+                    .map(str::to_owned)
+                    .ok_or_else(|| Error::Invalid("Choose valid provider IDs.".into()))
+            })
+            .collect::<Result<HashSet<_>>>()
+            .map(Some),
+        _ => Err(Error::Invalid("Choose between 1 and 32 providers.".into())),
     }
-    let wanted = match v.get("providers") {
-        None => None,
-        Some(Value::Array(values)) if !values.is_empty() && values.len() <= 32 => Some(
-            values
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .filter(|s| !s.is_empty() && s.len() <= 100)
-                        .map(str::to_owned)
-                        .ok_or_else(|| Error::Invalid("Choose valid provider IDs.".into()))
-                })
-                .collect::<Result<HashSet<_>>>()?,
-        ),
-        _ => return Err(Error::Invalid("Choose between 1 and 32 providers.".into())),
-    };
-    let all = boorus::sites(&db).await?;
-    if let Some(ref wanted) = wanted {
+}
+/// The enabled sites a sync runs on: those `wanted` names, by site or provider ID, or without
+/// a choice every site whose credentials allow it. An error when a wanted site is gone or no
+/// site is left.
+fn chosen_sites(all: Vec<Site>, wanted: Option<&HashSet<String>>) -> Result<Vec<Site>> {
+    let named =
+        |s: &Site, ids: &HashSet<String>| ids.contains(&s.id) || ids.contains(&remote::provider(s));
+    if let Some(wanted) = wanted {
         if wanted.iter().any(|id| {
             !all.iter()
                 .any(|s| &s.id == id || &remote::provider(s) == id)
@@ -321,10 +319,7 @@ async fn start(
         .filter(|s| {
             s.enabled
                 && remote::supported(&s.engine)
-                && (wanted.is_some() || remote::require(s, false).is_ok())
-                && wanted
-                    .as_ref()
-                    .is_none_or(|ids| ids.contains(&s.id) || ids.contains(&remote::provider(s)))
+                && wanted.map_or_else(|| remote::require(s, false).is_ok(), |ids| named(s, ids))
         })
         .collect::<Vec<_>>();
     if sites.is_empty() {
@@ -332,6 +327,20 @@ async fn start(
             "Add and enable an account that supports favorites, then save its credentials in Accounts.".into(),
         ));
     }
+    Ok(sites)
+}
+async fn start(
+    State(db): State<Database>,
+    p: std::result::Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<Value>> {
+    let v = body(p)?;
+    if v.get("deleteMissing").is_some_and(|v| !v.is_boolean()) {
+        return Err(Error::Invalid(
+            "deleteMissing must be true or false.".into(),
+        ));
+    }
+    let wanted = wanted_providers(v.get("providers"))?;
+    let sites = chosen_sites(boorus::sites(&db).await?, wanted.as_ref())?;
     for site in &sites {
         remote::require(site, false)?;
     }

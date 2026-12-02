@@ -900,3 +900,53 @@ async fn an_owed_favorite_that_can_never_be_saved_is_dropped_and_other_failures_
         .unwrap();
     assert_eq!(owed, ["7"]);
 }
+#[test]
+fn a_sync_takes_1_to_32_valid_provider_ids_or_every_provider() {
+    assert_eq!(wanted_providers(None).unwrap(), None);
+    assert_eq!(
+        wanted_providers(Some(&json!(["e621", "dan"]))).unwrap(),
+        Some(HashSet::from(["e621".to_owned(), "dan".to_owned()]))
+    );
+    for invalid in [
+        json!([]),
+        json!("e621"),
+        json!(vec!["x"; 33]),
+        json!([""]),
+        json!([1]),
+    ] {
+        assert!(wanted_providers(Some(&invalid)).is_err(), "{invalid}");
+    }
+}
+#[test]
+fn a_sync_runs_on_the_sites_chosen_or_every_site_ready_for_it() {
+    let site = |id: &str, engine: &str, key: Option<&str>, enabled: bool, preset: Value| Site {
+        id: id.into(),
+        name: id.into(),
+        engine: engine.into(),
+        base: "https://example.test".into(),
+        username: Some("reader".into()),
+        key: key.map(Into::into),
+        cookie: None,
+        enabled,
+        public: json!({ "presetKey": preset }),
+    };
+    let all = || {
+        vec![
+            site("ready", "e621", Some("key"), true, json!("e621")),
+            site("no-key", "danbooru", None, true, Value::Null),
+            site("off", "e621", Some("key"), false, Value::Null),
+            site("no-favorites", "moebooru", Some("key"), true, Value::Null),
+        ]
+    };
+    let ids = |sites: Vec<Site>| sites.into_iter().map(|s| s.id).collect::<Vec<_>>();
+    assert_eq!(ids(chosen_sites(all(), None).unwrap()), ["ready"]);
+    let by_preset = HashSet::from(["e621".to_owned(), "no-key".to_owned()]);
+    assert_eq!(
+        ids(chosen_sites(all(), Some(&by_preset)).unwrap()),
+        ["ready", "no-key"]
+    );
+    let gone = HashSet::from(["deleted".to_owned()]);
+    assert!(chosen_sites(all(), Some(&gone)).is_err());
+    let unusable = HashSet::from(["off".to_owned(), "no-favorites".to_owned()]);
+    assert!(chosen_sites(all(), Some(&unusable)).is_err());
+}
