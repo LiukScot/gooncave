@@ -100,3 +100,18 @@ it('forgets a gesture whose release an edge swipe swallowed', () => {
   touch(seek, 'touchmove', 100);
   expect(frame.dataset.offset).toBe('0');
 });
+
+it('does not move to the next item when the view closes mid-slide', () => {
+  vi.useFakeTimers();
+  const onCommit = vi.fn();
+  mount(<Frame onCommit={onCommit} />);
+  const picture = document.querySelector('#picture')!;
+  touch(picture, 'touchstart', 300);
+  touch(picture, 'touchmove', 100);
+  touch(picture, 'touchend', 100);
+  act(() => root?.unmount());
+  root = null;
+  act(() => vi.runAllTimers());
+  expect(onCommit).not.toHaveBeenCalled();
+  vi.useRealTimers();
+});

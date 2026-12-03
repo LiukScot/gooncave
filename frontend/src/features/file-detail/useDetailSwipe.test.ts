@@ -6,6 +6,7 @@ import {
   blocksDetailSwipeStart,
   followOffset,
   followTouchesOf,
+  frameWidth,
   swipeAxis,
   swipeTarget,
   swipeVerdict
@@ -195,5 +196,21 @@ describe('followTouchesOf', () => {
     target.dispatchEvent(new Event('touchend'));
     expect(onMove).toHaveBeenCalledTimes(1);
     expect(onEnd).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('frameWidth', () => {
+  it('measures the frame, or the window before the frame has a width', () => {
+    const frame = document.createElement('div');
+    Object.defineProperty(frame, 'clientWidth', { value: 320 });
+    expect(frameWidth(frame)).toBe(320);
+    expect(frameWidth(document.createElement('div'))).toBe(window.innerWidth || 1);
+    expect(frameWidth(null)).toBe(window.innerWidth || 1);
+  });
+
+  it('is never 0, so a swipe is a finite share of it', () => {
+    vi.stubGlobal('innerWidth', 0);
+    expect(frameWidth(null)).toBe(1);
+    vi.unstubAllGlobals();
   });
 });

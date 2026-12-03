@@ -18,6 +18,10 @@ const swipeGap = (frame: Element | null): number =>
       ) || 0
     : 0;
 
+/** The frame's width, the window's when it has none yet, and never 0 so ratios of it stay finite. */
+export const frameWidth = (frame: HTMLElement | null): number =>
+  frame?.clientWidth || window.innerWidth || 1;
+
 /**
  * Whether a finished gesture moves to a neighbour, and which way.
  *
@@ -144,6 +148,35 @@ const idleGesture = (): Gesture => ({
   axis: 'idle'
 });
 
+/** A gesture just begun at `touch`, its axis not decided yet. */
+const startedGesture = (touch: { clientX: number; clientY: number }, at: number): Gesture => ({
+  active: true,
+  startX: touch.clientX,
+  startY: touch.clientY,
+  lastX: touch.clientX,
+  startedAt: at,
+  axis: 'idle'
+});
+
+/** One pending end-of-slide callback: starting another replaces it, and unmounting drops it. */
+function useSlideTimer() {
+  const timerRef = useRef<number | null>(null);
+  const clear = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+  const after = useCallback((done: () => void) => {
+    clear();
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      done();
+    }, SLIDE_MS);
+  }, [clear]);
+  return { clear, after };
+}
+
 const TEXT_FIELD =
   'input:not([type]), input[type="text"], input[type="search"], textarea';
 
@@ -204,16 +237,9 @@ export function useDetailSwipe({
   const [locked, setLocked] = useState(false);
 
   const frameRef = useRef<HTMLDivElement | null>(null);
-  const timerRef = useRef<number | null>(null);
+  const { clear: clearTimer, after: afterSlide } = useSlideTimer();
   const stopFollowingTouchedRef = useRef<(() => void) | null>(null);
   const gestureRef = useRef<Gesture>(idleGesture());
-
-  const clearTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
 
   const stopFollowingTouched = useCallback(() => {
     stopFollowingTouchedRef.current?.();
@@ -244,28 +270,21 @@ export function useDetailSwipe({
   const settle = useCallback(() => {
     setTransitioning(true);
     setOffset(0);
-    clearTimer();
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      setTransitioning(false);
-    }, SLIDE_MS);
-  }, [clearTimer]);
+    afterSlide(() => setTransitioning(false));
+  }, [afterSlide]);
 
   const commit = useCallback(
     (delta: -1 | 1) => {
-      const width = frameRef.current?.clientWidth || window.innerWidth || 1;
-      const stride = width + swipeGap(frameRef.current);
+      const stride = frameWidth(frameRef.current) + swipeGap(frameRef.current);
       setTransitioning(true);
       setOffset(delta < 0 ? stride : -stride);
-      clearTimer();
-      timerRef.current = window.setTimeout(() => {
-        timerRef.current = null;
+      afterSlide(() => {
         setTransitioning(false);
         onCommit(delta);
         setOffset(0);
-      }, SLIDE_MS);
+      });
     },
-    [clearTimer, onCommit]
+    [afterSlide, onCommit]
   );
 
   const onTouchStart = useCallback<TouchEventHandler<HTMLDivElement>>(
@@ -281,16 +300,8 @@ export function useDetailSwipe({
       if (transitioning || event.touches.length !== 1) return;
       const target = event.target as HTMLElement | null;
       if (blocksDetailSwipeStart(target)) return;
-      const touch = event.touches[0];
       clearTimer();
-      gestureRef.current = {
-        active: true,
-        startX: touch.clientX,
-        startY: touch.clientY,
-        lastX: touch.clientX,
-        startedAt: performance.now(),
-        axis: 'idle'
-      };
+      gestureRef.current = startedGesture(event.touches[0], performance.now());
       setTransitioning(false);
       stopFollowingTouched();
       if (!target) return;
@@ -351,11 +362,10 @@ export function useDetailSwipe({
       gesture.axis = 'idle';
       return;
     }
-    const width = frameRef.current?.clientWidth || window.innerWidth || 1;
     const verdict = swipeVerdict(
       gesture.lastX - gesture.startX,
       performance.now() - gesture.startedAt,
-      width
+      frameWidth(frameRef.current)
     );
     const target = swipeTarget(verdict, canPrev, canNext);
     if (target === null) settle();
