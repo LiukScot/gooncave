@@ -318,3 +318,16 @@ test('startDuplicateScan sends why it runs as a header, not in the scan options'
   expect(sent.map(({ headers }) => headers.get('X-Duplicate-Scan-Intent'))).toEqual(['manual', 'automatic']);
   expect(sent.map(({ body }) => body)).toEqual([{}, {}]);
 });
+
+test('getFiles sends only the options that are set', async () => {
+  const fetchMock = vi.fn<(input: RequestInfo | URL) => Promise<Response>>(async () => Response.json({ files: [], total: 0 }));
+  vi.stubGlobal('fetch', fetchMock);
+  await api.getFiles('random', '  cat wolf ', { limit: 50, offset: 0, seed: 's', mediaType: 'VIDEO', location: 'LOCAL', fileId: 'f1' });
+  await api.getFiles(undefined, '   ', { offset: 0 });
+  const [full, bare] = fetchMock.mock.calls.map(([input]) => new URL(String(input), 'http://localhost'));
+  expect(Object.fromEntries(full.searchParams)).toEqual({
+    sort: 'random', tags: 'cat wolf', limit: '50', seed: 's', mediaType: 'VIDEO', location: 'LOCAL', fileId: 'f1'
+  });
+  expect(bare.search).toBe('');
+  expect(bare.pathname.endsWith('/files')).toBe(true);
+});

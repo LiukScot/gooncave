@@ -52,6 +52,16 @@ const tagDatabaseStatusSchema = z.object({
   error: z.string().nullable()
 });
 
+/** A URL's search part, or `''`; an option left unset, `0` or blank sends no parameter. */
+const searchOf = (values: Record<string, string | number | undefined>): string => {
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(values)) {
+    if (value) params.set(name, String(value));
+  }
+  const text = params.toString();
+  return text ? `?${text}` : '';
+};
+
 export const api = {
   getSyncSettings: async () => {
     const response = await apiFetch(`${API_BASE}/sync/settings`);
@@ -293,16 +303,16 @@ export const api = {
       signal?: AbortSignal;
     }
   ): Promise<FilesResponse> => {
-    const params = new URLSearchParams();
-    if (sort) params.set('sort', sort);
-    if (tags && tags.trim()) params.set('tags', tags.trim());
-    if (options?.limit) params.set('limit', options.limit.toString());
-    if (options?.offset) params.set('offset', options.offset.toString());
-    if (options?.seed) params.set('seed', options.seed);
-    if (options?.mediaType) params.set('mediaType', options.mediaType);
-    if (options?.location) params.set('location', options.location);
-    if (options?.fileId) params.set('fileId', options.fileId);
-    const query = params.toString() ? `?${params.toString()}` : '';
+    const query = searchOf({
+      sort,
+      tags: tags?.trim(),
+      limit: options?.limit,
+      offset: options?.offset,
+      seed: options?.seed,
+      mediaType: options?.mediaType,
+      location: options?.location,
+      fileId: options?.fileId
+    });
     const res = await apiFetch(
       `${API_BASE}/files${query}`,
       options?.signal ? { signal: options.signal } : undefined
