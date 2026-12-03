@@ -234,8 +234,35 @@ export function FileDetailPanel(props: Props): React.ReactElement {
     />
   );
 
+  const arrows = (
+    <NavArrows
+      peek={navPeek}
+      hasPrev={hasPrev}
+      hasNext={hasNext}
+      prevTitle={withShortcutHint('Previous file', shortcuts.prev)}
+      nextTitle={withShortcutHint('Next file', shortcuts.next)}
+      onGo={onGoRelative}
+    />
+  );
   // A neighbour is made of its thumbnail and already-fetched tags.
   const shows = useShowsSection();
+  // What only the open file shows, in the order the panel lists it.
+  const openSections = (
+    <OpenItemSections
+      pools={pools.pools}
+      related={related}
+      relatedExpected={Boolean(selectedFile.hasRelations)}
+      onOpenRelated={openBooruPost}
+      texts={sourceTexts}
+    />
+  );
+  const openComments = shows('comments') ? <FileComments fileId={selectedFile.id} /> : null;
+  const openInfo = (
+    <FileInfoList file={selectedFile} siteInfo={siteInfo} starsEnabled={starsEnabled} testId="star-count" />
+  );
+  const starError = starState.error ? (
+    <div className="text-destructive text-sm mb-2">{starState.error}</div>
+  ) : null;
   const renderLayer = (
     file: FileItem | null,
     direction: 'prev' | 'next' | null,
@@ -249,31 +276,14 @@ export function FileDetailPanel(props: Props): React.ReactElement {
         direction={direction}
         fullscreen={mediaFullscreen}
         gestures={{ zoom, mediaShape, doubleTap }}
-        arrows={
-          <NavArrows
-            peek={navPeek}
-            hasPrev={hasPrev}
-            hasNext={hasNext}
-            prevTitle={withShortcutHint('Previous file', shortcuts.prev)}
-            nextTitle={withShortcutHint('Next file', shortcuts.next)}
-            onGo={onGoRelative}
-          />
-        }
+        arrows={arrows}
         picture={active ? renderFileMedia(file) : <NeighbourThumb file={file} />}
         back={backButton}
         actions={moreMenu}
         actionsInFullscreen={fullscreenActions}
         fullscreenToggle={fullscreenToggle}
       >
-        {active ? (
-          <OpenItemSections
-            pools={pools.pools}
-            related={related}
-            relatedExpected={Boolean(file.hasRelations)}
-            onOpenRelated={openBooruPost}
-            texts={sourceTexts}
-          />
-        ) : null}
+        {active ? openSections : null}
         {shows('tags') ? (
           <FileTagsSection
             active={active}
@@ -294,17 +304,9 @@ export function FileDetailPanel(props: Props): React.ReactElement {
             onSelectTag={onSelectTag}
           />
         ) : null}
-        {active && shows('comments') ? <FileComments fileId={file.id} /> : null}
-        {shows('info') ? (
-          <FileInfoSection>
-            {active ? (
-              <FileInfoList file={file} siteInfo={siteInfo} starsEnabled={starsEnabled} testId="star-count" />
-            ) : null}
-          </FileInfoSection>
-        ) : null}
-        {active && starState.error ? (
-          <div className="text-destructive text-sm mb-2">{starState.error}</div>
-        ) : null}
+        {active ? openComments : null}
+        {shows('info') ? <FileInfoSection>{active ? openInfo : null}</FileInfoSection> : null}
+        {active ? starError : null}
       </DetailLayer>
     );
   };
