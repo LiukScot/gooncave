@@ -2,14 +2,13 @@ import { Link } from '@tanstack/react-router';
 import { Settings2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 
-import { ExploreCard } from './ExploreCard';
+import { ExploreFeedGrid } from './ExploreFeedGrid';
 import { ExploreFeedNotices, ExploreFeedStatus } from './ExploreFeedStatus';
-import { feedDaysOf, feedTitle, loadedCount, parentIdsOf, postSourceIcon } from './exploreGrid';
+import { feedDaysOf, feedTitle, loadedCount, periodNoteWindow } from './exploreGrid';
 import { ExploreOpenPost } from './ExploreOpenPost';
 import { ExploreReadFooter } from './ExploreReadFooter';
 import { exploreNarrowing, ExploreSearchPanel } from './ExploreSearchPanel';
 import { PopularPeriodNote } from './PopularPeriodNote';
-import { subscriptionReasons } from './subscriptionFeed';
 import { useColumnCount } from './useColumnCount';
 import { explorePostKey, useExploreController } from './useExploreController';
 import { useExploreSelectionActions } from './useExploreSelectionActions';
@@ -19,7 +18,6 @@ import { useSubscriptionProgress } from './useSubscriptionProgress';
 import type { ExploreFeed, ExplorePost } from '@/api';
 import { useScrolledPastRead } from '@/features/read-marks/useScrolledPastRead';
 import { SelectionBar } from '@/features/selection/SelectionBar';
-import { SelectionLayer } from '@/features/selection/SelectionLayer';
 import { useGridSelection } from '@/features/selection/useGridSelection';
 import { PageTitle } from '@/features/shell/PageTitle';
 import { useExtraSettings } from '@/hooks/settings';
@@ -41,6 +39,7 @@ export function ExploreView({
   const [title, TitleIcon] = feedTitle(ctl.sort);
   const isHistory = ctl.sort === 'history';
   const narrowed = exploreNarrowing(ctl);
+  const noteWindow = periodNoteWindow(ctl);
   const clearFilters = narrowed.length > 0 ? (
     <button
       type="button"
@@ -60,14 +59,7 @@ export function ExploreView({
     columnCount
   );
 
-  const parentIdsOnScreen = useMemo(() => parentIdsOf(ctl.posts), [ctl.posts]);
-
   const stacks = ctl.stacks;
-  const stackByFirstKey = useMemo(
-    () => new Map(stacks.map((stack) => [explorePostKey(stack[0]), stack])),
-    [stacks]
-  );
-
   const feedDays = useMemo(
     () => feedDaysOf(stacks, ctl.sort, columnCount),
     [stacks, columnCount, ctl.sort]
@@ -116,30 +108,6 @@ export function ExploreView({
     };
   }, [masonryRef, readGridRef]);
 
-  const renderCard = (post: ExplorePost) => {
-    const key = explorePostKey(post);
-    return (
-      <ExploreCard
-        key={key}
-        selectKey={key}
-        selected={selection.selected.has(key)}
-        posts={stackByFirstKey.get(key) ?? [post]}
-        hasRelations={(active) => Boolean(active.parentId) || active.hasChildren || parentIdsOnScreen.has(active.remoteId)}
-        supportsVote={(active) => ctl.siteById.get(active.siteId)?.canVote ?? false}
-        canFavorite={(active) => ctl.siteById.get(active.siteId)?.canFavorite ?? false}
-        favorited={ctl.isFavorited}
-        voted={ctl.voteOf}
-        voteBusy={(active) => ctl.pendingVoteKeys.has(explorePostKey(active))}
-        favoriteBusy={(active) => ctl.pendingFavoriteKey === explorePostKey(active)}
-        sourceIcon={(active) => postSourceIcon(active, ctl.siteById.get(active.siteId))}
-        subscriptionReasons={(active) => ctl.sort === 'subscribed' ? subscriptionReasons(active, ctl.subscribedTags, ctl.subscribedPools, ctl.subscriptionAliases) : null}
-        onOpen={openCard}
-        onVote={voteCard}
-        onFavorite={favoriteCard}
-      />
-    );
-  };
-
   const detail = ctl.selectedPost ? <ExploreOpenPost ctl={ctl} post={ctl.selectedPost} /> : null;
 
   // The grid stays mounted under an open post, so closing it shows the decoded tiles again.
@@ -180,35 +148,19 @@ export function ExploreView({
                       clearFilters={clearFilters}
                     />
                   ) : (
-                    <div
-                      {...selection.gridProps}
-                      ref={gridRef}
-                    >
-                      {feedDays.map((day) => (
-                        // Its first post never changes as pages are appended, so the key holds.
-                        <section key={explorePostKey(day.posts[0])} className="explore-feed-day">
-                          {day.monthLabel ? <h2 className="explore-feed-month-title">{day.monthLabel}</h2> : null}
-                          {day.dayLabel ? <h3 className="explore-feed-day-title">{day.dayLabel}</h3> : null}
-                          <div className="gallery-masonry">
-                            <SelectionLayer selected={selection.selected} />
-                            {day.columns.map((column, columnIndex) => (
-                              <div key={columnIndex} className="gallery-masonry-column">
-                                {column.map(renderCard)}
-                              </div>
-                            ))}
-                          </div>
-                        </section>
-                      ))}
-                    </div>
+                    <ExploreFeedGrid
+                      ctl={ctl}
+                      days={feedDays}
+                      selection={selection}
+                      gridRef={gridRef}
+                      onOpen={openCard}
+                      onVote={voteCard}
+                      onFavorite={favoriteCard}
+                    />
                   )}
-                  {ctl.sort === 'popular' &&
-                  ctl.popularWindow !== 'all' &&
-                  ctl.tagQuery.trim() &&
-                  !ctl.hasMore &&
-                  !ctl.loading &&
-                  !ctl.sitesLoading ? (
+                  {noteWindow ? (
                     <PopularPeriodNote
-                      window={ctl.popularWindow}
+                      window={noteWindow}
                       date={ctl.popularDate}
                       onAllTime={() => ctl.setPopularWindow('all')}
                       onNewest={() => ctl.setSort('new')}

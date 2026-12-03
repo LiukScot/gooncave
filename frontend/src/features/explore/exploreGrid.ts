@@ -3,7 +3,7 @@ import { Compass, History, Rss } from 'lucide-react';
 import { groupFeedByDay } from './subscriptionFeed';
 
 
-import { LIBRARY_SITE_ID, type ExplorePost, type ExploreSort } from '@/api';
+import { LIBRARY_SITE_ID, type ExplorePost, type ExploreSort, type ExploreWindow } from '@/api';
 import { gallerySourceIconForSite } from '@/features/library/gallerySourceIcons';
 import { distributeIntoColumns } from '@/features/library/masonry';
 
@@ -63,3 +63,24 @@ export const postSourceIcon = (
     : gallerySourceIconForSite(
         site ?? { id: post.siteId, name: post.siteName, presetKey: post.engine, baseUrl: post.sourceUrl }
       );
+
+/**
+ * The period to say may hold more than the search found, when a tag search of Popular over a day,
+ * week, month or year has run out; otherwise null.
+ */
+export const periodNoteWindow = (feed: {
+  sort: ExploreSort;
+  popularWindow: ExploreWindow;
+  tagQuery: string;
+  hasMore: boolean;
+  loading: boolean;
+  sitesLoading: boolean;
+}): Exclude<ExploreWindow, 'all'> | null =>
+  feed.sort === 'popular' &&
+  feed.popularWindow !== 'all' &&
+  feed.tagQuery.trim() !== '' &&
+  !feed.hasMore &&
+  !feed.loading &&
+  !feed.sitesLoading
+    ? feed.popularWindow
+    : null;

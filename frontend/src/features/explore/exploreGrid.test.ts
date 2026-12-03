@@ -1,6 +1,6 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { feedDaysOf, feedTitle, loadedCount, parentIdsOf, postSourceIcon } from './exploreGrid';
+import { feedDaysOf, feedTitle, loadedCount, parentIdsOf, periodNoteWindow, postSourceIcon } from './exploreGrid';
 
 import { LIBRARY_SITE_ID, type ExplorePost } from '@/api';
 
@@ -44,4 +44,30 @@ it('names the library for a Gallery file and the post’s site otherwise', () =>
   expect(postSourceIcon(local, undefined)).toEqual({ key: 'local', label: 'Library', iconUrl: null });
   const remote = { siteId: 'gone', siteName: 'e621', engine: 'e621', sourceUrl: 'https://e621.net/posts/1' } as ExplorePost;
   expect(postSourceIcon(remote, undefined).label).toBe('e621');
+});
+
+describe('periodNoteWindow', () => {
+  const ranOut = {
+    sort: 'popular' as const,
+    popularWindow: 'week' as const,
+    tagQuery: ' wolf ',
+    hasMore: false,
+    loading: false,
+    sitesLoading: false
+  };
+
+  it('names the period once a tag search of Popular has run out', () => {
+    expect(periodNoteWindow(ranOut)).toBe('week');
+  });
+
+  it.each([
+    ['another feed', { sort: 'new' as const }],
+    ['all time', { popularWindow: 'all' as const }],
+    ['no tags', { tagQuery: '  ' }],
+    ['more to load', { hasMore: true }],
+    ['a page loading', { loading: true }],
+    ['the sites loading', { sitesLoading: true }]
+  ])('says nothing for %s', (_case, change) => {
+    expect(periodNoteWindow({ ...ranOut, ...change })).toBeNull();
+  });
 });
