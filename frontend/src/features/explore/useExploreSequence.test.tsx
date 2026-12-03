@@ -135,6 +135,33 @@ describe('useExploreSequence', () => {
     expect(loadMore).toHaveBeenCalledTimes(1);
   });
 
+  it('asks for the next results again when the read-ahead failed', async () => {
+    const first = post('1');
+    const next = post('2');
+    const loadMore = vi
+      .fn<() => Promise<ExplorePost[]>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce([next]);
+    let sequence: ExploreSequence | null = null;
+    let selected: ExplorePost | null = null;
+
+    function Harness() {
+      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(first);
+      selected = selectedPost;
+      sequence = useExploreSequence({ posts: [first], poolContext: null, setPoolContext: vi.fn(), selectedPost, setSelectedPost, hasMore: true, loading: false, loadMore });
+      return null;
+    }
+
+    root = createRoot(document.createElement('div'));
+    await act(async () => root?.render(<Harness />));
+    expect(loadMore).toHaveBeenCalledTimes(1);
+
+    await act(async () => sequence?.goRelative(1));
+
+    expect(loadMore).toHaveBeenCalledTimes(2);
+    expect(selected).toBe(next);
+  });
+
   it('preloads an unloaded pool page and shares it with Next', async () => {
     const first = post('1');
     const next = post('2');
