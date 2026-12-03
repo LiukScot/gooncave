@@ -128,54 +128,81 @@ pub(crate) fn finish(
     Ok(true)
 }
 
+/// The post id a source address names on `site`, when it is a post page of that site's own origin.
 pub(crate) fn candidate(site: &Site, raw: &str) -> Option<String> {
     if !site.enabled {
         return None;
     }
     let source = reqwest::Url::parse(raw).ok()?;
     let home = reqwest::Url::parse(&booru_engines::website(site)).ok()?;
+    if !same_origin(&source, &home) {
+        return None;
+    }
+    if site.engine == "gelbooru" {
+        return gelbooru_post(&source);
+    }
+    let id = source
+        .path()
+        .strip_prefix(post_path(&site.engine)?)?
+        .trim_end_matches('/');
+    if id.contains('/') {
+        return None;
+    }
+    booru_engines::id(&json!(id)).ok()
+}
+
+/// Same host (with or without `www.`) and port, over http(s), carrying no credentials.
+fn same_origin(source: &reqwest::Url, home: &reqwest::Url) -> bool {
     let host = |u: &reqwest::Url| {
         u.host_str()
             .map(|s| s.trim_start_matches("www.").to_ascii_lowercase())
     };
-    if host(&source) != host(&home)
-        || source.port_or_known_default() != home.port_or_known_default()
-        || !source.username().is_empty()
-        || source.password().is_some()
-        || !matches!(source.scheme(), "http" | "https")
-    {
-        return None;
-    }
-    let prefix = match site.engine.as_str() {
+    host(source) == host(home)
+        && source.port_or_known_default() == home.port_or_known_default()
+        && source.username().is_empty()
+        && source.password().is_none()
+        && matches!(source.scheme(), "http" | "https")
+}
+
+/// Where an engine's post pages live, followed by the post id.
+fn post_path(engine: &str) -> Option<&'static str> {
+    Some(match engine {
         "e621" | "danbooru" => "/posts/",
         "moebooru" | "sankaku" => "/post/show/",
         "philomena" => "/images/",
         "shimmie" => "/post/view/",
         "szurubooru" => "/post/",
         "furaffinity" => "/view/",
-        "gelbooru" => {
-            if source.path() != "/index.php" {
-                return None;
-            }
-            let pairs = source
-                .query_pairs()
-                .collect::<std::collections::HashMap<_, _>>();
-            if pairs.get("page").map(|s| s.as_ref()) != Some("post")
-                || pairs.get("s").map(|s| s.as_ref()) != Some("view")
-            {
-                return None;
-            }
-            return pairs
-                .get("id")
-                .and_then(|v| booru_engines::id(&json!(v.as_ref())).ok());
-        }
         _ => return None,
-    };
-    let id = source.path().strip_prefix(prefix)?.trim_end_matches('/');
-    if id.contains('/') {
+    })
+}
+
+/// Gelbooru names a post in the query: `/index.php?page=post&s=view&id=N`.
+fn gelbooru_post(source: &reqwest::Url) -> Option<String> {
+    if source.path() != "/index.php" {
         return None;
     }
-    booru_engines::id(&json!(id)).ok()
+    let pairs = source
+        .query_pairs()
+        .collect::<std::collections::HashMap<_, _>>();
+    if pairs.get("page").map(|s| s.as_ref()) != Some("post")
+        || pairs.get("s").map(|s| s.as_ref()) != Some("view")
+    {
+        return None;
+    }
+    pairs
+        .get("id")
+        .and_then(|v| booru_engines::id(&json!(v.as_ref())).ok())
+}
+
+/// Sites name their own categories (e6ai adds `director` and `franchise`), so the shape is
+/// checked, not a fixed list.
+fn well_formed_category(category: &str) -> bool {
+    !category.is_empty()
+        && category.len() <= 32
+        && category
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'_')
 }
 
 /// The usable tags of a source's answer as `(name, category)`, normalized, with `metadata`
@@ -188,14 +215,7 @@ fn validated_tags(entries: &[Value]) -> Result<Vec<(String, String)>> {
             .filter(|s| s.len() <= 500)
             .ok_or_else(|| Error::Remote("The source returned an invalid tag.".into()))?;
         let category = entry["category"].as_str().unwrap_or("general");
-        // Sites name their own categories (e6ai adds `director` and `franchise`), so the
-        // shape is checked, not a fixed list.
-        if category.is_empty()
-            || category.len() > 32
-            || !category
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b == b'_')
-        {
+        if !well_formed_category(category) {
             return Err(Error::Remote(
                 "The source returned an invalid tag category.".into(),
             ));

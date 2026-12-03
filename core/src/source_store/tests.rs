@@ -30,6 +30,53 @@ fn source_candidates_require_matching_host_and_post_path() {
     }
 }
 
+#[test]
+fn source_candidates_read_each_engine_s_post_address() {
+    let on = |engine: &str, base: &str| Site {
+        engine: engine.into(),
+        base: base.into(),
+        ..site()
+    };
+    let gelbooru = on("gelbooru", "https://gelbooru.com");
+    assert_eq!(
+        candidate(
+            &gelbooru,
+            "https://www.gelbooru.com/index.php?page=post&s=view&id=5"
+        ),
+        Some("5".into())
+    );
+    for address in [
+        "https://gelbooru.com/posts/5",
+        "https://gelbooru.com/index.php?page=post&s=list&id=5",
+        "https://gelbooru.com/index.php?page=post&s=view",
+    ] {
+        assert!(candidate(&gelbooru, address).is_none(), "{address}");
+    }
+    assert_eq!(
+        candidate(
+            &on("moebooru", "https://yande.re"),
+            "https://yande.re/post/show/9/"
+        ),
+        Some("9".into())
+    );
+    assert!(candidate(
+        &on("unknown", "https://e621.net"),
+        "https://e621.net/posts/12"
+    )
+    .is_none());
+    for address in [
+        "ftp://e621.net/posts/12",
+        "https://user:pw@e621.net/posts/12",
+    ] {
+        assert!(candidate(&site(), address).is_none(), "{address}");
+    }
+    let off = Site {
+        enabled: false,
+        ..site()
+    };
+    assert!(candidate(&off, "https://e621.net/posts/12").is_none());
+}
+
 #[tokio::test]
 async fn refresh_preserves_manual_tags_suppressions_and_richer_categories() {
     let directory = tempfile::tempdir().unwrap();
