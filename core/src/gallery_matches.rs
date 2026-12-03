@@ -397,26 +397,7 @@ async fn matching_keys(db: &Database, t: &Transport, posts: Vec<Post>) -> Result
     if page.is_empty() {
         return Ok(Vec::new());
     }
-    let key = explore::media_key(db).await?;
-    let verified: Vec<(Post, String, String)> = posts
-        .into_iter()
-        .filter_map(|post| {
-            let (site, raw) = explore::verified_media(&key, &post.match_preview_url)?;
-            Some((post, site, raw))
-        })
-        .collect();
-    let mut sites: HashMap<String, Option<Site>> = HashMap::new();
-    for (_, id, _) in &verified {
-        if !sites.contains_key(id) {
-            sites.insert(id.clone(), boorus::site(db, id.clone()).await?);
-        }
-    }
-    let mut unmatched: Vec<Remote> = stream::iter(verified)
-        .map(|(post, site, raw)| prepare(t, sites[&site].as_ref(), post, raw))
-        .buffered(MATCH_CONCURRENCY)
-        .filter_map(|remote| async { remote })
-        .collect()
-        .await;
+    let mut unmatched = prepared(db, t, posts).await?;
 
     let mut matches = Vec::new();
     let mut local_signatures = HashMap::new();
@@ -432,6 +413,31 @@ async fn matching_keys(db: &Database, t: &Transport, posts: Vec<Post>) -> Result
         }
     }
     Ok(matches)
+}
+
+/// The posts whose preview link is signed by this device, each read from its site and ready to
+/// compare. A post whose download fails, or that has no size or is animated, is left out.
+async fn prepared(db: &Database, t: &Transport, posts: Vec<Post>) -> Result<Vec<Remote>> {
+    let key = explore::media_key(db).await?;
+    let verified: Vec<(Post, String, String)> = posts
+        .into_iter()
+        .filter_map(|post| {
+            let (site, raw) = explore::verified_media(&key, &post.match_preview_url)?;
+            Some((post, site, raw))
+        })
+        .collect();
+    let mut sites: HashMap<String, Option<Site>> = HashMap::new();
+    for (_, id, _) in &verified {
+        if !sites.contains_key(id) {
+            sites.insert(id.clone(), boorus::site(db, id.clone()).await?);
+        }
+    }
+    Ok(stream::iter(verified)
+        .map(|(post, site, raw)| prepare(t, sites[&site].as_ref(), post, raw))
+        .buffered(MATCH_CONCURRENCY)
+        .filter_map(|remote| async { remote })
+        .collect()
+        .await)
 }
 
 /// Takes out of `unmatched` the posts that show a picture of this page of fingerprints and
