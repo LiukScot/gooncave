@@ -238,6 +238,24 @@ it('subscribes from one input and shows the sites where each entry has results',
   await act(async () => input.form?.requestSubmit());
   const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
   expect(JSON.parse(post?.[1]?.body as string)).toEqual({ search: 'newone' });
+  await waitFor(() => input.value === '');
+});
+
+it('keeps the typed search and says why when subscribing fails', async () => {
+  const answers = subscriptionsFetch();
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+    init?.method === 'POST'
+      ? Response.json({ error: 'The search is too long.' }, { status: 400 })
+      : answers(input, init)
+  ));
+  vi.mocked(toast.error).mockClear();
+  const container = await render();
+  const input = container.querySelector<HTMLInputElement>('#subscription-new-search');
+  if (!input) throw new Error('Search input was not rendered');
+  await act(async () => setValue(input, 'newone'));
+  await act(async () => input.form?.requestSubmit());
+  await waitFor(() => vi.mocked(toast.error).mock.calls.some(([message]) => String(message).includes('too long')));
+  expect(input.value).toBe('newone');
 });
 
 it('filters the list by name and by site', async () => {

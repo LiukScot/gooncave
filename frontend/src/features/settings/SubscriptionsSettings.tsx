@@ -302,14 +302,10 @@ function Subscriptions() {
     }
   };
 
-  const add = async () => {
+  // A failure is shown as a toast (useErrorToast above), and the typed text stays.
+  const add = () => {
     if (!normalizedNew || alreadyFollowed) return;
-    try {
-      await addTag.mutateAsync({ search: normalizedNew });
-      setNewSearch('');
-    } catch {
-      // The mutation error is shown as a toast, and the typed text stays.
-    }
+    addTag.mutate({ search: normalizedNew }, { onSuccess: () => setNewSearch('') });
   };
 
   const remove = async (search: string) => {
@@ -366,7 +362,7 @@ function Subscriptions() {
         className="flex items-center gap-2 mb-3"
         onSubmit={(event) => {
           event.preventDefault();
-          void add();
+          add();
         }}
       >
         <label className="visually-hidden" htmlFor="subscription-new-search">
@@ -379,7 +375,7 @@ function Subscriptions() {
           value={newSearch}
           onChange={setNewSearch}
           onClear={() => setNewSearch('')}
-          onSubmit={() => void add()}
+          onSubmit={add}
         />
         <button
           className="btn btn-primary btn-sm shrink-0"
