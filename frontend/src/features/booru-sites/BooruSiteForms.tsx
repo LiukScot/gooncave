@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useEffect, useState } from 'react';
-import { useForm, type UseFormRegister } from 'react-hook-form';
+import { useEffect, useState, type FocusEvent } from 'react';
+import { useForm, type UseFormRegister, type UseFormRegisterReturn } from 'react-hook-form';
 
 import {
   type BooruSiteAddFormInput,
@@ -258,6 +258,41 @@ function DetectionStatus({
   );
 }
 
+/** A half-width labelled text field of the add form, with its validation message under it. */
+function SiteTextField({
+  id,
+  label,
+  placeholder,
+  registration,
+  error,
+  onBlur
+}: {
+  id: string;
+  label: string;
+  placeholder: string;
+  registration: UseFormRegisterReturn;
+  error?: string;
+  /** Replaces the registration's own blur, as the URL field normalizes what was typed. */
+  onBlur?: (value: string) => void;
+}) {
+  return (
+    <div className="col-md-6">
+      <label htmlFor={id} className="form-label text-sm mb-1 text-muted-foreground">
+        {label}
+      </label>
+      <input
+        id={id}
+        type="text"
+        className="form-control form-control-sm bg-background text-foreground border-secondary"
+        placeholder={placeholder}
+        {...registration}
+        {...(onBlur ? { onBlur: (event: FocusEvent<HTMLInputElement>) => onBlur(event.target.value) } : {})}
+      />
+      {error ? <div className="text-destructive text-sm mt-1">{error}</div> : null}
+    </div>
+  );
+}
+
 export function AddBooruSiteForm({
   signInAvailable = false,
   onCreate,
@@ -334,50 +369,21 @@ export function AddBooruSiteForm({
       })}
       className="row g-2"
     >
-      <div className="col-md-6">
-        <label
-          htmlFor="booru-name"
-          className="form-label text-sm mb-1 text-muted-foreground"
-        >
-          Name
-        </label>
-        <input
-          id="booru-name"
-          type="text"
-          className="form-control form-control-sm bg-background text-foreground border-secondary"
-          placeholder="My booru"
-          {...register('name')}
-        />
-        {errors.name ? (
-          <div className="text-destructive text-sm mt-1">
-            {errors.name.message}
-          </div>
-        ) : null}
-      </div>
-      <div className="col-md-6">
-        <label
-          htmlFor="booru-url"
-          className="form-label text-sm mb-1 text-muted-foreground"
-        >
-          Base URL
-        </label>
-        <input
-          id="booru-url"
-          type="text"
-          className="form-control form-control-sm bg-background text-foreground border-secondary"
-          placeholder="example.com"
-          {...register('baseUrl')}
-          onBlur={(event) => {
-            const normalized = ensureHttps(event.target.value);
-            setValue('baseUrl', normalized, { shouldValidate: true });
-          }}
-        />
-        {errors.baseUrl ? (
-          <div className="text-destructive text-sm mt-1">
-            {errors.baseUrl.message}
-          </div>
-        ) : null}
-      </div>
+      <SiteTextField
+        id="booru-name"
+        label="Name"
+        placeholder="My booru"
+        registration={register('name')}
+        error={errors.name?.message}
+      />
+      <SiteTextField
+        id="booru-url"
+        label="Base URL"
+        placeholder="example.com"
+        registration={register('baseUrl')}
+        error={errors.baseUrl?.message}
+        onBlur={(value) => setValue('baseUrl', ensureHttps(value), { shouldValidate: true })}
+      />
 
       <DetectionStatus detecting={detecting} detection={detection} />
 

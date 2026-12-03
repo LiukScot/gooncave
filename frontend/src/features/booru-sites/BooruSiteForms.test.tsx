@@ -168,3 +168,13 @@ describe('submitProblem', () => {
     expect(submitProblem('danbooru', false, { cookieA: '', cookieB: '' })).toBeNull();
   });
 });
+
+it('adds https:// to the address when the field is left', async () => {
+  await open(async () => found, { prefill: undefined });
+  await typeUrl('example.com');
+  const input = field('booru-url') as HTMLInputElement;
+  await act(async () => {
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  });
+  expect(input.value).toBe('https://example.com');
+});
