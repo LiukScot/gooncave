@@ -1,6 +1,6 @@
+import { mediaFilter } from './galleryList';
 import type { GallerySort } from './GalleryView';
 import { tagFilters } from './tagInputTokens';
-
 
 import type { ActiveFilter, FilterChip } from '@/features/shell/SearchPanel';
 
@@ -17,11 +17,11 @@ const DEFAULT_SORT: GallerySort = 'mtime_desc';
 
 type Filters = { photos: boolean; videos: boolean; downloaded: boolean };
 
-const mediaOf = (filters: Filters): GalleryMedia => {
-  if (filters.photos && filters.videos) return 'all';
-  if (filters.photos) return 'photos';
-  if (filters.videos) return 'videos';
-  return 'none';
+const MEDIA: Record<ReturnType<typeof mediaFilter>, GalleryMedia> = {
+  ALL: 'all',
+  IMAGE: 'photos',
+  VIDEO: 'videos',
+  NONE: 'none'
 };
 
 const MEDIA_LABELS: Record<Exclude<GalleryMedia, 'all'>, string> = {
@@ -52,7 +52,7 @@ export function galleryFilterChips({
   onFilterChange: (patch: Partial<Filters>) => void;
   onSortChange: (sort: GallerySort) => void;
 }) {
-  const media = mediaOf(filters);
+  const media = MEDIA[mediaFilter(filters)];
   const narrowed: ActiveFilter[] = [...tagFilters(query, onSearch)];
   if (media !== 'all') {
     narrowed.push({ key: 'media', label: MEDIA_LABELS[media], clear: () => onFilterChange({ photos: true, videos: true }) });
