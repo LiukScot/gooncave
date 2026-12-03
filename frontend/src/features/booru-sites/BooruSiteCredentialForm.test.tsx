@@ -2,9 +2,9 @@
 
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { BooruSiteCredentialForm } from './BooruSiteCredentialForm';
+import { BooruSiteCredentialForm, signInText } from './BooruSiteCredentialForm';
 
 import type { BooruSite } from '@/api';
 
@@ -233,4 +233,73 @@ it.each([
   for (const button of clears) await act(async () => button.click());
 
   expect(onSave.mock.calls).toEqual(clears.map(() => [{ sessionCookie: null }]));
+});
+
+it('sends each action of the row and clears only the secret asked for', async () => {
+  const site = {
+    id: 'site',
+    name: 'Site',
+    engine: 'danbooru',
+    username: 'demo',
+    hasApiKey: true,
+    hasSessionCookie: false,
+    engineSupportsSessionCookie: false
+  } as BooruSite;
+  const onSave = vi.fn(async () => site);
+  const onTest = vi.fn(async () => undefined);
+  const onClearTags = vi.fn();
+  const onDelete = vi.fn();
+  const container = document.createElement('div');
+  root = createRoot(container);
+  await act(async () => {
+    root?.render(
+      <BooruSiteCredentialForm
+        site={site}
+        schema="username+apikey"
+        loading={false}
+        testing={false}
+        onSave={onSave}
+        onTest={onTest}
+        onClearTags={onClearTags}
+        onDelete={onDelete}
+      />
+    );
+  });
+  const click = (name: string) =>
+    act(() =>
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === name || button.getAttribute('aria-label')?.startsWith(name))!
+        .click()
+    );
+
+  await click('Test');
+  await click('Re-fetch tags');
+  await click('Delete site');
+  await click('Clear the saved');
+
+  expect(onTest).toHaveBeenCalledOnce();
+  expect(onClearTags).toHaveBeenCalledOnce();
+  expect(onDelete).toHaveBeenCalledOnce();
+  expect(onSave).toHaveBeenCalledWith({ apiKey: null });
+});
+
+describe('signInText', () => {
+  const site = { hasSessionCookie: false, username: null, browserSignIn: null, name: 'FurAffinity' };
+
+  it('offers the first sign-in by the site name the window shows', () => {
+    expect(signInText(site, false)).toEqual({ status: 'Not signed in', action: 'Sign in to FurAffinity' });
+    expect(signInText({ ...site, browserSignIn: 'Rule34' }, false).action).toBe('Sign in to Rule34');
+  });
+
+  it('names the signed-in account and offers to sign in again', () => {
+    expect(signInText({ ...site, hasSessionCookie: true, username: 'demo' }, false)).toEqual({
+      status: 'Signed in as demo',
+      action: 'Sign in again'
+    });
+    expect(signInText({ ...site, hasSessionCookie: true }, false).status).toBe('Signed in');
+  });
+
+  it('says it is waiting while the window is open', () => {
+    expect(signInText(site, true).action).toBe('Waiting for sign-in…');
+  });
 });

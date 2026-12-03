@@ -40,11 +40,59 @@ pub(crate) enum Condition<'a> {
 }
 
 /// What moving an upload over the file did.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum Replaced {
     Done,
     Stale,
     /// The server has no usable MOVE.
     Unsupported,
+}
+
+/// What a MOVE's answer says happened, or `None` for a refusal.
+fn moved(status: StatusCode) -> Option<Replaced> {
+    match status {
+        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Some(Replaced::Done),
+        StatusCode::PRECONDITION_FAILED => Some(Replaced::Stale),
+        // Apache behind an HTTPS proxy answers 502: it takes the `https` destination for
+        // another server.
+        StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED | StatusCode::BAD_GATEWAY => {
+            eprintln!("[developer] The WebDAV folder answered {status} to MOVE, so the file is written in place");
+            Some(Replaced::Unsupported)
+        }
+        _ => None,
+    }
+}
+
+/// The whole body, refused past `MAX_DOWNLOAD_BYTES` whether or not the server announced its size.
+async fn read_capped(mut response: reqwest::Response, url: &Url) -> Result<Vec<u8>> {
+    let too_large = || {
+        Error::Remote(format!(
+            "A file in the WebDAV folder is larger than {} MB, too large for GoonCave to read.",
+            MAX_DOWNLOAD_BYTES >> 20
+        ))
+    };
+    let expected = response.content_length();
+    if expected.is_some_and(|length| length > MAX_DOWNLOAD_BYTES) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| unreachable_folder(error, url))?
+    {
+        body.extend_from_slice(&chunk);
+        if body.len() as u64 > MAX_DOWNLOAD_BYTES {
+            return Err(too_large());
+        }
+    }
+    if let Some(expected) = expected.filter(|&n| n != body.len() as u64) {
+        eprintln!(
+            "[developer] The WebDAV folder announced {expected} bytes for a file and sent {}",
+            body.len()
+        );
+    }
+    Ok(body)
 }
 
 /// What the folder says about a file without sending it.
@@ -190,7 +238,7 @@ impl Folder {
         if let Some(etag) = known {
             request = request.header(header::IF_NONE_MATCH, etag);
         }
-        let mut response = request
+        let response = request
             .send()
             .await
             .map_err(|error| unreachable_folder(error, &url))?;
@@ -208,36 +256,7 @@ impl Folder {
             .get(header::ETAG)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let too_large = || {
-            Error::Remote(format!(
-                "A file in the WebDAV folder is larger than {} MB, too large for GoonCave to read.",
-                MAX_DOWNLOAD_BYTES >> 20
-            ))
-        };
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_DOWNLOAD_BYTES)
-        {
-            return Err(too_large());
-        }
-        let expected = response.content_length();
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| unreachable_folder(error, &url))?
-        {
-            body.extend_from_slice(&chunk);
-            if body.len() as u64 > MAX_DOWNLOAD_BYTES {
-                return Err(too_large());
-            }
-        }
-        if let Some(expected) = expected.filter(|&n| n != body.len() as u64) {
-            eprintln!(
-                "[developer] The WebDAV folder announced {expected} bytes for a file and sent {}",
-                body.len()
-            );
-        }
+        let body = read_capped(response, &url).await?;
         Ok(Fetched::Found(body, etag))
     }
 
@@ -331,19 +350,7 @@ impl Folder {
                 status = send(request()).await?;
             }
         }
-        match status {
-            StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(Replaced::Done),
-            StatusCode::PRECONDITION_FAILED => Ok(Replaced::Stale),
-            // Apache behind an HTTPS proxy answers 502: it takes the `https` destination for
-            // another server.
-            StatusCode::METHOD_NOT_ALLOWED
-            | StatusCode::NOT_IMPLEMENTED
-            | StatusCode::BAD_GATEWAY => {
-                eprintln!("[developer] The WebDAV folder answered {status} to MOVE, so the file is written in place");
-                Ok(Replaced::Unsupported)
-            }
-            status => Err(refused(status, &url)),
-        }
+        moved(status).ok_or_else(|| refused(status, &url))
     }
 
     async fn head(&self, path: &str) -> Result<Head> {
@@ -623,6 +630,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_move_answer_says_whether_the_file_was_replaced() {
+        for (status, expected) in [
+            (StatusCode::CREATED, Some(Replaced::Done)),
+            (StatusCode::NO_CONTENT, Some(Replaced::Done)),
+            (StatusCode::PRECONDITION_FAILED, Some(Replaced::Stale)),
+            (StatusCode::METHOD_NOT_ALLOWED, Some(Replaced::Unsupported)),
+            (StatusCode::BAD_GATEWAY, Some(Replaced::Unsupported)),
+            (StatusCode::FORBIDDEN, None),
+        ] {
+            assert_eq!(moved(status), expected, "{status}");
+        }
+    }
+
+    #[test]
     fn a_background_download_carries_the_folders_login() {
         let folder = Folder::new("https://dav.example.com/files", "ann", "secret").unwrap();
         let (url, headers) = folder.download_request("GoonCave/media/a.png").unwrap();
@@ -661,6 +682,29 @@ mod tests {
             .err()
             .unwrap()
             .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_file_announced_past_the_cap_is_refused_before_it_is_read() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                MAX_DOWNLOAD_BYTES + 1
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+        });
+        let folder = Folder::new(&format!("http://{address}/dav"), "ann", "secret").unwrap();
+        let error = match folder.get("a.json", None).await {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("a file past the cap was read"),
+        };
+        assert!(error.contains("too large for GoonCave to read"), "{error}");
     }
 
     #[tokio::test]

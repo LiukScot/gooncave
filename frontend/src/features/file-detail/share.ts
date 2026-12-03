@@ -1,4 +1,6 @@
-import { api } from '@/api';
+import type { FetchState } from './fileDetailTypes';
+
+import { api, type FileItem } from '@/api';
 
 /**
  * True when the browser can put a *file* in the share sheet (Web Share
@@ -55,3 +57,105 @@ export const shareLink = async (
   await navigator.clipboard.writeText(url);
   return 'copied';
 };
+
+/**
+ * Only reached when the server sent no Content-Type. With no extension to go
+ * on it returns '' rather than a wildcard: `video/*` is not a MIME type, and
+ * a File built with one is rejected by the iOS share sheet outright instead
+ * of falling back to sniffing (issue #303).
+ */
+const guessMimeType = (filename: string): string => {
+  const ext = filename.split('.').pop()?.toLowerCase();
+  if (!ext) return '';
+  const map: Record<string, string> = {
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    bmp: 'image/bmp',
+    webm: 'video/webm',
+    mp4: 'video/mp4',
+    mov: 'video/quicktime',
+    mkv: 'video/x-matroska'
+  };
+  return map[ext] ?? 'application/octet-stream';
+};
+
+const triggerDownload = (url: string, filename: string): void => {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+};
+
+/**
+ * Hands the original of a file to the share sheet, or to the browser's downloader where it cannot
+ * share. Reports the share button's state through `report`: loading first, then done or the error.
+ */
+export async function shareOrDownloadFile(
+  file: FileItem,
+  fileName: string,
+  nativeShare: boolean,
+  report: (state: FetchState) => void
+): Promise<void> {
+  const url = api.getFileContentUrl(file.id, { download: true });
+  report({ loading: true, error: null });
+  if (nativeShare) {
+    try {
+      await api.shareFileNatively(file.id);
+      report({ loading: false, error: null });
+    } catch (err) {
+      report({ loading: false, error: (err as Error).message });
+    }
+    return;
+  }
+  try {
+    const blob = await api.getFileContentBlob(file.id, {
+      download: true
+    });
+    const shared = new File([blob], fileName, {
+      type: blob.type || guessMimeType(fileName)
+    });
+    // A short read still resolves — the receiving app then gets a file it
+    // cannot open. Better to hand the URL to the browser's own downloader
+    // than to share a truncated video.
+    if (file.sizeBytes > 0 && blob.size !== file.sizeBytes) {
+      triggerDownload(url, fileName);
+      report({
+        loading: false,
+        error: `Incomplete download (${blob.size} of ${file.sizeBytes} bytes)`
+      });
+      return;
+    }
+    if (navigator.canShare?.({ files: [shared] })) {
+      // Released before the sheet opens, not after: on iOS the promise
+      // below can stay pending for good once the page is backgrounded by
+      // the app the user picked, which left the button disabled until the
+      // browser was restarted (issue #303). Nothing after this point needs
+      // the button held anyway — the sheet is the progress indicator.
+      report({ loading: false, error: null });
+      try {
+        // No `title`/`text`: apps that accept both attach the file *and*
+        // post the title as a separate message.
+        await navigator.share({ files: [shared] });
+        return;
+      } catch (shareErr) {
+        if (shareErr instanceof DOMException && shareErr.name === 'AbortError') {
+          return;
+        }
+        // share failed — fall through to download
+      }
+    }
+    const blobUrl = URL.createObjectURL(shared);
+    triggerDownload(blobUrl, fileName);
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+    report({ loading: false, error: null });
+  } catch (err) {
+    triggerDownload(url, fileName);
+    report({ loading: false, error: (err as Error).message });
+  }
+}

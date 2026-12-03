@@ -1,33 +1,24 @@
-import {
-  ChevronLeft,
-  Clock,
-  Pencil,
-  RefreshCw,
-  Star
-} from 'lucide-react';
+import { ChevronLeft } from 'lucide-react';
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 
+import { DetailFrame, type DetailFrameSwipe, DetailLayer, EmptyLayer, FileInfoSection, OpenItemSections } from './DetailLayer';
 import {
   FileInfoList,
   FullscreenButton,
   OverlayButton,
-  RelatedPostsSection,
-  TagPills,
   WindowBarBack
 } from './DetailSections';
+import type { FetchState, PreviewSections, ProviderHighlight, ProviderMeta, TagEntry, TagGroup } from './fileDetailTypes';
 import { FileMoreMenu } from './FileMoreMenu';
-import { useFullscreenFlip } from './fullscreenFlip';
-import { PhoneActions } from './PhoneActions';
+import { FileTagsSection } from './FileTagsSection';
+import { fileLayerMedia } from './layerMedia';
 import { SourcesDialog } from './SourcesDialog';
-import { SourceTextSection, useFileSourceText } from './SourceTextSection';
-import { useDoubleTapFullscreen } from './useDoubleTapFullscreen';
+import { useFileSourceText } from './SourceTextSection';
+import { NavArrows, StarOverlay, StarUndo } from './StarControls';
+import { useDetailMedia } from './useDetailMedia';
 import { useFileSiteInfo } from './useFileSiteInfo';
-import { useFullscreenPull } from './useFullscreenPull';
-import { useLoadedMediaShape } from './useLoadedMediaShape';
-import { useMediaZoom } from './useMediaZoom';
 import { useRelatedPosts } from './useRelatedPosts';
-import { useTouchOverlay } from './useTouchOverlay';
 
 import {
   API_BASE,
@@ -37,7 +28,6 @@ import {
 } from '@/api';
 import { FileComments } from '@/features/explore/ExploreComments';
 import { useOpenBooruPost } from '@/features/explore/useOpenBooruPost';
-import { PoolNavigators } from '@/features/pools/PoolNavigators';
 import { usePoolNavigators } from '@/features/pools/usePoolNavigators';
 import { withShortcutHint } from '@/features/shortcuts/shortcuts';
 import { useShortcuts } from '@/features/shortcuts/useShortcuts';
@@ -45,53 +35,16 @@ import { useExtraSettings } from '@/hooks/settings';
 import { useShowsSection } from '@/stores/appearanceStore';
 import { useExploreUiStore } from '@/stores/exploreUiStore';
 
-export type FetchState = {
-  loading: boolean;
-  error: string | null;
-};
-
-export type TagEntry = {
-  /** What the pill shows: the tag every original in the group collapses to. */
-  tag: string;
-  /**
-   * The stored tags behind the pill. More than one means an alias merged
-   * them, and removing the pill has to take all of them.
-   */
-  originals: readonly string[];
-  category: string;
-  sources: ReadonlySet<string>;
-  score: number | null;
-  /**
-   * The file gets this tag for free, from an implication of one it actually
-   * carries. Nothing stored it, so there is nothing for the pen to remove.
-   */
-  implied?: boolean;
-};
-
-export type TagGroup = {
-  category: string;
-  tags: readonly TagEntry[];
-};
-
-export type ProviderHighlight = {
-  id: string;
-  provider: string;
-  sourceUrl: string;
-  sourceName: string;
-  score: number | null;
-  distance: number | null;
-};
-
-export type PreviewSections = {
-  tagGroups: readonly TagGroup[];
-  tagSourceSummary: string;
-};
-
-export type ProviderMeta = {
-  hasRuns: boolean;
-  missingProviders: readonly string[];
-  latestRunAt: string | null;
-};
+/**
+ * A neighbour's thumbnail, never the original: these off-screen neighbours are decorative and
+ * used to pull the full file (three per open, more on every swipe), which is unusable on a
+ * metered connection. Not lazy: they sit outside the viewport, and in fullscreen they are
+ * display:none, so a lazy image would never load and a swipe would wait on the network.
+ */
+function NeighbourThumb({ file }: { file: FileItem }) {
+  if (!file.thumbUrl) return null;
+  return <img src={`${API_BASE}${file.thumbUrl}`} alt="" className="file-detail-media" decoding="async" />;
+}
 
 export type Props = {
   // Core file
@@ -116,14 +69,7 @@ export type Props = {
   nextSections: PreviewSections;
   nextLoadedFile: FileItem | null;
 
-  // Swipe
-  detailSwipeFrameRef: React.Ref<HTMLDivElement>;
-  detailSwipeOffset: number;
-  detailSwipeTransition: boolean;
-  onDetailTouchStart: React.TouchEventHandler<HTMLDivElement>;
-  // `touchmove` is bound natively by the controller (React's root listener is
-  // passive, so preventDefault there is a no-op).
-  onDetailTouchEnd: React.TouchEventHandler<HTMLDivElement>;
+  swipe: DetailFrameSwipe;
 
   // Action states
   shareState: FetchState;
@@ -186,11 +132,7 @@ export function FileDetailPanel(props: Props): React.ReactElement {
     nextLoadedFile,
     prevSections,
     nextSections,
-    detailSwipeFrameRef,
-    detailSwipeOffset,
-    detailSwipeTransition,
-    onDetailTouchStart,
-    onDetailTouchEnd,
+    swipe,
     shareState,
     starState,
     deleteState,
@@ -230,26 +172,12 @@ export function FileDetailPanel(props: Props): React.ReactElement {
   // The tooltips carry the live binding rather than a hardcoded key, so a
   // remapped shortcut is discoverable from the button it drives (issue #282).
   const shortcuts = useShortcuts();
-  const zoom = useMediaZoom(mediaFullscreen, selectedFile.id);
-  const mediaShape = useLoadedMediaShape(selectedFile.id);
-  const { doubleTap: doubleTapAction, pullFullscreen, fullscreenActions } = useExtraSettings();
-  useFullscreenPull({
-    wrapRef: zoom.wrapRef,
-    enabled: pullFullscreen,
-    fullscreen: mediaFullscreen,
-    zoomed: zoom.zoomed,
+  const { fullscreenActions } = useExtraSettings();
+  const { zoom, mediaShape, doubleTap, overlay } = useDetailMedia({
     itemKey: selectedFile.id,
-    onChange: onToggleFullscreen
-  });
-  // After the drag above: it puts the picture back in place before this measures it.
-  useFullscreenFlip(mediaFullscreen);
-  const doubleTap = useDoubleTapFullscreen({
-    action: doubleTapAction,
     fullscreen: mediaFullscreen,
-    zoom,
-    toggle: onToggleFullscreen
+    toggleFullscreen: onToggleFullscreen
   });
-  const overlay = useTouchOverlay(`${selectedFile.id}:${mediaFullscreen}`);
   // The booru group this file's post belongs to. Read on open: the grid only
   // knows *that* there is one, never which posts are in it.
   const related = useRelatedPosts({ kind: 'file', fileId: selectedFile.id });
@@ -260,28 +188,15 @@ export function FileDetailPanel(props: Props): React.ReactElement {
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const sourceTexts = useFileSourceText(selectedFile.id);
   const siteInfo = useFileSiteInfo(selectedFile.id);
-  // A cooldown takes the pair's place as a clock, two buttons wide, only while
-  // the star can be undone. After that the corner is free; File info says the time left.
-  const starOverlay = !starsEnabled || (starCooldownText && !pendingStar) ? null : starCooldownText ? (
-    <div
-      className="file-detail-overlay-btn file-detail-overlay-cooldown"
-      role="group"
-      aria-label="Star"
-      title={`Can get a star again in ${starCooldownText}`}
-    >
-      <Clock className="file-detail-overlay-icon" aria-hidden="true" />
-      {starCooldownText}
-    </div>
-  ) : (
-    <div className="file-detail-overlay-group" role="group" aria-label="Star">
-      <OverlayButton
-        icon={Star}
-        label="Give a star"
-        title={withShortcutHint('Give a star', shortcuts.voteUp)}
-        disabled={starState.loading}
-        onClick={onGiveStar}
-      />
-    </div>
+  const starOverlay = (
+    <StarOverlay
+      starsEnabled={starsEnabled}
+      cooldownText={starCooldownText}
+      pending={pendingStar}
+      busy={starState.loading}
+      title={withShortcutHint('Give a star', shortcuts.voteUp)}
+      onGive={onGiveStar}
+    />
   );
 
   const openedFromHistory = useExploreUiStore((state) => state.fileOpensFromHistory);
@@ -319,296 +234,102 @@ export function FileDetailPanel(props: Props): React.ReactElement {
     />
   );
 
-  // The open file and its two neighbours are drawn by this one function, so
-  // a control added here is on all three: the neighbour that slides in during
-  // a swipe cannot lack a button the file it becomes will have. A neighbour
-  // is `inert` and made of its thumbnail and already-fetched tags.
+  const arrows = (
+    <NavArrows
+      peek={navPeek}
+      hasPrev={hasPrev}
+      hasNext={hasNext}
+      prevTitle={withShortcutHint('Previous file', shortcuts.prev)}
+      nextTitle={withShortcutHint('Next file', shortcuts.next)}
+      onGo={onGoRelative}
+    />
+  );
+  // A neighbour is made of its thumbnail and already-fetched tags.
   const shows = useShowsSection();
+  // What only the open file shows, in the order the panel lists it.
+  const openSections = (
+    <OpenItemSections
+      pools={pools.pools}
+      related={related}
+      relatedExpected={Boolean(selectedFile.hasRelations)}
+      onOpenRelated={openBooruPost}
+      texts={sourceTexts}
+    />
+  );
+  const openComments = shows('comments') ? <FileComments fileId={selectedFile.id} /> : null;
+  const openInfo = (
+    <FileInfoList file={selectedFile} siteInfo={siteInfo} starsEnabled={starsEnabled} testId="star-count" />
+  );
+  const starError = starState.error ? (
+    <div className="text-destructive text-sm mb-2">{starState.error}</div>
+  ) : null;
   const renderLayer = (
     file: FileItem | null,
     direction: 'prev' | 'next' | null,
     sections: PreviewSections
   ) => {
-    if (!file) {
-      return (
-        <div
-          className={`file-detail-panel file-detail-panel-preview file-detail-panel-${direction}`}
-          aria-hidden="true"
-        />
-      );
-    }
+    if (!file) return <EmptyLayer direction={direction} />;
     const active = direction === null;
     return (
-        <div
-          className={`file-detail-panel ${
-            active ? 'file-detail-panel-current' : `file-detail-panel-preview file-detail-panel-${direction}`
-          } file-detail-layer${active ? '' : ' file-detail-preview-shell'} text-foreground${file.mediaType === 'VIDEO' ? ' is-video' : ''}`}
-          aria-hidden={active ? undefined : true}
-          inert={active ? undefined : true}
-        >
-          <div
-            ref={active ? zoom.wrapRef : undefined}
-            className={`file-detail-media-wrap${active && mediaFullscreen ? ' is-fullscreen' : ''}${active && zoom.zoomed ? ' is-zoomed' : ''}${active && mediaShape.aspect && file.mediaType !== 'VIDEO' ? ' is-media-loaded' : ''}${file.width && file.height ? '' : ' is-shape-guessed'}`}
-            {...(active ? zoom.handlers : {})}
-            {...(active ? doubleTap : {})}
-            {...(active ? mediaShape.handlers : {})}
-            style={
-              {
-                '--file-detail-zoom': (active && zoom.transform) || 'none',
-                // Stand-in while the original decodes; the preview panels
-                // already put this thumbnail in cache.
-                '--file-detail-poster': file.thumbUrl
-                  ? `url("${encodeURI(`${API_BASE}${file.thumbUrl}`)}")`
-                  : 'none',
-                // Reserve the box in the file's real shape. A fixed
-                // min-height reserves the wrong shape, so the placeholder is
-                // letterboxed differently from the original and the picture
-                // visibly resizes once it loads.
-                '--file-detail-aspect':
-                  (active && mediaShape.aspect) ||
-                  (file.width && file.height
-                      ? `${file.width} / ${file.height}`
-                      : '4 / 3')
-              } as React.CSSProperties
-            }
-          >
-            {active && !mediaFullscreen ? (
-              <>
-                <button
-                  className={`file-detail-nav file-detail-nav-left${navPeek ? ' file-detail-nav-peek' : ''}`}
-                  onClick={() => onGoRelative(-1)}
-                  disabled={!hasPrev}
-                  aria-label="Previous"
-                  title={withShortcutHint('Previous file', shortcuts.prev)}
-                >
-                  ‹
-                </button>
-                <button
-                  className={`file-detail-nav file-detail-nav-right${navPeek ? ' file-detail-nav-peek' : ''}`}
-                  onClick={() => onGoRelative(1)}
-                  disabled={!hasNext}
-                  aria-label="Next"
-                  title={withShortcutHint('Next file', shortcuts.next)}
-                >
-                  ›
-                </button>
-              </>
-            ) : null}
-            {active ? (
-              renderFileMedia(file)
-            ) : file.thumbUrl ? (
-              // Thumbnail, never the original: these off-screen neighbours are
-              // decorative and used to pull the full file (three per open, more
-              // on every swipe), which is unusable on a metered connection.
-              // Not lazy: they sit outside the viewport, and in fullscreen they
-              // are display:none, so a lazy image would never load and a swipe
-              // would wait on the network.
-              <img
-                src={`${API_BASE}${file.thumbUrl}`}
-                alt=""
-                className="file-detail-media"
-                decoding="async"
-              />
-            ) : null}
-            {mediaFullscreen ? null : backButton}
-            {!active || (mediaFullscreen && !fullscreenActions) ? null : (
-              <PhoneActions>
-                {moreMenu}
-              </PhoneActions>
-            )}
-            {mediaFullscreen ? null : fullscreenToggle}
-          </div>
-          <div className={`container file-detail-body${active ? '' : ' file-detail-preview-body'}`}>
-            {active ? (
-              <>
-                {shows('pools') ? <PoolNavigators pools={pools.pools} /> : null}
-                {shows('related') ? <RelatedPostsSection
-                  posts={related.posts}
-                  loading={related.loading}
-                  expected={Boolean(file.hasRelations)}
-                  onOpen={openBooruPost}
-                /> : null}
-                {shows('description') ? <SourceTextSection {...sourceTexts} /> : null}
-              </>
-            ) : null}
-            {shows('tags') ? (<>
-            <div className="file-detail-section-divider" />
-            <div className="file-detail-tags file-detail-section mb-4">
-              <div className="file-detail-section-head">
-                <div className="flex items-center gap-1">
-                  <div className="uppercase font-semibold file-detail-section-title">
-                    Tags
-                  </div>
-                  <button
-                    type="button"
-                    className={`file-detail-ghost-button file-detail-edit-tags-button${
-                      active && tagsEditing ? ' is-active' : ''
-                    }`}
-                    onClick={onToggleTagsEditing}
-                    aria-pressed={active && tagsEditing}
-                    aria-label={tagsEditing ? 'Done editing tags' : 'Edit tags'}
-                    title={tagsEditing ? 'Done editing tags' : 'Edit tags'}
-                  >
-                    <Pencil aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className={`file-detail-ghost-button file-detail-refresh-button${
-                      active && tagsLoading ? ' is-loading' : ''
-                    }`}
-                    onClick={() => void onRefreshTags()}
-                    disabled={active && tagsLoading}
-                    aria-label="Refresh tags"
-                    title="Refresh tags"
-                  >
-                    <RefreshCw aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-2 items-center mb-2">
-                <input
-                  className="form-control form-control-sm bg-background text-foreground border-secondary"
-                  style={{ maxWidth: 220 }}
-                  placeholder="Add tag"
-                  aria-label="Tag name"
-                  name="manual-tag"
-                  type="text"
-                  autoComplete="off"
-                  value={active ? manualTagInput : ''}
-                  onChange={(event) =>
-                    onManualTagInputChange(event.target.value)
-                  }
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      void onAddManualTag();
-                    }
-                  }}
-                />
-                <select
-                  className="form-select form-select-sm bg-background text-foreground border-secondary"
-                  style={{ maxWidth: 160 }}
-                  aria-label="Tag category"
-                  name="manual-tag-category"
-                  value={manualTagCategory}
-                  onChange={(event) =>
-                    onManualTagCategoryChange(event.target.value)
-                  }
-                >
-                  <option value="general">general</option>
-                  <option value="artist">artist</option>
-                  <option value="character">character</option>
-                  <option value="copyright">copyright</option>
-                  <option value="species">species</option>
-                  <option value="meta">meta</option>
-                  <option value="lore">lore</option>
-                  <option value="invalid">invalid</option>
-                </select>
-                <button
-                  className="btn btn-outline-light btn-sm"
-                  onClick={() => void onAddManualTag()}
-                >
-                  Add
-                </button>
-              </div>
-              {active && tagsLoading ? (
-                <div className="text-muted-foreground text-sm mb-2">
-                  {tagRefreshStatus === 'queued'
-                    ? 'Tag refresh queued…'
-                    : 'Updating tags…'}
-                </div>
-              ) : null}
-              {active && !tagsLoading && tagRefreshStatus === 'done' ? (
-                <div className="text-muted-foreground text-sm mb-2">
-                  Tags updated.
-                </div>
-              ) : null}
-              <TagPills
-                groups={sections.tagGroups}
-                implied={active ? impliedTags : undefined}
-                sourceSummary={sections.tagSourceSummary}
-                editing={active && tagsEditing}
-                onRemoveTag={onRemoveTag}
-                onSelectTag={onSelectTag}
-              />
-            </div>
-            </>) : null}
-            {active && shows('comments') ? <FileComments fileId={file.id} /> : null}
-            {shows('info') ? (<>
-            <div className="file-detail-section-divider" />
-            <div className="file-detail-section mb-4">
-              <div className="file-detail-section-head">
-                <div className="uppercase font-semibold file-detail-section-title">
-                  File info
-                </div>
-              </div>
-              {active ? (
-                <FileInfoList
-                  file={file}
-                  siteInfo={siteInfo}
-                  starsEnabled={starsEnabled}
-                  testId="star-count"
-                />
-              ) : null}
-            </div>
-            </>) : null}
-            {active && starState.error ? (
-              <div className="text-destructive text-sm mb-2">
-                {starState.error}
-              </div>
-            ) : null}
-          </div>
-        </div>
+      <DetailLayer
+        media={fileLayerMedia(file)}
+        direction={direction}
+        fullscreen={mediaFullscreen}
+        gestures={{ zoom, mediaShape, doubleTap }}
+        arrows={arrows}
+        picture={active ? renderFileMedia(file) : <NeighbourThumb file={file} />}
+        back={backButton}
+        actions={moreMenu}
+        actionsInFullscreen={fullscreenActions}
+        fullscreenToggle={fullscreenToggle}
+      >
+        {active ? openSections : null}
+        {shows('tags') ? (
+          <FileTagsSection
+            active={active}
+            groups={sections.tagGroups}
+            sourceSummary={sections.tagSourceSummary}
+            implied={impliedTags}
+            editing={tagsEditing}
+            loading={tagsLoading}
+            refreshStatus={tagRefreshStatus}
+            manualTagInput={manualTagInput}
+            manualTagCategory={manualTagCategory}
+            onManualTagInputChange={onManualTagInputChange}
+            onManualTagCategoryChange={onManualTagCategoryChange}
+            onAddManualTag={() => void onAddManualTag()}
+            onToggleEditing={onToggleTagsEditing}
+            onRefresh={() => void onRefreshTags()}
+            onRemoveTag={onRemoveTag}
+            onSelectTag={onSelectTag}
+          />
+        ) : null}
+        {active ? openComments : null}
+        {shows('info') ? <FileInfoSection>{active ? openInfo : null}</FileInfoSection> : null}
+        {active ? starError : null}
+      </DetailLayer>
     );
   };
 
-  // On the page body like PhoneActions: the frame is a layout container, and a fixed
-  // box inside one is placed against the frame. In fullscreen the frame is the screen.
-  const starUndo = pendingStar ? (
-    <div className="floating-capsule file-detail-star-undo" role="status">
-      <span>Star given</span>
-      <button
-        type="button"
-        className="btn btn-link btn-sm p-0"
-        onClick={onUndoStar}
-      >
-        Undo
-      </button>
-    </div>
-  ) : null;
+  const starUndo = pendingStar ? <StarUndo onUndo={onUndoStar} /> : null;
 
   return (
-    <div
-      ref={detailSwipeFrameRef}
-      className={`file-detail-frame${overlay.active ? ' is-overlay-active' : ''}${overlay.dismissed ? ' is-overlay-dismissed' : ''}${mediaFullscreen ? ' is-fullscreen' : ''}${
-        selectedFile.mediaType === 'VIDEO' ? ' is-video' : ''
-      }${detailSwipeOffset !== 0 || detailSwipeTransition ? ' is-swiping' : ''}`}
-      onPointerMoveCapture={overlay.onPointerActivity}
-      onPointerLeave={overlay.onPointerActivity}
-      onPlayCapture={overlay.show}
-      onPointerDownCapture={overlay.onPointerDownCapture}
-      onPointerUpCapture={overlay.onPointerUpCapture}
-      onClickCapture={overlay.onClickCapture}
-      onPointerCancelCapture={overlay.onPointerCancelCapture}
-      onTouchStart={onDetailTouchStart}
-      onTouchEnd={onDetailTouchEnd}
-      onTouchCancel={onDetailTouchEnd}
+    <DetailFrame
+      overlay={overlay}
+      swipe={swipe}
+      fullscreen={mediaFullscreen}
+      video={selectedFile.mediaType === 'VIDEO'}
+      layers={[
+        renderLayer(prevLoadedFile, 'prev', prevSections),
+        renderLayer(selectedFile, null, { tagGroups, tagSourceSummary }),
+        renderLayer(nextLoadedFile, 'next', nextSections)
+      ]}
     >
       {starUndo && mediaFullscreen ? starUndo : null}
       {starUndo && !mediaFullscreen ? createPortal(starUndo, document.body) : null}
       {mediaFullscreen ? null : (
         <WindowBarBack label={openedFromHistory ? 'Back to History' : 'Back to gallery'} onClick={onClose} />
       )}
-      <div
-        className={`file-detail-track${detailSwipeTransition ? ' is-transitioning' : ''}`}
-        style={{
-          transform: `translate3d(calc(-100% - var(--file-detail-swipe-gap) + ${detailSwipeOffset}px), 0, 0)`
-        }}
-      >
-        {renderLayer(prevLoadedFile, 'prev', prevSections)}
-        {renderLayer(selectedFile, null, { tagGroups, tagSourceSummary })}
-        {renderLayer(nextLoadedFile, 'next', nextSections)}
-      </div>
       {/* Outside the track: a per-panel control would travel with the swipe,
           and the neighbour's copy would slide in beside it. */}
       <SourcesDialog
@@ -635,6 +356,6 @@ export function FileDetailPanel(props: Props): React.ReactElement {
         }}
       />
       {mediaFullscreen ? fullscreenToggle : null}
-    </div>
+    </DetailFrame>
   );
 }

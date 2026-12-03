@@ -135,6 +135,33 @@ describe('useExploreSequence', () => {
     expect(loadMore).toHaveBeenCalledTimes(1);
   });
 
+  it('asks for the next results again when the read-ahead failed', async () => {
+    const first = post('1');
+    const next = post('2');
+    const loadMore = vi
+      .fn<() => Promise<ExplorePost[]>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce([next]);
+    let sequence: ExploreSequence | null = null;
+    let selected: ExplorePost | null = null;
+
+    function Harness() {
+      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(first);
+      selected = selectedPost;
+      sequence = useExploreSequence({ posts: [first], poolContext: null, setPoolContext: vi.fn(), selectedPost, setSelectedPost, hasMore: true, loading: false, loadMore });
+      return null;
+    }
+
+    root = createRoot(document.createElement('div'));
+    await act(async () => root?.render(<Harness />));
+    expect(loadMore).toHaveBeenCalledTimes(1);
+
+    await act(async () => sequence?.goRelative(1));
+
+    expect(loadMore).toHaveBeenCalledTimes(2);
+    expect(selected).toBe(next);
+  });
+
   it('preloads an unloaded pool page and shares it with Next', async () => {
     const first = post('1');
     const next = post('2');
@@ -180,6 +207,37 @@ describe('useExploreSequence', () => {
     expect(fetchPost).toHaveBeenCalledTimes(1);
     await act(async () => finishLoad?.({ post: { ...next, localFileId: null } }));
     expect(selected).toEqual({ ...next, localFileId: null });
+  });
+
+  it('asks nothing for a pool page already in hand and steps straight to it', async () => {
+    const first = post('1');
+    const next = post('2');
+    const fetchPost = vi.spyOn(api, 'explorePost');
+    let sequence: ExploreSequence | null = null;
+    let selected: ExplorePost | null = null;
+
+    function Harness() {
+      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(first);
+      sequence = useExploreSequence({
+        posts: [],
+        poolContext: { siteId: 'site', poolId: 'pool', postIds: ['1', '2'], posts: [first, next] },
+        setPoolContext: () => {},
+        selectedPost,
+        setSelectedPost,
+        hasMore: false,
+        loading: false,
+        loadMore: vi.fn(async () => [])
+      });
+      selected = selectedPost;
+      return null;
+    }
+
+    root = createRoot(document.createElement('div'));
+    await act(async () => root?.render(<Harness />));
+    expect(sequence!.nextPost).toBe(next);
+    act(() => sequence?.goRelative(1));
+    expect(selected).toBe(next);
+    expect(fetchPost).not.toHaveBeenCalled();
   });
 
   it('retries a pool page when its early request failed', async () => {
@@ -434,7 +492,8 @@ describe('useExploreSequence', () => {
 
     act(() => open(copy));
     expect(sequence!.anchorIndex).toBe(0);
-    expect(sequence!.neighbourAt(sequence!.anchorIndex + 1)).toBe(second);
+    expect(sequence!.nextPost).toBe(second);
+    expect(sequence!.prevPost).toBeNull();
 
     act(() => sequence?.goRelative(1));
     expect(selected).toBe(second);
@@ -468,7 +527,7 @@ describe('useExploreSequence', () => {
     root = createRoot(document.createElement('div'));
     await act(async () => root?.render(<Harness />));
     expect(sequence!.stacks).toEqual([[first], [file], [second]]);
-    expect(sequence!.neighbourAt(sequence!.anchorIndex + 1)).toBe(second);
+    expect(sequence!.nextPost).toBe(second);
     act(() => sequence?.goRelative(1));
     expect(selected).toBe(second);
   });

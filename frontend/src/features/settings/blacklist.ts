@@ -38,6 +38,19 @@ export const effectiveBlacklist = (
   return blacklist.filter((tag) => !searched.has(tag));
 };
 
+/**
+ * The tags Explore hides from the search on screen: the blacklist, when it applies to
+ * Subscriptions or to Explore's other pages, minus what the search asks for.
+ */
+export const exploreBlacklist = (
+  settings: { tags: string[]; applyToExplore: boolean; applyToSubscriptions: boolean },
+  subscriptions: boolean,
+  tagQuery: string
+): string[] =>
+  (subscriptions ? settings.applyToSubscriptions : settings.applyToExplore)
+    ? effectiveBlacklist(settings.tags, tagQuery)
+    : [];
+
 /** Adds the blacklist to a gallery search as `-tag` exclusions. */
 export const applyBlacklistToQuery = (
   tagQuery: string,

@@ -6,7 +6,8 @@ import {
   GALLERY_PAGE_SIZE,
   rememberGalleryList,
   resetFetchLimit,
-  mergeGalleryRefresh
+  mergeGalleryRefresh,
+  pageWindow
 } from './galleryPaging';
 
 describe('rememberGalleryList', () => {
@@ -59,5 +60,19 @@ describe('resetFetchLimit', () => {
   it('falls back to one page for a nonsense offset', () => {
     expect(resetFetchLimit(Number.NaN)).toBe(GALLERY_PAGE_SIZE);
     expect(resetFetchLimit(-1)).toBe(GALLERY_PAGE_SIZE);
+  });
+});
+
+describe('pageWindow', () => {
+  it('starts a reset from the top, as deep as the kept list went', () => {
+    expect(pageWindow(true, { cachedOffset: 600, loadedOffset: 900, hidden: 3 })).toEqual({ offset: 0, limit: 600 });
+  });
+
+  it('starts a next page after the loaded files, back by the hidden ones', () => {
+    expect(pageWindow(false, { cachedOffset: 0, loadedOffset: 400, hidden: 3 })).toEqual({
+      offset: 397,
+      limit: GALLERY_PAGE_SIZE
+    });
+    expect(pageWindow(false, { cachedOffset: 0, loadedOffset: 1, hidden: 3 }).offset).toBe(0);
   });
 });

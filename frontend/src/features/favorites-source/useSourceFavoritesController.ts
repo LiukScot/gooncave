@@ -1,6 +1,17 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import {
+  canonicalizeSourceKey,
+  credentialPayload,
+  favoritesErrorsOf,
+  favoritesProgressOf,
+  isCredentialReady,
+  progressSegments,
+  toggledKeys,
+  tracked,
+  type FetchState
+} from './sourceFavorites';
 import type { SourceFavoritesSettingsProps } from './SourceFavoritesSettings';
 
 import type {
@@ -25,48 +36,11 @@ import { useSources, useUpdateSourceSettings } from '@/hooks/sources';
 import { queryKeys } from '@/lib/query-keys';
 import { useSettingsUiStore } from '@/stores/settingsUiStore';
 
-type FetchState = { loading: boolean; error: string | null };
-
-interface SourceProgressSegments {
-  matched: number;
-  failed: number;
-  pending: number;
-}
-
 const emptySourceProgress: SourceProgress = {
   total: 0,
   matched: 0,
   failed: 0,
   pending: 0
-};
-
-const normalizeSourceKey = (value: string) => value.trim().toLowerCase();
-
-const canonicalSources: Record<string, string> = {
-  'e621.net': 'e621',
-  'www.e621.net': 'e621',
-  'static1.e621.net': 'e621',
-  'static2.e621.net': 'e621',
-  'static3.e621.net': 'e621',
-  'static4.e621.net': 'e621',
-  'danbooru.donmai.us': 'danbooru',
-  'www.danbooru.donmai.us': 'danbooru'
-};
-
-const canonicalizeSourceKey = (value: string): string => {
-  const key = normalizeSourceKey(value);
-  if (canonicalSources[key]) return canonicalSources[key];
-  if (key.endsWith('.e621.net')) return 'e621';
-  return key;
-};
-
-const isCredentialReady = (
-  provider: CredentialProvider,
-  credential: CredentialSummary | undefined
-): boolean => {
-  if (!credential) return false;
-  if (provider === 'SAUCENAO') return credential.hasApiKey;
-  return Boolean(credential.username) && credential.hasApiKey;
 };
 
 export type SourceFavoritesControllerInput = {
@@ -207,31 +181,9 @@ export function useSourceFavoritesController(
     [sourceSettings.targets]
   );
 
-  const sourceProgressSegments = useMemo((): SourceProgressSegments => {
-    const total = sourceProgress.total;
-    if (!total) return { matched: 0, failed: 0, pending: 0 };
-    const matched = (sourceProgress.matched / total) * 100;
-    const failed = (sourceProgress.failed / total) * 100;
-    return { matched, failed, pending: Math.max(0, 100 - matched - failed) };
-  }, [sourceProgress]);
-
-  const favoritesErrors = useMemo(() => {
-    if (!favoritesSyncStatus?.results?.length) return [];
-    return favoritesSyncStatus.results.flatMap((entry) =>
-      entry.errors.map((error) => `${entry.siteName}: ${error}`)
-    );
-  }, [favoritesSyncStatus]);
-
-  const favoritesProgress = useMemo(() => {
-    const providers = favoritesSyncStatus?.progress?.providers ?? [];
-    const total = providers.reduce((sum, entry) => sum + (entry.total || 0), 0);
-    const processed = providers.reduce(
-      (sum, entry) => sum + Math.min(entry.processed || 0, entry.total || 0),
-      0
-    );
-    if (!total) return null;
-    return Math.min(100, Math.round((processed / total) * 100));
-  }, [favoritesSyncStatus]);
+  const sourceProgressSegments = useMemo(() => progressSegments(sourceProgress), [sourceProgress]);
+  const favoritesErrors = useMemo(() => favoritesErrorsOf(favoritesSyncStatus), [favoritesSyncStatus]);
+  const favoritesProgress = useMemo(() => favoritesProgressOf(favoritesSyncStatus), [favoritesSyncStatus]);
 
   const saveSourceSettings = async (next: SourceSettings) => {
     const displayInitialized =
@@ -241,27 +193,12 @@ export function useSourceFavoritesController(
       targets: next.targets ?? [],
       displayInitialized
     };
-    setSourceState({ loading: true, error: null });
-    try {
-      await updateSourceSettingsMutation.mutateAsync(nextSettings);
-      setSourceState({ loading: false, error: null });
-    } catch (err) {
-      setSourceState({ loading: false, error: (err as Error).message });
-    }
+    await tracked(setSourceState, () => updateSourceSettingsMutation.mutateAsync(nextSettings));
   };
 
   const toggleDisplaySource = (key: string) => {
-    const base = displayFilterActive
-      ? new Set(sourceSettings.display.map(canonicalizeSourceKey))
-      : new Set(sourceKeys);
-    const normalized = canonicalizeSourceKey(key);
-    if (base.has(normalized)) {
-      base.delete(normalized);
-    } else {
-      base.add(normalized);
-    }
     void saveSourceSettings({
-      display: Array.from(base),
+      display: toggledKeys(displayFilterActive ? sourceSettings.display : sourceKeys, key),
       targets: sourceSettings.targets,
       displayInitialized: true
     });
@@ -269,16 +206,9 @@ export function useSourceFavoritesController(
 
   const toggleTargetSource = (key: string) => {
     if (!canTargetSource(key)) return;
-    const base = new Set(sourceSettings.targets.map(canonicalizeSourceKey));
-    const normalized = canonicalizeSourceKey(key);
-    if (base.has(normalized)) {
-      base.delete(normalized);
-    } else {
-      base.add(normalized);
-    }
     void saveSourceSettings({
       display: sourceSettings.display,
-      targets: Array.from(base)
+      targets: toggledKeys(sourceSettings.targets, key)
     });
   };
 
@@ -296,25 +226,11 @@ export function useSourceFavoritesController(
     void saveSourceSettings({ display: sourceSettings.display, targets: next });
   };
 
-  const runFavoritesSync = async (deleteMissing: boolean): Promise<void> => {
-    setFavoritesSyncState({ loading: true, error: null });
-    try {
-      await syncFavoritesMutation.mutateAsync({ deleteMissing });
-      setFavoritesSyncState({ loading: false, error: null });
-    } catch (err) {
-      setFavoritesSyncState({ loading: false, error: (err as Error).message });
-    }
-  };
+  const runFavoritesSync = (deleteMissing: boolean): Promise<void> =>
+    tracked(setFavoritesSyncState, () => syncFavoritesMutation.mutateAsync({ deleteMissing }));
 
-  const cancelFavoritesSync = async (): Promise<void> => {
-    setFavoritesSyncState({ loading: true, error: null });
-    try {
-      await cancelFavoritesMutation.mutateAsync();
-      setFavoritesSyncState({ loading: false, error: null });
-    } catch (err) {
-      setFavoritesSyncState({ loading: false, error: (err as Error).message });
-    }
-  };
+  const cancelFavoritesSync = (): Promise<void> =>
+    tracked(setFavoritesSyncState, () => cancelFavoritesMutation.mutateAsync());
 
   const updateCredentialInput = (
     provider: CredentialProvider,
@@ -327,68 +243,33 @@ export function useSourceFavoritesController(
     }));
   };
 
-  const saveCredential = async (
-    provider: CredentialProvider
-  ): Promise<void> => {
+  const saveCredential = async (provider: CredentialProvider): Promise<void> => {
     setCredentialLastProvider(provider);
-    setCredentialsState({ loading: true, error: null });
-    try {
-      const inputEntry = credentialInputs[provider];
-      const username = inputEntry.username.trim();
-      const apiKey = inputEntry.apiKey.trim();
-      const payload: {
-        provider: CredentialProvider;
-        username?: string;
-        apiKey?: string;
-      } = { provider };
-      if (provider !== 'SAUCENAO' && username) {
-        payload.username = username;
-      }
-      if (apiKey) {
-        payload.apiKey = apiKey;
-      }
-      if (!payload.username && !payload.apiKey) {
-        setCredentialsState({ loading: false, error: null });
-        return;
-      }
+    const payload = credentialPayload(provider, credentialInputs[provider]);
+    if (!payload) {
+      setCredentialsState({ loading: false, error: null });
+      return;
+    }
+    await tracked(setCredentialsState, async () => {
       const updated = await updateCredentialMutation.mutateAsync(payload);
       setCredentialInputs((prev) => ({
         ...prev,
         [provider]: {
-          username:
-            provider === 'SAUCENAO'
-              ? ''
-              : (updated.username ?? prev[provider].username),
+          username: provider === 'SAUCENAO' ? '' : (updated.username ?? prev[provider].username),
           apiKey: ''
         }
       }));
       setCredentialExpanded((prev) => ({ ...prev, [provider]: false }));
-      setCredentialsState({ loading: false, error: null });
-    } catch (err) {
-      setCredentialsState({ loading: false, error: (err as Error).message });
-    }
+    });
   };
 
-  const logoutCredential = async (
-    provider: CredentialProvider
-  ): Promise<void> => {
+  const logoutCredential = async (provider: CredentialProvider): Promise<void> => {
     setCredentialLastProvider(provider);
-    setCredentialsState({ loading: true, error: null });
-    try {
-      await updateCredentialMutation.mutateAsync({
-        provider,
-        username: '',
-        apiKey: ''
-      });
-      setCredentialInputs((prev) => ({
-        ...prev,
-        [provider]: { username: '', apiKey: '' }
-      }));
+    await tracked(setCredentialsState, async () => {
+      await updateCredentialMutation.mutateAsync({ provider, username: '', apiKey: '' });
+      setCredentialInputs((prev) => ({ ...prev, [provider]: { username: '', apiKey: '' } }));
       setCredentialExpanded((prev) => ({ ...prev, [provider]: false }));
-      setCredentialsState({ loading: false, error: null });
-    } catch (err) {
-      setCredentialsState({ loading: false, error: (err as Error).message });
-    }
+    });
   };
 
   const sourceSettingsProps: SourceFavoritesSettingsProps = {

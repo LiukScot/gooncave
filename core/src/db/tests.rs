@@ -1,0 +1,202 @@
+use super::*;
+
+#[tokio::test]
+async fn a_slow_read_does_not_hold_up_other_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    let (started, running) = tokio::sync::oneshot::channel();
+    let slow = tokio::spawn({
+        let db = db.clone();
+        async move {
+            db.read(move |_| {
+                started.send(()).unwrap();
+                finished.recv().unwrap();
+                Ok(())
+            })
+            .await
+        }
+    });
+    running.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), db.call(|_| Ok(())))
+        .await
+        .expect("a request waited for the slow read")
+        .unwrap();
+    finish.send(()).unwrap();
+    slow.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_read_sees_the_library_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    db.call(|c| {
+        c.execute_batch(
+            "INSERT INTO folders (id, path, type, created_at, updated_at, status, user_id)
+                 VALUES ('here', '/here', 'LOCAL', '', '', 'ACTIVE', 'device-owner');
+                 INSERT INTO active_library_folders (id) VALUES ('here');",
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let ids: i64 = db
+        .read(|c| Ok(c.query_row("SELECT count(*) FROM library_folders", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(ids, 1);
+}
+
+#[test]
+fn migrations_are_atomic_and_detect_changed_sql() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    assert!(migrate(
+        &mut connection,
+        &[
+            ("a", "CREATE TABLE example (id INTEGER);"),
+            ("b", "invalid SQL;")
+        ]
+    )
+    .is_err());
+    assert!(connection.prepare("SELECT * FROM example").is_err());
+    migrate(
+        &mut connection,
+        &[("a", "CREATE TABLE example (id INTEGER);")],
+    )
+    .unwrap();
+    migrate(
+        &mut connection,
+        &[("a", "CREATE TABLE example (id INTEGER);")],
+    )
+    .unwrap();
+    assert!(migrate(&mut connection, &[("a", "CREATE TABLE example (id TEXT);")]).is_err());
+}
+
+#[test]
+fn removed_favorites_keep_their_time_and_tell_a_return_from_a_leftover_link() {
+    let position = MIGRATIONS
+        .iter()
+        .position(|(name, _)| name.starts_with("0043_"))
+        .unwrap();
+    let mut connection = Connection::open_in_memory().unwrap();
+    migrate(&mut connection, &MIGRATIONS[..position]).unwrap();
+    connection.execute_batch("
+            INSERT INTO users (id, username, password_hash, library_root, created_at, updated_at) VALUES ('u', 'u', '', '/', '', '');
+            INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
+              VALUES ('site', 'u', 'e621', 'e621', 'https://e621.net', 1, 'E621', 1, 0, '', '');
+            INSERT INTO declined_favorites (user_id, site_id, remote_id, declined_at) VALUES
+              ('u', 'site', '1', '2026-02-01'), ('u', 'site', '2', '2026-02-01'), ('u', 'site', '3', '2026-02-01');
+            INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at) VALUES
+              ('u', 'E621', '2', '/2.png', '2026-01-01', '2026-03-01'), ('u', 'E621', '3', '/3.png', '2026-03-01', '2026-03-01');
+        ").unwrap();
+    migrate(&mut connection, MIGRATIONS).unwrap();
+    let choices: String = connection
+        .query_row(
+            "SELECT group_concat(remote_id || ' ' || choice || ' ' || changed_at, ', ')
+                 FROM (SELECT * FROM favorite_choices ORDER BY remote_id)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        choices,
+        "1 removed 2026-02-01, 2 removed 2026-02-01, 3 refavorited 2026-02-01"
+    );
+}
+
+#[test]
+fn tags_from_far_fluffle_matches_are_removed_unless_a_trusted_match_backs_them() {
+    let position = MIGRATIONS
+        .iter()
+        .position(|(name, _)| name.starts_with("0025_"))
+        .unwrap();
+    let (before, repair) = MIGRATIONS.split_at(position);
+    let mut connection = Connection::open_in_memory().unwrap();
+    migrate(&mut connection, before).unwrap();
+    connection
+            .execute(
+                "INSERT INTO folders (id, path, type, created_at, updated_at, status) VALUES ('f', '/', 'LOCAL', '', '', 'ACTIVE')",
+                [],
+            )
+            .unwrap();
+    for id in ["far", "close", "backed"] {
+        connection
+                .execute(
+                    "INSERT INTO files (id, folder_id, location_type, path, size_bytes, mtime, sha256, media_type, created_at, updated_at)
+                     VALUES (?1, 'f', 'LOCAL', ?1, 1, '', '', 'IMAGE', '', '')",
+                    [id],
+                )
+                .unwrap();
+    }
+    let run = |file: &str, provider: &str, results: &str| {
+        connection
+                .execute(
+                    "INSERT INTO provider_runs (id, file_id, provider, status, cached_hit, results, created_at)
+                     VALUES (?1, ?2, ?3, 'COMPLETED', 0, ?4, '')",
+                    params![format!("{file}{provider}"), file, provider, results],
+                )
+                .unwrap();
+    };
+    let far = r#"[{"sourceUrl":"https://e621.net/posts/9","score":100.0,"distance":0.97}]"#;
+    run("far", "FLUFFLE", far);
+    run(
+        "close",
+        "FLUFFLE",
+        r#"[{"sourceUrl":"https://e621.net/posts/9","score":100.0,"distance":0.01}]"#,
+    );
+    run("backed", "FLUFFLE", far);
+    run(
+        "backed",
+        "SAUCENAO",
+        r#"[{"sourceUrl":"https://e621.net/posts/9","score":96.0}]"#,
+    );
+    for id in ["far", "close", "backed"] {
+        for (tag, source, url) in [
+            ("undertale", "E621", Some("https://e621.net/posts/9")),
+            ("text", "WD14", None),
+        ] {
+            connection
+                    .execute(
+                        "INSERT INTO file_tags (file_id, tag, category, source, source_url, created_at, updated_at)
+                         VALUES (?1, ?2, 'general', ?3, ?4, '', '')",
+                        params![id, tag, source, url],
+                    )
+                    .unwrap();
+        }
+        connection
+                .execute(
+                    "INSERT INTO file_post_relations (file_id, source, remote_id, has_children, updated_at) VALUES (?1, 'E621', '9', 0, '')",
+                    [id],
+                )
+                .unwrap();
+    }
+
+    migrate(&mut connection, MIGRATIONS).unwrap();
+    assert!(!repair.is_empty());
+
+    let tags = |id: &str| -> Vec<String> {
+        let mut statement = connection
+            .prepare("SELECT tag FROM file_tags WHERE file_id = ?1 ORDER BY tag")
+            .unwrap();
+        statement
+            .query_map([id], |row| row.get(0))
+            .unwrap()
+            .map(|tag| tag.unwrap())
+            .collect()
+    };
+    let relations = |id: &str| -> i64 {
+        connection
+            .query_row(
+                "SELECT COUNT(*) FROM file_post_relations WHERE file_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(tags("far"), vec!["text"]);
+    assert_eq!(relations("far"), 0);
+    assert_eq!(tags("close"), vec!["text", "undertale"]);
+    assert_eq!(relations("close"), 1);
+    assert_eq!(tags("backed"), vec!["text", "undertale"]);
+    assert_eq!(relations("backed"), 1);
+}

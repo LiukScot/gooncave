@@ -54,6 +54,33 @@ export type ExploreSnapshot = {
   scrollY: number;
 };
 
+/** The search on screen as a snapshot key: everything a reload depends on, and nothing else. */
+export const exploreSearchKey = (search: {
+  tagQuery: string;
+  sort: ExploreSort;
+  popularWindow: ExploreWindow;
+  popularDate: string;
+  activeSiteKey: string;
+  subscriptionKey: string;
+  unreadOnly: boolean;
+  stackDuplicates: boolean;
+  favoriteEveryMatchedCopy: boolean;
+  historyTags: string;
+  historyPeriod: ExploreWindow;
+}): string =>
+  [
+    search.tagQuery,
+    search.sort,
+    search.popularWindow,
+    search.popularDate,
+    search.activeSiteKey,
+    search.subscriptionKey,
+    search.unreadOnly ? 'unread' : 'all',
+    search.stackDuplicates ? 'stacked' : 'separate',
+    search.favoriteEveryMatchedCopy ? 'favorite-matches' : 'leave-matches',
+    search.sort === 'history' ? `${search.historyTags}\u0001${search.historyPeriod}` : ''
+  ].join('\u0000');
+
 let snapshot: ExploreSnapshot | null = null;
 // Kept apart from the results: a search with nothing to show (still loading,
 // no matches, an empty Subscribed feed) is still the one to come back to.

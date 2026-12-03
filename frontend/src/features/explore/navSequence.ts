@@ -1,4 +1,4 @@
-import type { ExplorePost } from '@/api';
+import { LIBRARY_SITE_ID, type ExplorePost } from '@/api';
 
 /** Identity of a post across sites: two boorus reuse the same numbers. */
 export const explorePostKey = (
@@ -45,4 +45,39 @@ export const relativeStep = (
   if (targetIndex < 0) return null;
   if (targetIndex < loadedLength) return targetIndex;
   return delta > 0 && hasMore ? 'load-next' : null;
+};
+
+type PoolKeys = { siteId: string; postIds: readonly string[] } | null;
+
+/**
+ * The keys a sequence steps through, and the group each loaded copy stands in. A pool steps page
+ * by page; the results step from group to group, passing over Gallery files in History, which
+ * open in the Gallery.
+ */
+export const sequenceKeys = (
+  pool: PoolKeys,
+  stacks: readonly ExplorePost[][]
+): { navKeys: string[]; groupKeyOf: Map<string, string> } => {
+  const groupKeyOf = new Map<string, string>();
+  if (pool) {
+    return { navKeys: pool.postIds.map((id) => `${pool.siteId}:${id}`), groupKeyOf };
+  }
+  const navKeys: string[] = [];
+  for (const members of stacks) {
+    const head = explorePostKey(members[0]);
+    if (members[0].siteId !== LIBRARY_SITE_ID) navKeys.push(head);
+    for (const member of members) groupKeyOf.set(explorePostKey(member), head);
+  }
+  return { navKeys, groupKeyOf };
+};
+
+/** The first group, in grid order, whose head came in with `loaded`: where a step past the end lands. */
+export const firstLoadedHead = (
+  stacks: readonly ExplorePost[][],
+  loaded: readonly ExplorePost[]
+): ExplorePost | undefined => {
+  const loadedKeys = new Set(loaded.map(explorePostKey));
+  return stacks
+    .map((members) => members[0])
+    .find((head) => head.siteId !== LIBRARY_SITE_ID && loadedKeys.has(explorePostKey(head)));
 };
