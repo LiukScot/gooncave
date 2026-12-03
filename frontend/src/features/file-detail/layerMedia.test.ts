@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 
-import { fileLayerMedia, layerClass, mediaWrapClass, mediaWrapStyle } from './detailLayer';
+import { fileLayerMedia, layerClass, mediaWrapClass, mediaWrapStyle } from './layerMedia';
 
 import { API_BASE, type FileItem } from '@/api';
 

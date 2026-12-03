@@ -2,7 +2,6 @@ import { ChevronLeft } from 'lucide-react';
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { fileLayerMedia } from './detailLayer';
 import { DetailFrame, type DetailFrameSwipe, DetailLayer, EmptyLayer, FileInfoSection, OpenItemSections } from './DetailLayer';
 import {
   FileInfoList,
@@ -13,6 +12,7 @@ import {
 import type { FetchState, PreviewSections, ProviderHighlight, ProviderMeta, TagEntry, TagGroup } from './fileDetailTypes';
 import { FileMoreMenu } from './FileMoreMenu';
 import { FileTagsSection } from './FileTagsSection';
+import { fileLayerMedia } from './layerMedia';
 import { SourcesDialog } from './SourcesDialog';
 import { useFileSourceText } from './SourceTextSection';
 import { NavArrows, StarOverlay, StarUndo } from './StarControls';

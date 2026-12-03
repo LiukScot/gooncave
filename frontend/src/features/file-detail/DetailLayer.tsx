@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { layerClass, type LayerMedia, mediaWrapClass, mediaWrapStyle } from './detailLayer';
+import { layerClass, type LayerMedia, mediaWrapClass, mediaWrapStyle } from './layerMedia';
 import { PhoneActions } from './PhoneActions';
 import { RelatedPostsSection } from './RelatedPostsSection';
 import { SourceTextSection } from './SourceTextSection';

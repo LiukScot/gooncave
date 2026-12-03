@@ -5,7 +5,7 @@ import { cssImageUrl, isVideoUrl } from './exploreMedia';
 import { RemoteImage } from './RemoteImage';
 
 import type { ExplorePost } from '@/api';
-import type { LayerMedia } from '@/features/file-detail/detailLayer';
+import type { LayerMedia } from '@/features/file-detail/layerMedia';
 import type { NeighbourPreview } from '@/stores/exploreUiStore';
 
 /**
