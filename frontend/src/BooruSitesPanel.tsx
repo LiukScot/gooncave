@@ -1,12 +1,7 @@
 import { useCallback, useState } from 'react';
 import { toast } from 'sonner';
 
-import {
-  api,
-  type BooruCredentialSchema,
-  type BooruEngineType,
-  type BooruSite
-} from './api';
+import { api, type BooruSite } from './api';
 
 import { useChoose, useConfirm } from '@/components/confirm-dialog';
 import { AddBooruSiteForm } from '@/features/booru-sites/BooruSiteForms';
@@ -23,6 +18,7 @@ import type { BooruCredentialUpdatePayload } from '@/features/booru-sites/formSc
 import { askSiteRemoval } from '@/features/booru-sites/siteRemoval';
 import { SiteSuggestions, type SuggestionPreset } from '@/features/booru-sites/SiteSuggestions';
 import { moved, siteTestLines } from '@/features/booru-sites/siteTest';
+import type { SitePrefill } from '@/features/booru-sites/useEngineDetection';
 import {
   useBooruEngineCatalog,
   useBooruSites,
@@ -87,13 +83,7 @@ export const BooruSitesPanel = ({
     null;
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, SiteTestLine[]>>({});
-  const [formPrefill, setFormPrefill] = useState<{
-    name: string;
-    baseUrl: string;
-    engine: BooruEngineType;
-    credentialSchema: BooruCredentialSchema;
-    supportsSessionCookie: boolean;
-  } | null>(null);
+  const [formPrefill, setFormPrefill] = useState<SitePrefill | null>(null);
   const [showAddSiteForm, setShowAddSiteForm] = useState(!showSuggestions);
   const [addFormInstance, setAddFormInstance] = useState(0);
 
