@@ -36,7 +36,8 @@ type BooruSiteCredentialFormProps = {
   onDelete: () => void;
 };
 
-function CookieField({
+/** A stored secret: a password field, `· saved` with a clear button once one is stored. */
+function SecretField({
   className,
   id,
   label,
@@ -74,7 +75,7 @@ function CookieField({
         {saved ? (
           <button
             type="button"
-            className="btn btn-link btn-sm p-0 ml-2 align-baseline text-destructive"
+            className="btn btn-link btn-sm p-0 align-baseline text-destructive"
             aria-label={clearLabel}
             onClick={onClear}
             disabled={loading}
@@ -303,43 +304,22 @@ export function BooruSiteCredentialForm({
         ? usernameField('col-md-4')
         : null}
       {fields.apiKey ? (
-        <div className="col-md-4">
-          <div className="flex items-center gap-2 mb-1">
-            <label
-              className="form-label text-sm mb-0 text-muted-foreground"
-              htmlFor={apiKeyId}
-            >
-              {fields.apiKeyLabel}
-              {site.hasApiKey ? (
-                <span className="text-muted-foreground"> · saved</span>
-              ) : null}
-            </label>
-            {site.hasApiKey ? (
-              <button
-                type="button"
-                className="btn btn-link btn-sm p-0 align-baseline text-destructive"
-                aria-label={`Clear the saved ${fields.apiKeyLabel.toLowerCase()}`}
-                onClick={() => clearSecret('apiKey')}
-                disabled={loading}
-              >
-                clear
-              </button>
-            ) : null}
-            {keyHelp ? <HelpPopover text={keyHelp} /> : null}
-          </div>
-          <input
-            id={apiKeyId}
-            type="password"
-            className="form-control form-control-sm bg-background text-foreground border-secondary"
-            placeholder={site.hasApiKey ? '••••••••' : ''}
-            {...register('apiKey')}
-          />
-        </div>
+        <SecretField
+          className="col-md-4"
+          id={apiKeyId}
+          label={fields.apiKeyLabel}
+          clearLabel={`Clear the saved ${fields.apiKeyLabel.toLowerCase()}`}
+          saved={site.hasApiKey}
+          loading={loading}
+          help={keyHelp ?? undefined}
+          registration={register('apiKey')}
+          onClear={() => clearSecret('apiKey')}
+        />
       ) : null}
       {signInOnly ? null : site.engine === 'furaffinity' ? (
         <div className="col-12 credential-fields">
           {fields.username ? usernameField('credential-username') : null}
-          <CookieField
+          <SecretField
             id={cookieAId}
             label="Cookie a"
             clearLabel="Clear the saved cookies a and b"
@@ -350,7 +330,7 @@ export function BooruSiteCredentialForm({
             registration={register('cookieA')}
             onClear={() => clearSecret('sessionCookie')}
           />
-          <CookieField
+          <SecretField
             id={cookieBId}
             label="Cookie b"
             clearLabel="Clear the saved cookies a and b"
@@ -362,7 +342,7 @@ export function BooruSiteCredentialForm({
           />
         </div>
       ) : site.engineSupportsSessionCookie && !onSignIn ? (
-        <CookieField
+        <SecretField
           className="col-md-8"
           id={sessionCookieId}
           label="Session cookie"
