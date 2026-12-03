@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from '@tanstack/react-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useState } from 'react';
 
 import { readExploreQuery } from './exploreSnapshot';
 import { explorePostKey } from './navSequence';
@@ -7,6 +7,7 @@ import { shiftAnchor, todayIso } from './popularPeriod';
 import { stackDuplicates } from './stackDuplicates';
 import { useDisabledSites } from './useDisabledSites';
 import { useExploreDetailRoute } from './useExploreDetailRoute';
+import { useExploreHiddenTags } from './useExploreHiddenTags';
 import { useExplorePostActions } from './useExplorePostActions';
 import { useExploreResults } from './useExploreResults';
 import { useExploreSearch } from './useExploreSearch';
@@ -23,7 +24,6 @@ import {
   type ExploreWindow
 } from '@/api';
 import { appendTagTerm } from '@/features/library/tagInputTokens';
-import { exploreBlacklist } from '@/features/settings/blacklist';
 import {
   EXPLORE_SCROLL_KEY,
   moveListAnchor,
@@ -31,10 +31,7 @@ import {
 } from '@/features/shell/windowScroll';
 import { useDeviceProfile } from '@/hooks/device';
 import { useDuplicateSettings } from '@/hooks/duplicates';
-import {
-  useBlacklistSettings,
-  useExtraSettings
-} from '@/hooks/settings';
+import { useExtraSettings } from '@/hooks/settings';
 import { useExploreUiStore } from '@/stores/exploreUiStore';
 
 export { explorePostKey };
@@ -46,7 +43,6 @@ export function useExploreController({
   /** The page of the menu on screen: a feed of its own, or Explore's search. */
   feed?: ExploreFeed;
 } = {}) {
-  const blacklist = useBlacklistSettings();
   const capabilities = useDeviceProfile().data?.capabilities;
   const duplicatesAvailable = capabilities?.duplicates !== false;
   const duplicateSettings = useDuplicateSettings({ enabled: duplicatesAvailable });
@@ -121,30 +117,13 @@ export function useExploreController({
     subscriptionsLoaded,
     subscriptionsLoading
   } = useExploreSites({ sort, tagQuery, disabledSiteIds });
+  const hidden = useExploreHiddenTags(sort === 'subscribed', tagQuery);
   const sitesReady =
     sitesLoaded &&
-    blacklist.loaded &&
+    hidden.loaded &&
     (!duplicatesAvailable || duplicateSettings.isFetched) &&
     (sort !== 'subscribed' || subscriptionsLoaded);
 
-  /**
-   * Blacklisted tags for the search on screen. Explore filters on the client
-   * because the results already carry their tags, and because the boorus cap
-   * how many terms one query may hold.
-   */
-  const { applyToExplore, applyToSubscriptions } = blacklist;
-  const hiddenTags = useMemo(
-    () =>
-      new Set(
-        exploreBlacklist(
-          { tags: blacklist.tags, applyToExplore, applyToSubscriptions },
-          sort === 'subscribed',
-          tagQuery
-        )
-      ),
-    // The settings object is new on every render; its fields are not.
-    [applyToExplore, applyToSubscriptions, blacklist.tags, sort, tagQuery]
-  );
 
   const favoriteEveryMatchedCopy =
     duplicateSettings.data?.enabled === true &&
@@ -201,7 +180,7 @@ export function useExploreController({
     favoriteEveryMatchedCopy,
     historyTags: history.historyTags,
     historyPeriod: history.historyPeriod,
-    hiddenTags,
+    hiddenTags: hidden.tags,
     siteById,
     sitesReady,
     forgetAutomaticFavorites,
