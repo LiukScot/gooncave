@@ -39,8 +39,8 @@ const buttonLabelled = (label: string) =>
 const image = (id: string) =>
   ({ id, path: '/library/a.png', mediaType: 'IMAGE' }) as unknown as FileItem;
 
-/** Renders the controller on an empty gallery. */
-const renderController = () => {
+/** Renders the controller, on an empty gallery unless `overrides` says otherwise. */
+const renderController = (overrides: Partial<Parameters<typeof useFileDetailController>[0]> = {}) => {
   let ctl: FileDetailControllerOutput | null = null;
   const gallery = { files: [], currentIndex: -1, goRelative: () => {} };
   const sourceSettings = { display: [], targets: ['E621'] };
@@ -53,7 +53,8 @@ const renderController = () => {
       onClose: () => {},
       onFileDeleted: () => {},
       onDeleteSent: () => {},
-      onFileRestored: () => {}
+      onFileRestored: () => {},
+      ...overrides
     });
     return null;
   }
@@ -610,4 +611,49 @@ it('shows the arrows for a moment after each file opens', () => {
   expect(peek).toBe(false);
   act(() => peekRoot.unmount());
   vi.useRealTimers();
+});
+
+it('moves, toggles fullscreen and closes from the keys and the panel', () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ sites: [], tags: [], providers: [] })));
+  const goRelative = vi.fn();
+  const onFullscreenChange = vi.fn();
+  const onClose = vi.fn();
+  const files = [image('a'), image('b')];
+  const { current } = renderController({
+    gallery: { files, currentIndex: 0, goRelative },
+    onFullscreenChange,
+    onClose
+  });
+  act(() => current().openFile(files[0]));
+  const press = (key: string) => act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key })); });
+
+  press('ArrowRight');
+  press('ArrowLeft');
+  act(() => current().panelProps.onGoRelative(1));
+  expect(goRelative.mock.calls).toEqual([[1], [-1], [1]]);
+  press('f');
+  act(() => current().panelProps.onToggleFullscreen());
+  expect(onFullscreenChange.mock.calls).toEqual([[true], [true]]);
+
+  press('Escape');
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(current().selectedFile).toBeNull();
+
+  // A close that follows a navigation already under way leaves the route alone.
+  act(() => current().openFile(files[1]));
+  act(() => current().closeFile({ syncUrl: false }));
+  expect(current().selectedFile).toBeNull();
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it('leaves fullscreen on Escape before it closes the file', () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ sites: [], tags: [], providers: [] })));
+  const onFullscreenChange = vi.fn();
+  const onClose = vi.fn();
+  const { current } = renderController({ mediaFullscreen: true, onFullscreenChange, onClose });
+  act(() => current().openFile(image('a')));
+  act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+  expect(onFullscreenChange).toHaveBeenCalledWith(false);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(current().selectedFile).not.toBeNull();
 });
