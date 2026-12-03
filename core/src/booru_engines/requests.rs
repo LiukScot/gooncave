@@ -156,70 +156,49 @@ pub(super) async fn gel_window(t: &Transport, site: &Site, s: &Search) -> Result
 pub(crate) fn pages_by_id(site: &Site) -> bool {
     matches!(site.engine.as_str(), "e621" | "danbooru" | "gelbooru")
 }
-/// The tags that ask the site for `s.sort` over its period.
+/// The tags that ask the site for `s.sort` over its period. Hot on Moebooru and Szurubooru is
+/// their best scored over the last day.
 pub(super) async fn sort_tags(
     t: &Transport,
     site: &Site,
     s: &Search,
     period: Option<(Date, Date)>,
 ) -> Result<Vec<String>> {
-    let mut tags = Vec::new();
-    if s.sort == "hot" {
-        match site.engine.as_str() {
-            "e621" | "danbooru" => tags.push("order:rank".into()),
-            "sankaku" => tags.push("order:popular".into()),
-            "moebooru" | "szurubooru" => {
-                tags.push(
-                    if site.engine == "moebooru" {
-                        "order:score"
-                    } else {
-                        "sort:score"
-                    }
-                    .into(),
-                );
-                let today = OffsetDateTime::now_utc().date();
-                tags.push(if site.engine == "moebooru" {
-                    date_tag(today - time::Duration::days(1), today)
-                } else {
-                    format!("creation-time:{}..{today}", today - time::Duration::days(1))
-                });
-            }
-            "gelbooru" => {
-                tags.push("sort:score".into());
-                tags.extend(gel_window(t, site, s).await?);
-            }
-            _ => {}
+    let engine = site.engine.as_str();
+    Ok(match (s.sort.as_str(), engine) {
+        ("hot", "e621" | "danbooru") => vec!["order:rank".into()],
+        ("hot", "sankaku") => vec!["order:popular".into()],
+        ("hot", "moebooru" | "szurubooru") => {
+            let today = OffsetDateTime::now_utc().date();
+            best_scored(engine, Some((today - time::Duration::days(1), today)))
         }
-    }
-    if s.sort == "popular" {
-        match site.engine.as_str() {
-            "e621" | "danbooru" | "moebooru" | "sankaku" => {
-                tags.push(
-                    if site.engine == "sankaku" {
-                        "order:popular"
-                    } else {
-                        "order:score"
-                    }
-                    .into(),
-                );
-                if let Some((a, b)) = period {
-                    tags.push(date_tag(a, b));
-                }
-            }
-            "szurubooru" => {
-                tags.push("sort:score".into());
-                if let Some((a, b)) = period {
-                    tags.push(format!("creation-time:{a}..{b}"));
-                }
-            }
-            "gelbooru" => {
-                tags.push("sort:score".into());
-                tags.extend(gel_window(t, site, s).await?);
-            }
-            _ => {}
+        ("popular", "e621" | "danbooru" | "moebooru" | "sankaku" | "szurubooru") => {
+            best_scored(engine, period)
         }
+        ("hot" | "popular", "gelbooru") => {
+            let mut tags = vec!["sort:score".into()];
+            tags.extend(gel_window(t, site, s).await?);
+            tags
+        }
+        _ => Vec::new(),
+    })
+}
+/// An engine's own words for its best scored posts, within `period` when there is one.
+fn best_scored(engine: &str, period: Option<(Date, Date)>) -> Vec<String> {
+    let order = match engine {
+        "sankaku" => "order:popular",
+        "szurubooru" => "sort:score",
+        _ => "order:score",
+    };
+    let mut tags = vec![order.to_owned()];
+    if let Some((a, b)) = period {
+        tags.push(if engine == "szurubooru" {
+            format!("creation-time:{a}..{b}")
+        } else {
+            date_tag(a, b)
+        });
     }
-    Ok(tags)
+    tags
 }
 pub(super) fn moebooru_categories(post: &mut Value, response: &Value) -> Result<()> {
     if let Some(metadata) = response.get("tags") {
