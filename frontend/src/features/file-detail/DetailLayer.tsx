@@ -13,6 +13,9 @@ import { useShowsSection } from '@/stores/appearanceStore';
 
 type Direction = 'prev' | 'next' | null;
 
+/** What the frame needs of the swipe (`useDetailSwipe`). */
+export type DetailFrameSwipe = Pick<DetailSwipe, 'frameRef' | 'offset' | 'transitioning' | 'onTouchStart' | 'onTouchEnd'>;
+
 /**
  * The frame around the detail track, for a Gallery file or an Explore post: the overlay's pointer
  * watch, the swipe's touches and the three panels sliding together. `children` sit outside the
@@ -27,10 +30,7 @@ export function DetailFrame({
   children
 }: {
   overlay: ReturnType<typeof useDetailMedia>['overlay'];
-  swipe: Pick<DetailSwipe, 'offset' | 'transitioning' | 'onTouchStart'> & {
-    frameRef: React.Ref<HTMLDivElement>;
-    onTouchEnd: React.TouchEventHandler<HTMLDivElement>;
-  };
+  swipe: DetailFrameSwipe;
   fullscreen: boolean;
   video: boolean;
   /** The previous, open and next panels, in that order. */

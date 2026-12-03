@@ -125,7 +125,7 @@ it('marks the frame with what it is showing and slides the three panels together
   render(
     <DetailFrame
       overlay={overlay({ active: true })}
-      swipe={{ frameRef: null, offset: -40, transitioning: true, onTouchStart: () => {}, onTouchEnd }}
+      swipe={{ frameRef: { current: null }, offset: -40, transitioning: true, onTouchStart: () => {}, onTouchEnd }}
       fullscreen
       video
       layers={[<i key="p" data-l="prev" />, <i key="o" data-l="open" />, <i key="n" data-l="next" />]}
@@ -150,7 +150,7 @@ it('is a plain frame while nothing is sliding', () => {
   render(
     <DetailFrame
       overlay={overlay({ dismissed: true })}
-      swipe={{ frameRef: null, offset: 0, transitioning: false, onTouchStart: () => {}, onTouchEnd: () => {} }}
+      swipe={{ frameRef: { current: null }, offset: 0, transitioning: false, onTouchStart: () => {}, onTouchEnd: () => {} }}
       fullscreen={false}
       video={false}
       layers={[null, <i key="o" />, null]}

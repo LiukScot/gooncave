@@ -3,30 +3,26 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { Props as FileDetailPanelProps } from './FileDetailPanel';
 import type { FetchState, TagEntry } from './fileDetailTypes';
-import { buildTagGroups, buildTagSourceSummary } from './sections';
 import { canShareFiles, shareOrDownloadFile } from './share';
 import { formatStarCooldown, useNow } from './star';
 import { useDetailKeyboard } from './useDetailKeyboard';
 import { useBodyScrollLock, useDetailSwipe } from './useDetailSwipe';
 import { useFileMedia } from './useFileMedia';
 import { useFileSources } from './useFileSources';
-import { useFileTagActions, useSelectFileTag } from './useFileTagActions';
+import { useSelectFileTag } from './useFileTagActions';
 import { useNeighbourSections } from './useNeighbourSections';
+import { useOpenFileTags } from './useOpenFileTags';
 import { usePendingDelete } from './usePendingDelete';
 import { usePendingStar } from './usePendingStar';
 
 import {
   api,
-  type FavoriteSourceLink,
   type FileItem,
-  type FileTag,
   type SourceSettings
 } from '@/api';
-import { notifyActionError } from '@/features/explore/actionToast';
 import { useBooruSites } from '@/hooks/booru-sites';
 import { useDeviceProfile } from '@/hooks/device';
 import { useExtraSettings } from '@/hooks/settings';
-import { useFileTags } from '@/hooks/tags';
 import { basenameFromPath } from '@/lib/format';
 import { queryKeys } from '@/lib/query-keys';
 import { transitionView } from '@/lib/viewTransitions';
@@ -35,9 +31,6 @@ import { transitionView } from '@/lib/viewTransitions';
 const shareSupported = canShareFiles();
 
 const IDLE: FetchState = { loading: false, error: null };
-const NO_TAGS: FileTag[] = [];
-const NO_IMPLIED_TAGS: string[] = [];
-const NO_FAVORITE_SOURCES: FavoriteSourceLink[] = [];
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -136,22 +129,7 @@ export function useFileDetailController(
 
   const [selectedFile, setSelectedFile] = useState<FileItem | null>(null);
   const [shareState, setShareState] = useState<FetchState>(IDLE);
-  // --- provider & tags data ------------------------------------------------
-  // Each comes from the open file's own query: what the neighbours already loaded shows in the
-  // render where the file changes, and a late answer about another file cannot show here.
   const selectedId = selectedFile?.id ?? null;
-  const tagsQuery = useFileTags(selectedId);
-  const tagsError = tagsQuery.error;
-  useEffect(() => {
-    if (tagsError) notifyActionError('Could not update the tags', tagsError);
-  }, [tagsError]);
-  const fileTags = tagsQuery.data?.tags ?? NO_TAGS;
-  const impliedTags = tagsQuery.data?.implied ?? NO_IMPLIED_TAGS;
-  const favoriteSources = tagsQuery.data?.favoriteSources;
-  const favoriteSourceLinks = tagsQuery.data?.favoriteSourceLinks ?? NO_FAVORITE_SOURCES;
-  const tagActions = useFileTagActions(selectedId);
-  // A refetch behind tags that are already on screen is not "updating".
-  const tagsLoading = tagsQuery.isLoading || tagActions.tagActionLoading;
 
   const currentVideoRef = useRef<HTMLVideoElement | null>(null);
   const { hasPrev, hasNext, prevLoadedFile, nextLoadedFile } = galleryNeighbours(
@@ -205,16 +183,8 @@ export function useFileDetailController(
     [booruSitesQuery.data]
   );
 
-  // ---------------------------------------------------------------------------
-  // Tag groups (derived from fileTags)
-  // ---------------------------------------------------------------------------
-
-  const tagGroups = useMemo(() => buildTagGroups(fileTags), [fileTags]);
-
-  const tagSourceSummary = useMemo(
-    () => buildTagSourceSummary(fileTags, booruSiteNameById, favoriteSources),
-    [booruSiteNameById, favoriteSources, fileTags]
-  );
+  const { tagGroups, impliedTags, tagSourceSummary, favoriteSourceLinks, tagActions, tagsLoading } =
+    useOpenFileTags(selectedId, booruSiteNameById);
 
   const sources = useFileSources(selectedId, sourceSettings, booruSiteNameById);
   const { prevSections, nextSections } = useNeighbourSections(
@@ -325,11 +295,7 @@ export function useFileDetailController(
       prevSections,
       nextSections,
 
-      detailSwipeFrameRef: swipe.frameRef,
-      detailSwipeOffset: swipe.offset,
-      detailSwipeTransition: swipe.transitioning,
-      onDetailTouchStart: swipe.onTouchStart,
-      onDetailTouchEnd: swipe.onTouchEnd,
+      swipe,
 
       shareState,
       starState,

@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { fileLayerMedia } from './detailLayer';
-import { DetailFrame, DetailLayer, EmptyLayer, FileInfoSection, OpenItemSections } from './DetailLayer';
+import { DetailFrame, type DetailFrameSwipe, DetailLayer, EmptyLayer, FileInfoSection, OpenItemSections } from './DetailLayer';
 import {
   FileInfoList,
   FullscreenButton,
@@ -69,14 +69,7 @@ export type Props = {
   nextSections: PreviewSections;
   nextLoadedFile: FileItem | null;
 
-  // Swipe
-  detailSwipeFrameRef: React.Ref<HTMLDivElement>;
-  detailSwipeOffset: number;
-  detailSwipeTransition: boolean;
-  onDetailTouchStart: React.TouchEventHandler<HTMLDivElement>;
-  // `touchmove` is bound natively by the controller (React's root listener is
-  // passive, so preventDefault there is a no-op).
-  onDetailTouchEnd: React.TouchEventHandler<HTMLDivElement>;
+  swipe: DetailFrameSwipe;
 
   // Action states
   shareState: FetchState;
@@ -139,11 +132,7 @@ export function FileDetailPanel(props: Props): React.ReactElement {
     nextLoadedFile,
     prevSections,
     nextSections,
-    detailSwipeFrameRef,
-    detailSwipeOffset,
-    detailSwipeTransition,
-    onDetailTouchStart,
-    onDetailTouchEnd,
+    swipe,
     shareState,
     starState,
     deleteState,
@@ -325,13 +314,7 @@ export function FileDetailPanel(props: Props): React.ReactElement {
   return (
     <DetailFrame
       overlay={overlay}
-      swipe={{
-        frameRef: detailSwipeFrameRef,
-        offset: detailSwipeOffset,
-        transitioning: detailSwipeTransition,
-        onTouchStart: onDetailTouchStart,
-        onTouchEnd: onDetailTouchEnd
-      }}
+      swipe={swipe}
       fullscreen={mediaFullscreen}
       video={selectedFile.mediaType === 'VIDEO'}
       layers={[
