@@ -94,7 +94,7 @@ const triggerDownload = (url: string, filename: string): void => {
 
 /**
  * Hands the original of a file to the share sheet, or to the browser's downloader where it cannot
- * share. Resolves to the state the share button shows; `report` sets the state before sharing.
+ * share. Reports the share button's state through `report`: loading first, then done or the error.
  */
 export async function shareOrDownloadFile(
   file: FileItem,
