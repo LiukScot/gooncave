@@ -269,6 +269,16 @@ async fn a_gelbooru_refusal_says_why_and_broken_lists_are_not_read_as_empty() {
         error.to_string().contains("Missing authentication."),
         "{error}"
     );
+    let rule34 = xml_posts(
+        r#"<?xml version="1.0"?><error>Missing authentication. Go to api.rule34.xxx</error>"#,
+    )
+    .unwrap_err();
+    assert!(
+        rule34
+            .to_string()
+            .contains("refused the search: Missing authentication."),
+        "{rule34}"
+    );
     assert!(xml_posts("<posts><post id='1' broken></posts>").is_err());
     assert!(xml_posts("<html><body>Challenge</body></html>").is_err());
     let many = format!("<posts>{}</posts>", "<post id='1'/>".repeat(101));

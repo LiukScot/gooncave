@@ -91,21 +91,25 @@ pub(super) fn xml_posts(xml: &str) -> Result<Value> {
     let mut root = false;
     let mut post: Option<serde_json::Map<String, Value>> = None;
     let mut field: Option<String> = None;
+    let mut refusal: Option<String> = None;
     loop {
         match reader.read_event().map_err(|_| malformed())? {
             Event::Start(e) if post.is_some() => {
                 field = Some(e.name().as_ref().to_owned());
             }
             Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "posts" => root = true,
+            // Gelbooru refuses with `<response reason="…"/>`, Rule34 with `<error>…</error>`.
             Event::Start(e) | Event::Empty(e) if !root && e.name().as_ref() == "response" => {
-                let reason = gel_attributes(&e)
-                    .and_then(|a| a.get("reason")?.as_str().map(str::to_owned))
-                    .filter(|r| !r.trim().is_empty())
-                    .ok_or_else(malformed)?;
-                let reason: String = reason.trim().chars().take(200).collect();
-                return Err(booru_http::remote(format!(
-                    "The site refused the search: {reason}"
-                )));
+                refusal =
+                    gel_attributes(&e).and_then(|a| a.get("reason")?.as_str().map(str::to_owned));
+            }
+            Event::Start(e) if !root && e.name().as_ref() == "error" => {
+                refusal = Some(String::new())
+            }
+            Event::Text(text) if !root && refusal.is_some() => {
+                refusal
+                    .get_or_insert_default()
+                    .push_str(&text.xml10_content());
             }
             Event::Start(e) if e.name().as_ref() == "post" => {
                 post = Some(gel_attributes(&e).ok_or_else(malformed)?);
@@ -141,7 +145,15 @@ pub(super) fn xml_posts(xml: &str) -> Result<Value> {
         }
     }
     if !root {
-        return Err(malformed());
+        return Err(
+            match refusal.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                Some(reason) => booru_http::remote(format!(
+                    "The site refused the search: {}",
+                    reason.chars().take(200).collect::<String>()
+                )),
+                None => malformed(),
+            },
+        );
     }
     Ok(json!({ "post": posts }))
 }
