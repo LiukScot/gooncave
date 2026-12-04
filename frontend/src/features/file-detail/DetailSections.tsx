@@ -121,7 +121,6 @@ export function FileInfoList({
   testId?: string;
 }): React.ReactElement {
   const cooldown = formatStarCooldown(file.nextStarAt, useNow(60_000));
-  // The site's score is the site's; GoonCave's own count is its stars.
   const site: [string, string][] = siteInfo
     ? [
         ...(siteInfo.uploader ? [['Uploader', siteInfo.uploader] as [string, string]] : []),
@@ -132,7 +131,7 @@ export function FileInfoList({
           ? [['Rating', ratingLabel(siteInfo.rating, siteInfo.engine)] as [string, string]]
           : []),
         ...(siteInfo.score !== undefined
-          ? [['Score (site)', String(siteInfo.score)] as [string, string]]
+          ? [['Score', String(siteInfo.score)] as [string, string]]
           : []),
         ...(siteInfo.favorites !== undefined
           ? [['Favorites', String(siteInfo.favorites)] as [string, string]]
