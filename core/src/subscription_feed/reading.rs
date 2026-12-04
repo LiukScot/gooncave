@@ -33,7 +33,32 @@ pub(super) async fn page(
     let mut failed = HashMap::new();
     if q.cursor.is_none() {
         let pending = prepare(db, t, &sites).await?;
-        if pending.iter().any(|r| r.behind(&sites[r.site], now())) {
+        let behind = pending
+            .iter()
+            .filter(|r| r.behind(&sites[r.site], now()))
+            .collect::<Vec<_>>();
+        if !behind.is_empty() {
+            let mut waits = Vec::new();
+            for row in &behind {
+                let name = &sites[row.site].name;
+                if !waits.iter().any(|(n, _)| n == name) {
+                    let read = if row.unread() {
+                        "never read".to_owned()
+                    } else {
+                        format!("last read {} min ago", (now() - row.synced_at) / 60)
+                    };
+                    waits.push((name.clone(), read));
+                }
+            }
+            let waits = waits
+                .iter()
+                .map(|(name, read)| format!("{name} ({read})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!(
+                "[developer] Opening Subscriptions waits for {} searches of {waits}.",
+                behind.len()
+            );
             let _guard = db.subscription_feed.lock().await;
             failed = sync_sites(db, t, &sites, true).await;
         }
