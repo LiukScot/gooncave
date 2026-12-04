@@ -197,20 +197,25 @@ pub(super) fn chosen_at(data: &Value) -> Option<&str> {
 /// The change time of a record written or imported at `at`. A favorite choice keeps the time it
 /// was made: one that comes late, from a device long offline or a backup, must not undo a later
 /// one.
-pub(super) fn change_time(kind: &str, data: Option<&str>, at: &str) -> Result<String> {
+pub(super) fn change_time(kind: &str, data: Option<&str>, at: &str) -> String {
     if let ("favorite_choice", Some(raw)) = (kind, data) {
-        if let Some(made) = chosen_at(&json_text(raw, "sync record")?) {
-            return Ok(made.to_owned());
+        // A choice that cannot be read is reported when it is applied, and waits.
+        if let Some(made) = json_text(raw, "sync record")
+            .ok()
+            .as_ref()
+            .and_then(chosen_at)
+        {
+            return made.to_owned();
         }
     }
-    Ok(at.to_owned())
+    at.to_owned()
 }
 
 /// Stamps `changes` with `at`. Returns whether any record changed.
 pub(super) fn write(c: &mut Connection, at: &str, changes: Changes) -> Result<bool> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for (id, data) in &changes.saves {
-        let at = change_time(&id.0, data.as_deref(), at)?;
+        let at = change_time(&id.0, data.as_deref(), at);
         save(&tx, id, data.as_deref(), &at, true)?;
     }
     for (id, applied) in &changes.flags {

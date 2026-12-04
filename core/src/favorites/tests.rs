@@ -654,6 +654,94 @@ async fn a_favorite_whose_import_did_not_finish_stays_owed_and_is_asked_to_the_s
     .await
     .unwrap();
 }
+#[tokio::test]
+async fn a_favorite_hidden_by_a_removal_between_two_pages_is_not_removed() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let post =
+        |id: usize| json!({"id":id,"file":{"url":null},"tags":{},"pools":[],"relationships":{}});
+    // Post 1 is unfavorited on the site after the first page is read, so 51 moves to page 1
+    // and the second page starts at 52.
+    let app = axum::Router::new().route(
+        "/posts.json",
+        axum::routing::get(
+            move |axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| {
+                let first = asked.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    let ids = match (q["page"].as_str(), first) {
+                        ("1", true) => 1..=50,
+                        ("1", false) => 2..=51,
+                        _ => 52..=60,
+                    };
+                    Json(json!({"posts": ids.map(post).collect::<Vec<_>>()}))
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site = Site {
+        id: "fixture".into(),
+        name: "Fixture".into(),
+        engine: "e621".into(),
+        base: format!("http://{}", listener.local_addr().unwrap()),
+        username: Some("fake-user".into()),
+        key: Some("fake-key".into()),
+        cookie: None,
+        enabled: true,
+        public: Value::Null,
+    };
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // 51 is still a favorite on the site; 99 was really unfavorited.
+    db.call(|c| {
+        for id in ["51", "99"] {
+            c.execute(&format!("INSERT INTO favorite_items (user_id,provider,remote_id,file_path,created_at,updated_at) VALUES (?1,'fixture',?2,?3,{NOW},{NOW})"), params![OWNER_ID, id, format!("{id}.png")])?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let mut progress = progress(&site);
+    let t = Transport {
+        allow_loopback: true,
+    };
+    let mode = Mode::Full {
+        delete_missing: true,
+    };
+    let result = sync_site(&db, &t, &site, mode, &mut progress).await;
+    server.abort();
+    assert!(result.is_ok(), "{result:?}");
+    let kept = db
+        .call(|c| {
+            let mut s = c.prepare("SELECT remote_id FROM favorite_items ORDER BY remote_id")?;
+            let rows = s.query_map([], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(kept, ["51"]);
+}
+#[tokio::test]
+async fn a_failed_tap_on_an_owed_favorite_keeps_it_owed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    db.call(|c| {
+        c.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,username,api_key,is_preset,enabled,sort_order,created_at,updated_at) VALUES ('fixture',?1,'Fixture','e621','http://127.0.0.1:1','fake-user','fake-key',0,1,0,{NOW},{NOW})"), params![OWNER_ID])?;
+        set_pending(c, "fixture", "7", true)
+    })
+    .await
+    .unwrap();
+    let (status, _) = request(
+        &db,
+        "POST",
+        "/explore/favorite",
+        json!({"siteId": "fixture", "remoteId": "7"}),
+    )
+    .await;
+    assert_ne!(status, 200);
+    assert!(is_pending(&db, "fixture", "7").await.unwrap());
+}
 /// A registered site with favorite 7. The channel says when its file is asked for, and each
 /// permit of the semaphore lets one request have it.
 async fn held_download(

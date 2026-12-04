@@ -1,11 +1,21 @@
 import { Delete, Lock } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { CODE_MAX, CODE_MIN } from './appLock';
 
-let openSheets = 0;
+/** The open sheets, the top one last: the lock can open over a code sheet. */
+const openSheets: HTMLElement[] = [];
+
+/** Only the top sheet takes focus, taps and keys; with no sheet open, the app does. */
+const activateTop = () => {
+  const root = document.getElementById('root');
+  if (root) root.inert = openSheets.length > 0;
+  openSheets.forEach((sheet, index) => {
+    sheet.inert = index < openSheets.length - 1;
+  });
+};
 
 /**
  * The whole screen, over the app and its dialogs: the lock and every code entry use it, so
@@ -21,25 +31,31 @@ export function CodeSheet({
   onCancel?: () => void;
   children: ReactNode;
 }) {
+  // Two sheets can be open at once, so each names itself by its own title.
+  const titleId = useId();
+
+  const sheet = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
-    const root = document.getElementById('root');
-    openSheets += 1;
-    if (root) root.inert = true;
+    const element = sheet.current;
+    if (!element) return;
+    openSheets.push(element);
+    activateTop();
     return () => {
-      openSheets -= 1;
-      if (root && openSheets === 0) root.inert = false;
+      openSheets.splice(openSheets.indexOf(element), 1);
+      activateTop();
     };
   }, []);
 
   return createPortal(
-    <div className="app-lock" role="dialog" aria-modal="true" aria-labelledby="app-lock-title">
+    <div ref={sheet} className="app-lock" role="dialog" aria-modal="true" aria-labelledby={titleId}>
       {onCancel ? (
         <button type="button" className="app-lock-cancel" onClick={onCancel}>
           Cancel
         </button>
       ) : null}
       <Lock className="app-lock-icon" aria-hidden="true" />
-      <h1 id="app-lock-title" className="app-lock-title">
+      <h1 id={titleId} className="app-lock-title">
         {title}
       </h1>
       {children}
@@ -72,9 +88,14 @@ export function CodePad({
   const latest = useRef({ value, onChange, onSubmit, ready });
   latest.current = { value, onChange, onSubmit, ready };
 
+  const pad = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     const type = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (pad.current?.closest<HTMLElement>('.app-lock')?.inert) return;
+      // Enter on a focused button outside the pad, such as Cancel, presses that button.
+      if (event.key === 'Enter' && event.target instanceof HTMLButtonElement && !pad.current?.contains(event.target)) return;
       const { value, onChange, onSubmit, ready } = latest.current;
       if (/^\d$/.test(event.key)) {
         if (value.length < CODE_MAX) onChange(value + event.key);
@@ -96,7 +117,7 @@ export function CodePad({
   };
 
   return (
-    <div className="app-lock-pad">
+    <div className="app-lock-pad" ref={pad}>
       <div className="app-lock-dots" aria-hidden="true">
         {Array.from({ length: Math.max(CODE_MIN, value.length) }, (_, index) => (
           <span key={index} className={`app-lock-dot${index < value.length ? ' is-filled' : ''}`} />

@@ -444,6 +444,10 @@ struct Request {
 }
 
 async fn run_request(db: &Database, request: &Request) -> Result<std::result::Result<(), Refusal>> {
+    // Confirming enables the policy; turning it off before the worker gets here cancels the run.
+    if db.call(|c| saved_settings(c)).await?["enabled"] != true {
+        return Ok(Ok(()));
+    }
     let mut reasons = request.reasons.clone();
     if let Some(preview) = &request.preview {
         match apply(db, preview.clone(), reasons.join(",")).await? {

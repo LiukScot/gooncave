@@ -2,11 +2,12 @@
 //! and deletion, enough for a sync folder.
 
 use crate::{Error, Result};
+use percent_encoding::percent_decode_str;
 use reqwest::{header, Method, StatusCode, Url};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
-/// Originals can take longer than [`TIMEOUT`] in total; only a stalled transfer fails.
+/// Originals can take longer than [`TIMEOUT`] in total; only a transfer that stops moving fails.
 const STALL: Duration = Duration::from_secs(60);
 /// A file larger than this is refused instead of filling memory.
 const MAX_DOWNLOAD_BYTES: u64 = 512 << 20;
@@ -141,7 +142,7 @@ fn unreachable_folder(error: reqwest::Error, url: &Url) -> Error {
     } else if causes.contains("certificate") {
         format!("The certificate of {host} is not valid for this address, so the connection is not secure. Use the address the server's certificate was issued for.")
     } else if error.is_timeout() {
-        format!("{host} did not answer in time. Check that the server is on and reachable from this device.")
+        silent(host)
     } else if causes.contains("connection refused") {
         format!("{host} refused the connection. Check that the server is on and that the address and port are right.")
     } else if error.is_redirect() {
@@ -150,6 +151,10 @@ fn unreachable_folder(error: reqwest::Error, url: &Url) -> Error {
         "GoonCave cannot reach the WebDAV folder. Check the address and the network, then try again.".to_owned()
     };
     Error::Remote(message)
+}
+
+fn silent(host: &str) -> String {
+    format!("{host} did not answer in time. Check that the server is on and reachable from this device.")
 }
 
 fn refused(status: StatusCode, url: &Url) -> Error {
@@ -402,17 +407,52 @@ impl Folder {
 
     /// Uploads the file at `local` unless the folder already has `path`. Streams from disk.
     pub(crate) async fn put_file(&self, path: &str, local: &std::path::Path) -> Result<()> {
+        self.put_moving(path, local, STALL).await
+    }
+
+    /// Sends `local` for as long as it keeps moving. reqwest's read timeout counts from the start
+    /// of the request, so it would cut every upload that takes longer than it.
+    async fn put_moving(&self, path: &str, local: &std::path::Path, stall: Duration) -> Result<()> {
+        use std::sync::{Arc, Mutex, PoisonError};
+        use tokio::{io::AsyncReadExt, time::Instant};
         let url = self.url(path)?;
         let file = tokio::fs::File::open(local).await?;
         let length = file.metadata().await?.len();
-        let response = self
-            .authorized(self.transfers.put(url.clone()))
+        let moved = Arc::new(Mutex::new(Instant::now()));
+        let sent = moved.clone();
+        // The connection asks for the next piece when it has room for it.
+        let pieces = futures_util::stream::try_unfold(file, move |mut file| {
+            *sent.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+            async move {
+                let mut piece = vec![0; 64 * 1024];
+                let read = file.read(&mut piece).await?;
+                piece.truncate(read);
+                std::io::Result::Ok((read > 0).then_some((piece, file)))
+            }
+        });
+        let request = self
+            .authorized(self.client.put(url.clone()))
+            .timeout(Duration::MAX)
             .header(header::IF_NONE_MATCH, "*")
             .header(header::CONTENT_LENGTH, length)
-            .body(reqwest::Body::from(file))
-            .send()
-            .await
-            .map_err(|error| unreachable_folder(error, &url))?;
+            .body(reqwest::Body::wrap_stream(pieces))
+            .send();
+        tokio::pin!(request);
+        let response = loop {
+            let last = *moved.lock().unwrap_or_else(PoisonError::into_inner);
+            tokio::select! {
+                response = &mut request => {
+                    break response.map_err(|error| unreachable_folder(error, &url))?;
+                }
+                () = tokio::time::sleep_until(last + stall) => {}
+            }
+            if *moved.lock().unwrap_or_else(PoisonError::into_inner) == last {
+                eprintln!("WebDAV upload stopped moving: {url}");
+                return Err(Error::Remote(silent(
+                    url.host_str().unwrap_or("the server"),
+                )));
+            }
+        };
         match response.status() {
             status if status.is_success() || status == StatusCode::PRECONDITION_FAILED => Ok(()),
             status => Err(refused(status, &url)),
@@ -542,20 +582,21 @@ impl Folder {
             return Ok(Vec::new());
         };
         let folder = self.url(path)?;
+        // A server may escape characters the typed address has bare, such as `@`.
+        let decoded = |path: &str| percent_decode_str(path).decode_utf8_lossy().into_owned();
+        let root = decoded(folder.path());
         let mut names = Vec::new();
         for href in hrefs(&xml)? {
             let Ok(entry) = folder.join(&href) else {
                 continue;
             };
-            let Some(name) = entry
-                .path()
-                .strip_prefix(folder.path())
-                .map(|rest| rest.trim_end_matches('/'))
-                .filter(|rest| !rest.is_empty() && !rest.contains('/'))
-            else {
+            // The name stays as the server wrote it: callers put it back into an address.
+            let Some((parent, name)) = entry.path().trim_end_matches('/').rsplit_once('/') else {
                 continue;
             };
-            names.push(name.to_owned());
+            if !name.is_empty() && decoded(parent) + "/" == root {
+                names.push(name.to_owned());
+            }
         }
         Ok(names)
     }
@@ -607,12 +648,29 @@ fn on_this_network(host: &str) -> bool {
 fn hrefs(xml: &str) -> Result<Vec<String>> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
-    let (mut inside, mut found) = (false, Vec::new());
+    let (mut href, mut found) = (None::<String>, Vec::new());
     loop {
         match reader.read_event() {
-            Ok(Event::Start(tag)) if tag.local_name().as_ref() == "href" => inside = true,
-            Ok(Event::End(tag)) if tag.local_name().as_ref() == "href" => inside = false,
-            Ok(Event::Text(text)) if inside => found.push(text.xml10_content().trim().to_owned()),
+            Ok(Event::Start(tag)) if tag.local_name().as_ref() == "href" => {
+                href = Some(String::new());
+            }
+            Ok(Event::End(tag)) if tag.local_name().as_ref() == "href" => {
+                found.extend(href.take().map(|href| href.trim().to_owned()));
+            }
+            Ok(Event::Text(text)) => {
+                if let Some(href) = &mut href {
+                    href.push_str(&text.xml10_content());
+                }
+            }
+            // `&amp;` and the like split the text around them.
+            Ok(Event::GeneralRef(entity)) => {
+                if let Some(href) = &mut href {
+                    let raw = format!("&{};", &*entity);
+                    href.push_str(
+                        &quick_xml::escape::unescape(&raw).unwrap_or(raw.as_str().into()),
+                    );
+                }
+            }
             Ok(Event::Eof) => return Ok(found),
             Err(error) => {
                 eprintln!("Invalid WebDAV listing: {error}");
@@ -672,6 +730,65 @@ mod tests {
                 "/dav/GoonCave/backups/2026-10-01.json.gz"
             ]
         );
+    }
+
+    #[test]
+    fn an_address_with_an_escaped_character_stays_whole() {
+        let xml = r#"<d:href xmlns:d="DAV:">/dav/R&amp;D&#x40;home/GoonCave/</d:href>"#;
+        assert_eq!(hrefs(xml).unwrap(), ["/dav/R&D@home/GoonCave/"]);
+    }
+
+    #[tokio::test]
+    async fn a_listing_matches_an_address_the_server_escapes() {
+        let app = axum::Router::new().fallback(|| async {
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/me%40home/GoonCave/</d:href></d:response>
+               <d:response><d:href>/dav/me%40home/GoonCave/a%23.png</d:href></d:response></d:multistatus>"#
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/dav/me@home", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let folder = Folder::new(&address, "", "").unwrap();
+        assert_eq!(folder.list("GoonCave/").await.unwrap(), ["a%23.png"]);
+    }
+
+    /// A folder that reads 20 MB of an upload per second, and one that reads nothing when `stuck`.
+    async fn slow_folder(stuck: bool) -> Folder {
+        let app = axum::Router::new().fallback(move |body: axum::body::Body| async move {
+            use futures_util::StreamExt;
+            if stuck {
+                std::future::pending::<()>().await;
+            }
+            let mut pieces = body.into_data_stream();
+            while let Some(piece) = pieces.next().await {
+                let bytes = piece.unwrap().len() as u64;
+                tokio::time::sleep(Duration::from_nanos(bytes * 50)).await;
+            }
+            StatusCode::CREATED
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Folder::new(&address, "", "").unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_an_upload_that_stops_moving_is_cut() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        file.as_file().set_len(80_000_000).unwrap();
+        let stall = Duration::from_secs(2);
+
+        slow_folder(false)
+            .await
+            .put_moving("x", file.path(), stall)
+            .await
+            .unwrap();
+
+        let error = slow_folder(true)
+            .await
+            .put_moving("x", file.path(), stall)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("did not answer in time"));
     }
 
     async fn failure(address: &str) -> String {

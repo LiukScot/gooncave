@@ -50,6 +50,10 @@ impl Transport {
         let has_content_type = headers.contains_key(reqwest::header::CONTENT_TYPE);
         for attempt in 0.. {
             pace(&target).await;
+            // The site may have started a pause while this request waited.
+            if let Some(error) = pausing(&target) {
+                return Err(error);
+            }
             let mut request = client
                 .request(method.clone(), target.clone())
                 .headers(headers.clone());
@@ -128,10 +132,7 @@ impl Transport {
         clients.insert(key, (Instant::now(), client.clone()));
         Ok(client)
     }
-    pub async fn get(&self, target: Url, headers: HeaderMap) -> Result<reqwest::Response> {
-        Ok(self.fetch(target, headers, false, TIMEOUT).await?.0)
-    }
-    /// [`Self::get`] for a whole file: a slow download goes on while its data keeps coming.
+    /// A file or response of any size: it goes on while its data keeps coming.
     pub async fn download(&self, target: Url, headers: HeaderMap) -> Result<reqwest::Response> {
         Ok(self
             .fetch(target, headers, false, LONGEST_DOWNLOAD)
@@ -227,6 +228,10 @@ impl Transport {
                     None
                 };
                 pace(&target).await;
+                // The site may have started a pause while this request waited for a slot.
+                if let Some(error) = pausing(&target) {
+                    return Err(error);
+                }
                 let sent = Instant::now();
                 let response = client
                     .get(target.clone())

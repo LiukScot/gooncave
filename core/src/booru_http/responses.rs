@@ -109,6 +109,9 @@ pub(super) async fn browse(target: &Url, headers: &HeaderMap) -> Result<Option<r
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     pace(target).await;
+    if let Some(error) = pausing(target) {
+        return Err(error);
+    }
     let sent = Instant::now();
     let page = browser
         .fetch(target.to_string(), cookie)

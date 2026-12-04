@@ -43,11 +43,17 @@ struct Quirks {
     refuse_if: bool,
     /// HEAD gives no ETag.
     no_head_etag: bool,
+    /// Files whose path contains this cannot be read, written or deleted.
+    refused: Option<String>,
 }
 
 impl Dav {
     pub(crate) fn files(&self) -> HashMap<String, (Vec<u8>, u64)> {
         self.0.lock().unwrap().clone()
+    }
+
+    pub(crate) fn refuse(&self, part: &str) {
+        self.1.lock().unwrap().refused = Some(part.into());
     }
 }
 
@@ -63,6 +69,14 @@ async fn dav(
     let mut quirks = dav.1.lock().unwrap();
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     match method.as_str() {
+        "GET" | "PUT" | "DELETE"
+            if quirks
+                .refused
+                .as_ref()
+                .is_some_and(|part| path.contains(part)) =>
+        {
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
         "GET" => match files.get(&path) {
             Some((_, version)) if header("if-none-match") == Some(&format!("\"{version}\"")) => {
                 StatusCode::NOT_MODIFIED.into_response()
@@ -1859,4 +1873,93 @@ async fn a_snapshot_from_a_newer_version_stores_nothing_and_asks_for_an_update()
         .await
         .unwrap();
     assert_eq!(stored, 0);
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_read_does_not_stop_the_others() {
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    // A snapshot keeps a number this large as text; reading it as a value fails.
+    a.sql(
+        "INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
+        ('alias', '[\"a\"]', '{\"consequent\":1e999}', '2026-01-01T00:00:00.000Z', 0),
+        ('alias', '[\"b\"]', '{\"consequent\":\"c\"}', '2026-01-01T00:00:00.000Z', 0)",
+    )
+    .await;
+    apply_pending_in_steps(&a.db).await.unwrap();
+    assert_eq!(
+        a.value("SELECT consequent FROM tag_aliases WHERE antecedent = 'b'")
+            .await
+            .as_deref(),
+        Some("c")
+    );
+}
+
+#[tokio::test]
+async fn a_backup_with_a_choice_that_cannot_be_read_still_imports_the_rest() {
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    let mut pack = Pack::new().unwrap();
+    let at = "2026-01-01T00:00:00.000Z";
+    let alias = Some(r#"{"consequent":"c"}"#);
+    pack.push("alias", r#"["b"]"#, alias, at).unwrap();
+    let choice = Some(r#"{"choice":1e999}"#);
+    pack.push("favorite_choice", r#"["e621","7"]"#, choice, at)
+        .unwrap();
+    let bytes = pack.finish().unwrap();
+    let worker = a.db.clone();
+    a.db.call(move |c| import_backup(c, &worker.sync, &bytes))
+        .await
+        .unwrap();
+    assert_eq!(
+        a.value("SELECT consequent FROM tag_aliases WHERE antecedent = 'b'")
+            .await
+            .as_deref(),
+        Some("c")
+    );
+}
+
+#[tokio::test]
+async fn a_backup_leaves_out_files_removed_with_their_site() {
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    a.sql(
+        "INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
+        ('file', '[\"removed\"]', '{}', '2026-01-01T00:00:00.000Z', 3),
+        ('vote', '[\"removed\"]', '{}', '2026-01-01T00:00:00.000Z', 0),
+        ('file', '[\"waiting\"]', '{}', '2026-01-01T00:00:00.000Z', 0),
+        ('vote', '[\"waiting\"]', '{}', '2026-01-01T00:00:00.000Z', 0)",
+    )
+    .await;
+    let bytes = a.db.call(|c| backup_file(c)).await.unwrap();
+    let Ok(records) = parse(&bytes) else {
+        panic!("the backup can be read");
+    };
+    let files: Vec<(&str, &str)> = (records.iter())
+        .filter(|r| FILE_KINDS.contains(&r.kind.as_str()))
+        .map(|r| (r.kind.as_str(), r.key.as_str()))
+        .collect();
+    let waiting = r#"["waiting"]"#;
+    assert_eq!(files, [("file", waiting), ("vote", waiting)]);
+}
+
+#[tokio::test]
+async fn another_user_at_the_same_address_is_another_folder() {
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    let connect = |username: &str| {
+        let body = json!({"url": url, "username": username, "password": "fake"}).to_string();
+        put_settings(State(a.db.clone()), body.into())
+    };
+    drop(connect("ann").await.unwrap());
+    let applied = "SELECT CAST(count(*) AS TEXT) FROM sync_records WHERE applied = 1";
+    a.sql(
+        "INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
+        ('vote', '[\"gone\"]', NULL, '2026-01-01T00:00:00.000Z', 1)",
+    )
+    .await;
+    drop(connect("ann").await.unwrap());
+    assert_ne!(a.value(applied).await.as_deref(), Some("0"));
+    drop(connect("bob").await.unwrap());
+    assert_eq!(a.value(applied).await.as_deref(), Some("0"));
 }

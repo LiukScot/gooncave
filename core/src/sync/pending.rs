@@ -235,18 +235,17 @@ pub(super) fn apply_record(
     data: Option<String>,
     freed: &mut Vec<String>,
 ) -> Result<bool> {
-    let data = data.map(|raw| json_text(&raw, "sync record")).transpose()?;
     // A dropped savepoint rolls back, so a record that fails leaves nothing half written.
     let point = tx.savepoint()?;
     let mut thumbnails = Vec::new();
-    match apply(
-        &point,
-        device,
-        kind,
-        &parts(key)?,
-        data.as_ref(),
-        &mut thumbnails,
-    ) {
+    let applied = data
+        .map(|raw| json_text(&raw, "sync record"))
+        .transpose()
+        .and_then(|data| {
+            let parts = parts(key)?;
+            apply(&point, device, kind, &parts, data.as_ref(), &mut thumbnails)
+        });
+    match applied {
         Ok(true) => {
             point.execute(
                 "UPDATE sync_records SET applied = 1 WHERE kind = ?1 AND record_key = ?2",

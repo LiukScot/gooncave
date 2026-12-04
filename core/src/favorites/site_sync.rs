@@ -173,14 +173,49 @@ pub(super) async fn all_saved(db: &Database, site: &Site, posts: &[Value]) -> Re
     })
     .await
 }
+/// Every post the site lists as a favorite now, read without importing anything.
+pub(super) async fn listed_ids(t: &Transport, site: &Site) -> Result<HashSet<String>> {
+    let mut ids = HashSet::new();
+    let mut cursor = None;
+    let mut cursors = HashSet::new();
+    for n in 1..=remote::PAGE_LIMIT {
+        let (posts, next) = remote::page(t, site, n, cursor).await?;
+        let done = if site.engine == "furaffinity" {
+            next.is_none()
+        } else {
+            posts.len() < remote::PAGE_SIZE
+        };
+        let before = ids.len();
+        for post in &posts {
+            ids.insert(engines::id(&post["remoteId"])?);
+        }
+        if done {
+            return Ok(ids);
+        }
+        let repeated = next
+            .as_ref()
+            .is_some_and(|url| !cursors.insert(url.to_string()));
+        if repeated || ids.len() == before {
+            return Err(Error::Remote(
+                "The favorites page repeated. Sync stopped safely.".into(),
+            ));
+        }
+        cursor = next;
+    }
+    Err(Error::Remote(
+        "Favorites exceeded the safe pagination limit. Sync stopped safely.".into(),
+    ))
+}
 /// Removes the favorites the site no longer lists, except those added since the sync `started`.
 pub(super) async fn remove_missing(
     db: &Database,
+    t: &Transport,
     site: &Site,
     seen: &HashSet<String>,
     started: &str,
     p: &mut Value,
 ) -> Result<()> {
+    let mut missing = Vec::new();
     let mut after = String::new();
     loop {
         let provider = remote::provider(site);
@@ -190,25 +225,30 @@ pub(super) async fn remove_missing(
             break;
         }
         after = items.last().unwrap().clone();
-        for id in items {
-            if seen.contains(&id) {
-                continue;
-            }
-            let _guard = db.favorites.writes.lock().await;
-            let added = db
-                .favorites
-                .changes
-                .lock()
-                .map_err(|_| Error::Storage("Favorites change lock poisoned.".into()))?
-                .get(&(remote::provider(site), id.clone()))
-                == Some(&false)
-                || chosen_since(db, site, &id, "favorite", started).await?;
-            if added {
-                continue;
-            }
-            remove_local(db, site, &id).await?;
-            p["removed"] = json!(p["removed"].as_u64().unwrap() + 1);
+        missing.extend(items.into_iter().filter(|id| !seen.contains(id)));
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    // Pages are read by number while files download: a favorite removed meanwhile moves every
+    // later post up one page, and one is never seen. Only what a second, quick listing also lacks
+    // is gone.
+    let listed = listed_ids(t, site).await?;
+    for id in missing.into_iter().filter(|id| !listed.contains(id)) {
+        let _guard = db.favorites.writes.lock().await;
+        let added = db
+            .favorites
+            .changes
+            .lock()
+            .map_err(|_| Error::Storage("Favorites change lock poisoned.".into()))?
+            .get(&(remote::provider(site), id.clone()))
+            == Some(&false)
+            || chosen_since(db, site, &id, "favorite", started).await?;
+        if added {
+            continue;
         }
+        remove_local(db, site, &id).await?;
+        p["removed"] = json!(p["removed"].as_u64().unwrap() + 1);
     }
     Ok(())
 }
@@ -305,7 +345,7 @@ pub(super) async fn sync_site(
         if done || quiet {
             if delete_missing && !retry {
                 p["stage"] = json!("deleting");
-                remove_missing(db, site, &seen, &started, p).await?;
+                remove_missing(db, t, site, &seen, &started, p).await?;
             }
             return if !retry {
                 Ok(())

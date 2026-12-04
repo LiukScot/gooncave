@@ -69,7 +69,10 @@ pub(super) async fn put_settings(
         username,
         password,
     };
-    let moved = previous.as_ref().is_none_or(|p| p.url != saved.url);
+    // The same address can hold another folder for another user.
+    let moved = previous
+        .as_ref()
+        .is_none_or(|p| p.url != saved.url || p.username != saved.username);
     let value = json!({"url": saved.url, "username": saved.username, "password": saved.password});
     let running = db.sync.running.lock().await;
     db.call(move |c| {

@@ -114,12 +114,16 @@ pub(super) async fn favorite(
     }
     let writes = db.favorites.writes.lock().await;
     let t = Transport::default();
+    // A favorite already owed from an earlier tap stays owed whatever this one does.
+    let owed = is_pending(&db, &site.id, &id).await?;
     let (key, post) = (site.id.clone(), id.clone());
     db.call(move |c| set_pending(c, &key, &post, true)).await?;
     if let Err(error) = apply_favorite(&db, &t, &site, &id).await {
-        // The site was never asked, or refused: there is nothing to finish later.
-        let (key, post) = (site.id.clone(), id.clone());
-        db.call(move |c| set_pending(c, &key, &post, false)).await?;
+        // The site was never asked, or refused: this tap leaves nothing to finish later.
+        if !owed {
+            let (key, post) = (site.id.clone(), id.clone());
+            db.call(move |c| set_pending(c, &key, &post, false)).await?;
+        }
         return Err(error);
     }
     drop(writes);

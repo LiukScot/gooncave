@@ -36,9 +36,12 @@ pub(super) fn extension(path: &str) -> Option<String> {
     media::detect_kind(Path::new(&format!("file.{extension}"))).map(|_| extension)
 }
 
+/// The hash, path, library folder and thumbnail of a file on this device.
+type LocalFile = (String, String, String, Option<String>);
+
 /// Uploads every original and thumbnail of this device that the folder lacks.
 pub(super) async fn upload(db: &Database, folder: &Folder, listing: &Listing) -> Result<()> {
-    let rows: Vec<(String, String, String, Option<String>)> = db
+    let rows: Vec<LocalFile> = db
         .call(|c| {
             let mut s = c.prepare(
                 "SELECT f.sha256, f.path, folders.path, f.thumb_path FROM files f
@@ -51,7 +54,7 @@ pub(super) async fn upload(db: &Database, folder: &Folder, listing: &Listing) ->
             Ok(rows)
         })
         .await?;
-    let missing: Vec<_> = rows
+    let mut missing: Vec<_> = rows
         .into_iter()
         .filter(|(sha, _, _, thumb)| {
             !listing.media.contains_key(sha)
@@ -65,21 +68,31 @@ pub(super) async fn upload(db: &Database, folder: &Folder, listing: &Listing) ->
     }
     folder.create_folder(MEDIA).await?;
     folder.create_folder(THUMBS).await?;
+    postponed_last(db, &mut missing, |(sha, ..)| sha);
     let total = missing.len();
-    for (done, (sha, path, root, thumb)) in missing.into_iter().enumerate() {
+    for (done, file) in missing.iter().enumerate() {
         db.originals
             .set_status(json!({"state": "uploading", "done": done, "total": total, "error": null}));
-        // A file whose original stays out of the folder keeps its thumbnail out too.
-        if !listing.media.contains_key(&sha)
-            && !upload_original(db, folder, &sha, &path, &root).await?
-        {
-            continue;
+        let (sha, path, root, thumb) = file;
+        let moved = async {
+            // A file whose original stays out of the folder keeps its thumbnail out too.
+            if !listing.media.contains_key(sha)
+                && !upload_original(db, folder, sha, path, root).await?
+            {
+                return Ok(());
+            }
+            if let Some(thumb) = thumb {
+                upload_thumbnail(db, folder, listing, sha, thumb).await?;
+            }
+            Ok(())
         }
-        if let Some(thumb) = thumb {
-            upload_thumbnail(db, folder, listing, &sha, &thumb).await?;
+        .await;
+        note_move(db, sha, moved.is_ok());
+        if moved.is_err() {
+            forget_listing(db);
+            return moved;
         }
     }
-    forget_listing(db);
     Ok(())
 }
 
@@ -95,17 +108,15 @@ pub(super) async fn upload_original(
     let Some(extension) = extension(path) else {
         return Ok(false);
     };
-    let local = db
-        .library()
-        .resolve_file(Path::new(root), Path::new(path))?;
-    // A file deleted outside GoonCave since the last scan must not stop every other upload.
-    if !tokio::fs::try_exists(&local).await? {
+    // A file deleted outside GoonCave since the last scan, alone or with its folder, must not stop
+    // every other upload.
+    let Some(local) = on_disk(db, root, path).await else {
         eprintln!(
             "Skipped uploading {}: the file is no longer on this device. The next folder scan removes it.",
             &sha[..12]
         );
         return Ok(false);
-    }
+    };
     folder
         .put_file(&format!("{MEDIA}{sha}.{extension}"), &local)
         .await?;
@@ -154,6 +165,15 @@ pub(super) async fn upload_thumbnail(
     Ok(())
 }
 
+/// Where the file at `path` in the library folder `root` is, or `None` when it cannot be used.
+pub(super) async fn on_disk(db: &Database, root: &str, path: &str) -> Option<std::path::PathBuf> {
+    let local = db
+        .library()
+        .resolve_file(Path::new(root), Path::new(path))
+        .ok()?;
+    tokio::fs::try_exists(&local).await.ok()?.then_some(local)
+}
+
 /// Gives files missing on this device the thumbnail another device stored in the folder, or a
 /// better one than they have (see `replaces_thumbnail`).
 pub(super) async fn fetch_thumbnails(
@@ -161,7 +181,7 @@ pub(super) async fn fetch_thumbnails(
     folder: &Folder,
     listing: &Listing,
 ) -> Result<()> {
-    let wanted: Vec<(String, Option<String>)> = db
+    let mut wanted: Vec<(String, Option<String>)> = db
         .call(|c| {
             let mut s = c.prepare(
                 "SELECT DISTINCT sha256, thumb_path FROM files WHERE location_type = 'REMOTE'",
@@ -174,6 +194,7 @@ pub(super) async fn fetch_thumbnails(
         .await?;
     let directory = db.library().thumbnails.clone();
     tokio::fs::create_dir_all(&directory).await?;
+    postponed_last(db, &mut wanted, |(sha, _)| sha);
     for (sha, previous) in wanted {
         let Some(name) = listing
             .thumbs
@@ -190,12 +211,19 @@ pub(super) async fn fetch_thumbnails(
             let part = tempfile::Builder::new()
                 .prefix(".thumbnail-")
                 .tempfile_in(&directory)?;
-            if folder
+            let got = folder
                 .download(&format!("{THUMBS}{name}"), part.path(), MAX_THUMBNAIL_BYTES)
-                .await?
-                .is_none()
-            {
-                continue;
+                .await;
+            let postponed = note_move(db, &sha, got.is_ok());
+            match got {
+                Ok(Some(_)) => {}
+                Ok(None) => continue,
+                // Only thumbnails that failed before are left, so previews can come from sites.
+                Err(error) if postponed => {
+                    eprintln!("Cannot fetch the thumbnail of {sha}: {error}");
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
             }
             part.persist(&target).map_err(|e| Error::Io(e.error))?;
         }

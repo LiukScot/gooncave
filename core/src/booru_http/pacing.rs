@@ -54,6 +54,13 @@ pub(super) fn note(target: &Url, status: u16, asked: Option<Duration>, sent: Ins
     let sites = sites.get_or_insert_with(HashMap::new);
     let key = site_key(target);
     if status == 429 {
+        // A request sent before the pause began met the same limit: it is not another strike.
+        if let Some(pause) = sites.get_mut(&key).filter(|pause| sent < pause.since) {
+            pause.until = pause
+                .until
+                .max(Instant::now() + pause_after(pause.strikes, asked));
+            return;
+        }
         let strikes = sites.get(&key).map_or(0, |pause| pause.strikes) + 1;
         let pause = pause_after(strikes, asked);
         eprintln!(

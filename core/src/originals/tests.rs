@@ -289,6 +289,100 @@ async fn a_file_deleted_from_disk_does_not_stop_the_other_uploads() {
 }
 
 #[tokio::test]
+async fn a_file_the_folder_refuses_does_not_stop_the_others() {
+    let (url, dav) = serve().await;
+    let files = fixtures();
+    let a = Device::open(
+        &url,
+        &[("one.png", &files.first), ("two.png", &files.second)],
+    )
+    .await;
+    let refused = a.value("SELECT MIN(sha256) FROM files").await.unwrap();
+    let other = a.value("SELECT MAX(sha256) FROM files").await.unwrap();
+    dav.refuse(&refused);
+    choose(&a, json!({"upload": true, "keepAll": false})).await;
+
+    pass(&a.db).await.unwrap_err();
+    pass(&a.db).await.unwrap_err();
+
+    assert!(
+        dav.files().keys().any(|key| key.contains(&other)),
+        "the other file reached the folder"
+    );
+    assert_eq!(
+        a.value("SELECT sha256 FROM files WHERE location_type = 'REMOTE'")
+            .await
+            .as_deref(),
+        Some(other.as_str()),
+        "only the uploaded file left this device"
+    );
+}
+
+#[tokio::test]
+async fn an_upload_that_fails_in_a_missing_folder_does_not_stop_the_others() {
+    let (url, dav) = serve().await;
+    let files = fixtures();
+    let a = Device::open(
+        &url,
+        &[("one.png", &files.first), ("two.png", &files.second)],
+    )
+    .await;
+    let gone = a.value("SELECT MIN(sha256) FROM files").await.unwrap();
+    let other = a.value("SELECT MAX(sha256) FROM files").await.unwrap();
+    a.sql(&format!(
+        "UPDATE files SET path = 'deleted/one.png' WHERE sha256 = '{gone}'"
+    ))
+    .await;
+    choose(&a, json!({"upload": true, "keepAll": false})).await;
+
+    pass(&a.db).await.unwrap();
+
+    assert!(dav.files().keys().any(|key| key.contains(&other)));
+    assert!(
+        !dav.files().keys().any(|key| key.contains(&gone)),
+        "nothing was uploaded for the missing file"
+    );
+}
+
+#[tokio::test]
+async fn a_thumbnail_the_folder_refuses_does_not_stop_the_others() {
+    let (url, dav) = serve().await;
+    let files = fixtures();
+    let a = Device::open(
+        &url,
+        &[("one.png", &files.first), ("two.png", &files.second)],
+    )
+    .await;
+    choose(&a, json!({"upload": true, "keepAll": true})).await;
+    a.sync(Trigger::Full).await;
+    pass(&a.db).await.unwrap();
+    let b = Device::open(&url, &[]).await;
+    choose(&b, json!({"keepAll": false})).await;
+    b.sync(Trigger::Full).await;
+    pass(&b.db).await.unwrap();
+    b.sync(Trigger::Full).await;
+    let refused = b.value("SELECT MIN(sha256) FROM files").await.unwrap();
+    dav.refuse(&format!("thumbnails/{refused}"));
+
+    // The first failure may come before the others were tried.
+    let _ = previews(&b.db, true).await;
+    previews(&b.db, true)
+        .await
+        .expect("sites are asked for what the folder does not give");
+
+    assert_eq!(
+        count(
+            &b,
+            &format!(
+                "SELECT CAST(count(*) AS TEXT) FROM files WHERE sha256 <> '{refused}' AND thumb_path IS NOT NULL"
+            )
+        )
+        .await,
+        "1"
+    );
+}
+
+#[tokio::test]
 async fn a_provider_only_gif_animates_from_an_existing_still_poster() {
     let _turns = MOTION_TESTS.lock().await;
     let dir = tempfile::tempdir().unwrap();

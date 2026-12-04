@@ -164,9 +164,13 @@ pub(super) async fn free_space_of(
         let Ok(_freeing) = db.scan.lock.try_write() else {
             return Ok(());
         };
-        let local = db
+        // Its folder is gone or was replaced; the next scan sorts this file out.
+        let Ok(local) = db
             .library()
-            .resolve_file(Path::new(&root), Path::new(&path))?;
+            .resolve_file(Path::new(&root), Path::new(&path))
+        else {
+            continue;
+        };
         // The row moves to the synced copy before the file goes, so a scan never sees a LOCAL
         // row without its file. A file left behind by a failed removal is claimed again.
         db.call(move |c| {
