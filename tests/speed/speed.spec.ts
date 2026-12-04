@@ -182,7 +182,9 @@ async function runAction(page: Page, action: Action) {
     for (const type of ['keydown', 'pointerdown']) {
       addEventListener(type, (event) => { clock.speedInputAt ??= event.timeStamp; }, { capture: true, once: true });
     }
-    return document.querySelector(target)?.getAttribute('src') ?? null;
+    const element = document.querySelector(target);
+    // A paused video can already show a later frame: playing means time moves past it.
+    return { src: element?.getAttribute('src') ?? null, time: element instanceof HTMLVideoElement ? element.currentTime : 0 };
   }, selector);
   if ('press' in action) await page.keyboard.press(action.press);
   else await page.locator(action.click).first().click({ timeout: WAIT_MS });
@@ -190,9 +192,9 @@ async function runAction(page: Page, action: Action) {
     const element = document.querySelector(target);
     const visible = element !== null && element.getBoundingClientRect().height > 0;
     const done = 'plays' in wanted
-      ? element instanceof HTMLVideoElement && !element.paused && element.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA && element.currentTime > 0
+      ? element instanceof HTMLVideoElement && !element.paused && element.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA && element.currentTime > previous.time
       : 'replaces' in wanted
-        ? visible && element.getAttribute('src') !== previous && (!(element instanceof HTMLImageElement) || element.naturalWidth > 0)
+        ? visible && element.getAttribute('src') !== previous.src && (!(element instanceof HTMLImageElement) || element.naturalWidth > 0)
         : visible;
     const startedAt = (window as InputClock).speedInputAt;
     return done && startedAt !== undefined ? performance.now() - startedAt : null;

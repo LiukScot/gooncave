@@ -7,11 +7,24 @@ test.describe('phone video controls', () => {
   test.use({ hasTouch: PHONE.hasTouch, isMobile: PHONE.isMobile, viewport: PHONE.viewport });
 
   test('a Library video plays in its own tile instead of opening the file', async ({ page }) => {
-    await page.goto('/app/gallery');
-    const tile = page.locator('.gallery-thumb').filter({ has: page.locator('[data-test-id="file-card"][aria-label*="clip.mp4"]') });
-    await tile.getByRole('button', { name: /^Play video/ }).tap();
-    await expect(tile.locator('[data-test-id="gallery-inline-video"]')).toBeVisible();
-    await expect(page).not.toHaveURL(/fileId=/);
+    // Its own video: other tests delete the fixture files, and the order of tests is not fixed.
+    const foldersResponse = await page.request.get('/folders');
+    const { folders } = await foldersResponse.json() as { folders: { id: string }[] };
+    const upload = await page.request.post(`/folders/${folders[0].id}/uploads`, {
+      multipart: { files: { name: 'tile-inline.mp4', mimeType: 'video/mp4', buffer: videoFixture() } }
+    });
+    expect(upload.ok()).toBe(true);
+    const { uploaded } = await upload.json() as { uploaded: { fileId: string }[] };
+    try {
+      await page.goto('/app/gallery');
+      const tile = page.locator('.gallery-thumb').filter({ has: page.locator('[data-test-id="file-card"][aria-label*="tile-inline.mp4"]') });
+      await tile.getByRole('button', { name: /^Play video/ }).tap();
+      await expect(tile.locator('[data-test-id="gallery-inline-video"]')).toBeVisible();
+      await expect(page).not.toHaveURL(/fileId=/);
+    } finally {
+      const removed = await page.request.delete(`/files/${uploaded[0].fileId}`);
+      expect(removed.ok()).toBe(true);
+    }
   });
 
   test('the buttons over a video are 48px and the video bar still fits beside them', async ({ page }) => {
