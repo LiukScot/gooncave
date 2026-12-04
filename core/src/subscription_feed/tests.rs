@@ -405,6 +405,69 @@ async fn the_first_opening_reports_how_many_searches_it_has_read() {
     task.abort();
 }
 #[tokio::test]
+async fn an_opening_reading_older_posts_names_the_sites_it_reads() {
+    // An e621 of posts 1 to 100 whose older pages wait for `gate`.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let opened = gate.clone();
+    let app = Router::new().fallback(any(move |request: Request| {
+        let gate = opened.clone();
+        async move {
+            let query = request.uri().query().unwrap_or("").to_owned();
+            let url = reqwest::Url::parse(&format!("https://fixture.example/?{query}")).unwrap();
+            let params = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+            let below = match params["page"].strip_prefix('b') {
+                Some(below) => {
+                    gate.notified().await;
+                    below.parse::<u64>().unwrap()
+                }
+                None => 101,
+            };
+            let rows = (1..below).rev().take(40).map(|id| json!({"id":id,
+                "file":{"url":"https://cdn.example.com/post.jpg","ext":"jpg"},
+                "preview":{"url":"https://cdn.example.com/preview.jpg"},"tags":{"general":["fox"]},
+                "created_at":time::OffsetDateTime::from_unix_timestamp(1_800_000_000 + id as i64 * 60).unwrap()
+                    .format(&time::format_description::well_known::Rfc3339).unwrap(),
+                "relationships":{},"pools":[]})).collect::<Vec<_>>();
+            Json(json!({"posts":rows})).into_response()
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (_dir, db) = open();
+    let site = setup(&db, "e621", &base).await;
+    subscribe(&db, json!(["fox"])).await;
+    // Read here rather than by an opening, whose own sync would still be starting.
+    assert!(sync_sites(&db, &t(), std::slice::from_ref(&site), false)
+        .await
+        .is_empty());
+    // Everything saved is read.
+    db.call(|c| {
+            for id in 61..=100 {
+                c.execute("INSERT INTO read_marks(scope,item_key,user_id,read_at) VALUES ('post',?1,?2,'2026-11-19')",
+                    params![format!("fixture:{id}"), OWNER_ID])?;
+            }
+            Ok(())
+        }).await.unwrap();
+    let opening = {
+        let db = db.clone();
+        tokio::spawn(async move { page(&db, &t(), vec![site], options(None, 40, true)).await })
+    };
+    let mut seen = json!(null);
+    for _ in 0..200 {
+        seen = progress(State(db.clone())).await.0;
+        if !seen["total"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(seen, json!({"read": 0, "total": 0, "sites": ["Fixture"]}));
+    gate.notify_one();
+    let shown = opening.await.unwrap().unwrap();
+    assert_eq!(shown["posts"].as_array().unwrap().len(), 40);
+    task.abort();
+}
+#[tokio::test]
 async fn an_opening_that_is_abandoned_no_longer_reports_progress() {
     let app = Router::new().fallback(any(std::future::pending::<Json<Value>>));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

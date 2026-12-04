@@ -60,5 +60,10 @@ describe('useSubscriptionProgress', () => {
       count: '3 of 10'
     });
     expect(syncProgressText({ read: 0, total: 2, sites: [] }).label).toBe('Reading your searches…');
+    // A feed page reading older posts counts no searches.
+    expect(syncProgressText({ read: 0, total: 0, sites: ['e621', 'Rule34'] })).toEqual({
+      label: 'Looking for older e621 and Rule34 posts…',
+      count: null
+    });
   });
 });

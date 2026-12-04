@@ -9,6 +9,7 @@ export function ExploreReadFooter({
   readTrackingEnabled,
   unreadOnly,
   loading,
+  loadingStatus,
   onLoadMore,
   onMarkLoadedRead
 }: {
@@ -18,6 +19,8 @@ export function ExploreReadFooter({
   readTrackingEnabled: boolean;
   unreadOnly: boolean;
   loading: boolean;
+  /** What a long load is doing, shown beside its progress. */
+  loadingStatus?: string | null;
   onLoadMore: () => Promise<ExplorePost[]>;
   onMarkLoadedRead: () => void;
 }) {
@@ -25,7 +28,10 @@ export function ExploreReadFooter({
     return (
       <div className="flex justify-center mt-4">
         {loading ? (
-          <WavyProgress label="Loading more posts" />
+          <div className="flex flex-col items-center gap-2 text-muted-foreground" role="status">
+            <WavyProgress label="Loading more posts" />
+            {loadingStatus ? <span className="text-sm">{loadingStatus}</span> : null}
+          </div>
         ) : (
           <button
             type="button"

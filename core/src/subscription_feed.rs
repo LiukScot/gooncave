@@ -168,21 +168,37 @@ async fn sync_sites(
     if rows.is_empty() {
         return HashMap::new();
     }
-    let mut names = Vec::new();
-    for row in &rows {
-        let name = &sites[row.site].name;
-        if !names.contains(name) {
-            names.push(name.clone());
-        }
-    }
     *db.subscription_progress
         .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some((0, rows.len(), names));
+        .unwrap_or_else(|p| p.into_inner()) = Some((0, rows.len(), site_names(sites, &rows)));
     let reported = Reported(db);
     let (saved, failed) = run(db, t, sites, rows, sync_job, true).await;
     drop(reported);
     hits(db, sites, &saved).await;
     failed
+}
+/// The names of the sites `rows` read, each once, as the progress shows them.
+fn site_names(sites: &[Site], rows: &[Row]) -> Vec<String> {
+    let mut names = Vec::new();
+    for row in rows {
+        let name = &sites[row.site].name;
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+/// Reports a feed page reading older posts of `sites`, unless a sync is reporting its own.
+fn report_older(db: &Database, sites: Vec<String>) -> Option<Reported<'_>> {
+    let mut progress = db
+        .subscription_progress
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if progress.is_some() {
+        return None;
+    }
+    *progress = Some((0, 0, sites));
+    Some(Reported(db))
 }
 /// Ends the reported progress with its sync, also when the request running it is dropped.
 struct Reported<'a>(&'a Database);

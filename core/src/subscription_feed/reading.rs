@@ -22,8 +22,9 @@ pub(super) async fn feed(
     let page = page(&db, &t, sites, q).await?;
     Ok(Json(page))
 }
-/// One feed page from the saved posts. The first page reads the searches never read before and
-/// starts a sync in the background; the posts it finds wait above (see [`new_posts`]).
+/// One feed page from the saved posts. The first page reads the searches never read before and,
+/// once it has its posts, starts a sync in the background; the posts it finds wait above (see
+/// [`new_posts`]).
 pub(super) async fn page(
     db: &Database,
     t: &Transport,
@@ -62,8 +63,6 @@ pub(super) async fn page(
             let _guard = db.subscription_feed.lock().await;
             failed = sync_sites(db, t, &sites, true).await;
         }
-        let (db, t) = (db.clone(), t.clone());
-        tokio::spawn(async move { sync(&db, &t, false).await });
     }
     let key = q.cursor.clone().unwrap_or_else(Key::top);
     let deadline = Instant::now() + READ_BUDGET;
@@ -103,10 +102,17 @@ pub(super) async fn page(
             })
             .take(subs::PARALLEL_SEARCHES)
             .collect::<Vec<_>>();
+        let reported = report_older(db, site_names(&sites, &batch));
         let (saved, errors) = run(db, t, &sites, batch, older_job, false).await;
+        drop(reported);
         hits(db, &sites, &saved).await;
         failed.extend(errors);
     };
+    if q.cursor.is_none() {
+        // After the page's own reading: the sync would compete with it for the same sites.
+        let (db, t) = (db.clone(), t.clone());
+        tokio::spawn(async move { sync(&db, &t, false).await });
+    }
     let has_more = posts.len() > q.limit || floor.is_some();
     let posts = posts.into_iter().take(q.limit).collect::<Vec<_>>();
     let next = posts.last().map(|(k, _)| k.clone()).unwrap_or(key);
@@ -167,7 +173,7 @@ pub(super) async fn page(
 }
 /// The searches the running sync has read and has to read, `read` and `total`, and the names of
 /// the sites it reads, `sites`; all null when no sync runs. A failed site's searches never count
-/// as read.
+/// as read. `total` is 0 while a feed page reads older posts of `sites`, which it does not count.
 pub(super) async fn progress(State(db): State<Database>) -> Json<Value> {
     let progress = db
         .subscription_progress

@@ -12,15 +12,22 @@ const SITE_LIST = new Intl.ListFormat('en', { type: 'conjunction' });
 /**
  * What the waiting feed says: the sites the sync reads, and how many of its searches it read
  * when there is more than one, as one search goes from none read to done with nothing between.
+ * A `total` of 0 is a feed page reading older posts of `sites`.
  */
 export const syncProgressText = ({ read, total, sites }: SubscriptionProgress) => ({
-  label: sites.length ? `Loading ${SITE_LIST.format(sites)} posts…` : 'Reading your searches…',
+  label:
+    total === 0
+      ? `Looking for older ${SITE_LIST.format(sites)} posts…`
+      : sites.length
+        ? `Loading ${SITE_LIST.format(sites)} posts…`
+        : 'Reading your searches…',
   count: total > 1 ? `${read} of ${total}` : null
 });
 
 /**
- * The searches the running Subscriptions sync has read, asked every half second while
- * `active`. `null` until a sync reports, and again once `active` turns off.
+ * The searches the running Subscriptions sync has read, or the sites a feed page reads older
+ * posts of, asked every half second while `active`. `null` until a sync reports, and again once
+ * `active` turns off.
  */
 export function useSubscriptionProgress(active: boolean): SubscriptionProgress | null {
   const [progress, setProgress] = useState<SubscriptionProgress | null>(null);
