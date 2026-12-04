@@ -186,7 +186,9 @@ beforeEach(() => {
     '/explore/vote': () => ({ ok: true }),
     '/explore/favorite': () => ({ ok: true, fileId: null, voteError: null }),
     '/explore/unfavorite': () => ({ ok: true, removedLocalFile: false }),
-    '/read-marks/history/remove': () => ({ removed: 1 })
+    '/read-marks/history/remove': () => ({ removed: 1 }),
+    // Why a feed loads from its first page goes to the app log.
+    '/report/window-error': () => ({ ok: true })
   };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://localhost');

@@ -216,7 +216,8 @@ export type FillOptions = {
   /**
    * Below this many released posts the fill goes on past `maxRounds`, up to
    * three times it: when most posts are hidden as read, five rounds can end
-   * with one post next to Load more.
+   * with one post next to Load more. With no post released yet it goes on
+   * until one is, the sites end or `signal` aborts: an empty load shows nothing.
    */
   minPosts?: number;
   keep: (post: ExplorePost) => boolean;
@@ -359,6 +360,7 @@ const fetchHotRound = async (
 };
 
 const hasRoundLeft = (round: number, released: number, options: FillOptions) =>
+  released === 0 ||
   round < options.maxRounds ||
   (released < (options.minPosts ?? 0) && round < options.maxRounds * 3);
 

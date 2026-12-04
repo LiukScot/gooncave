@@ -358,6 +358,35 @@ describe('fillPages', () => {
     expect(more.hasMore).toBe(true);
   });
 
+  it('goes on past every cap until a load has a post to show', async () => {
+    // One site, one post per page, and only the twentieth post unread.
+    const { calls, fetchPage } = fakeSites({
+      a: Array.from({ length: 30 }, (_, n) => [post('a', `a${n}`, 1000 - n)])
+    });
+
+    const opened = await openStreams(
+      ['a'],
+      options(fetchPage, { limit: 1, target: 40, maxRounds: 2, minPosts: 3, keep: (entry) => entry.remoteId === 'a19' })
+    );
+
+    expect(ids(opened.posts)).toEqual(['a19']);
+    expect(calls.length).toBeGreaterThan(2 * 3);
+    expect(opened.hasMore).toBe(true);
+  });
+
+  it('stops a load with nothing to show once its search is replaced', async () => {
+    const controller = new AbortController();
+    let asked = 0;
+    const opened = await openStreams(['a'], options(async (_siteId, page) => {
+      asked += 1;
+      if (asked === 10) controller.abort();
+      return [post('a', `a${page}`, 1000 - page)];
+    }, { limit: 1, target: 40, maxRounds: 2, keep: () => false, signal: controller.signal }));
+
+    expect(opened.posts).toEqual([]);
+    expect(asked).toBe(10);
+  });
+
   it('goes past the round cap while read posts leave too few to show', async () => {
     // One site, one post per page, and only every third post unread.
     const { fetchPage } = fakeSites({
