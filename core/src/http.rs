@@ -23,6 +23,9 @@ use crate::{
     settings, Error, Result,
 };
 
+mod content;
+pub(crate) use content::*;
+
 const LOCAL_HTTP_BACKLOG: u32 = 1024;
 
 pub type AssetLoader = Arc<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
@@ -39,78 +42,89 @@ pub struct Server {
     database: Database,
 }
 
+/// Listens on the port saved by the last run, or a free one it then saves, so the app keeps
+/// one origin and its site data across runs.
+fn saved_port_listener(connection: &mut rusqlite::Connection) -> Result<TcpListener> {
+    let transaction =
+        connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let saved: Option<String> = transaction
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'core.http_port'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let port = match saved {
+        Some(value) => value
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or_else(|| Error::Storage("Invalid saved local HTTP port.".into()))?,
+        None => 0,
+    };
+    let socket = TcpSocket::new_v4()?;
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AddrInUse {
+            Error::Storage("GoonCave's saved local port is in use. Close another running copy of GoonCave or the application using that port, then open GoonCave again.".into())
+        } else { Error::Io(error) }
+    })?;
+    let listener = socket.listen(LOCAL_HTTP_BACKLOG)?;
+    transaction.execute(
+        "INSERT INTO meta (key, value) VALUES ('core.http_port', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [listener.local_addr()?.port().to_string()],
+    )?;
+    transaction.commit()?;
+    Ok(listener)
+}
+
+/// The app's own pages and assets for a GET or HEAD outside the API; the app's routes are its
+/// index page.
+async fn serve_frontend(frontend: Arc<Frontend>, request: Request) -> Response {
+    let path = request.uri().path();
+    if !is_frontend_path(path)
+        || !matches!(
+            *request.method(),
+            axum::http::Method::GET | axum::http::Method::HEAD
+        )
+    {
+        return unavailable().await.into_response();
+    }
+    match frontend.as_ref() {
+        Frontend::Embedded(assets) => match assets(path) {
+            Some((bytes, mime)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
+        Frontend::Directory(directory) => {
+            if path == "/" || path == "/app" || path.starts_with("/app/") {
+                ServeFile::new(directory.join("index.html"))
+                    .oneshot(request)
+                    .await
+                    .unwrap_or_else(|never| match never {})
+                    .into_response()
+            } else {
+                ServeDir::new(directory)
+                    .oneshot(request)
+                    .await
+                    .unwrap_or_else(|never| match never {})
+                    .into_response()
+            }
+        }
+    }
+}
+
 impl Server {
     pub async fn bind(database: Database, port: u16, frontend: Frontend) -> Result<Self> {
         let listener = if port == 0 {
-            database.call(|connection| {
-                let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                let saved: Option<String> = transaction.query_row(
-                    "SELECT value FROM meta WHERE key = 'core.http_port'", [], |row| row.get(0),
-                ).optional()?;
-                let port = match saved {
-                    Some(value) => value.parse::<u16>().ok().filter(|port| *port != 0)
-                        .ok_or_else(|| Error::Storage("Invalid saved local HTTP port.".into()))?,
-                    None => 0,
-                };
-                let socket = TcpSocket::new_v4()?;
-                #[cfg(unix)]
-                socket.set_reuseaddr(true)?;
-                socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).map_err(|error| {
-                    if error.kind() == std::io::ErrorKind::AddrInUse {
-                        Error::Storage("GoonCave's saved local port is in use. Close another running copy of GoonCave or the application using that port, then open GoonCave again.".into())
-                    } else { Error::Io(error) }
-                })?;
-                let listener = socket.listen(LOCAL_HTTP_BACKLOG)?;
-                transaction.execute(
-                    "INSERT INTO meta (key, value) VALUES ('core.http_port', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    [listener.local_addr()?.port().to_string()],
-                )?;
-                transaction.commit()?;
-                Ok(listener)
-            }).await?
+            database.call(saved_port_listener).await?
         } else {
             TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?
         };
         let authority = listener.local_addr()?.to_string();
         let origin = format!("http://{authority}");
         let frontend = Arc::new(frontend);
-        let frontend = any(move |request: Request| {
-            let frontend = frontend.clone();
-            async move {
-                let path = request.uri().path();
-                if !is_frontend_path(path)
-                    || !matches!(
-                        *request.method(),
-                        axum::http::Method::GET | axum::http::Method::HEAD
-                    )
-                {
-                    return unavailable().await.into_response();
-                }
-                match frontend.as_ref() {
-                    Frontend::Embedded(assets) => match assets(path) {
-                        Some((bytes, mime)) => {
-                            ([(header::CONTENT_TYPE, mime)], bytes).into_response()
-                        }
-                        None => StatusCode::NOT_FOUND.into_response(),
-                    },
-                    Frontend::Directory(directory) => {
-                        if path == "/" || path == "/app" || path.starts_with("/app/") {
-                            ServeFile::new(directory.join("index.html"))
-                                .oneshot(request)
-                                .await
-                                .unwrap_or_else(|never| match never {})
-                                .into_response()
-                        } else {
-                            ServeDir::new(directory)
-                                .oneshot(request)
-                                .await
-                                .unwrap_or_else(|never| match never {})
-                                .into_response()
-                        }
-                    }
-                }
-            }
-        });
+        let frontend = any(move |request: Request| serve_frontend(frontend.clone(), request));
         let router = routes(database.clone())
             .fallback(frontend)
             .layer(middleware::from_fn(
@@ -343,188 +357,6 @@ pub async fn unavailable() -> Error {
     Error::Unavailable("This feature is not available in this development build. You can use Appearance, Extra, Shortcuts and Blacklist settings.")
 }
 
-async fn content(
-    State(database): State<Database>,
-    Path(id): Path<String>,
-    mut request: Request,
-) -> Result<Response> {
-    let lookup = id.clone();
-    let remote: bool = database
-        .call(move |c| {
-            Ok(c.query_row(
-                "SELECT location_type = 'REMOTE' FROM files WHERE id = ?1",
-                [lookup],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(false))
-        })
-        .await?;
-    database.originals.opened(&id);
-    if remote {
-        if let Err(error) = crate::originals::fetch(&database, &id).await {
-            return Ok((
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error": error.to_string()})),
-            )
-                .into_response());
-        }
-        database.originals.downloaded_by_opening(&id);
-    }
-    let library = database.clone();
-    let resolved = database
-        .call(move |connection| {
-            let Some((path, metadata, hash)) = local_file(&library, connection, &id)? else {
-                return Ok(None);
-            };
-            let modified = metadata.modified()?;
-            let elapsed = modified
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|error| {
-                    Error::Storage(format!("invalid media modification time: {error}"))
-                })?;
-            let etag = HeaderValue::from_str(&format!(
-                "\"{hash}-{}-{}\"",
-                metadata.len(),
-                elapsed.as_millis()
-            ))
-            .map_err(|error| Error::Storage(format!("invalid media validator: {error}")))?;
-            let modified =
-                std::time::UNIX_EPOCH + std::time::Duration::from_secs(elapsed.as_secs());
-            Ok(Some((path, etag, modified)))
-        })
-        .await?;
-    let Some((path, etag, modified)) = resolved else {
-        return Ok((
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "File not found."})),
-        )
-            .into_response());
-    };
-    if request
-        .headers()
-        .get(header::IF_RANGE)
-        .is_some_and(|validator| {
-            validator != etag
-                && validator
-                    .to_str()
-                    .ok()
-                    .and_then(|value| httpdate::parse_http_date(value).ok())
-                    .is_none_or(|date| date < modified)
-        })
-    {
-        request.headers_mut().remove(header::RANGE);
-    }
-    let not_modified = request
-        .headers()
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value.split(',').any(|value| {
-                let value = value.trim().strip_prefix("W/").unwrap_or(value.trim());
-                value == "*" || value == etag.to_str().expect("validated header")
-            })
-        });
-    let download = request
-        .uri()
-        .query()
-        .is_some_and(|query| query.split('&').any(|pair| pair == "download=1"));
-    let disposition = download.then(|| attachment(&path));
-    let mut response = if not_modified {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else {
-        ServeFile::new(path)
-            .oneshot(request)
-            .await
-            .unwrap_or_else(|never| match never {})
-            .map(Body::new)
-    };
-    if let Some(disposition) = disposition {
-        response
-            .headers_mut()
-            .insert(header::CONTENT_DISPOSITION, disposition);
-    }
-    response.headers_mut().insert(header::ETAG, etag);
-    // The ETag lets the web view revalidate with a cheap 304 instead of rereading the file.
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-cache"),
-    );
-    response.headers_mut().insert(
-        header::LAST_MODIFIED,
-        HeaderValue::from_str(&httpdate::fmt_http_date(modified)).expect("formatted HTTP date"),
-    );
-    Ok(response)
-}
-
-/// The file on this device for the library file `id`, with its metadata and hash, or None when
-/// its row or the file itself is gone. Runs on the database thread.
-pub(crate) fn local_file(
-    database: &Database,
-    connection: &rusqlite::Connection,
-    id: &str,
-) -> Result<Option<(PathBuf, std::fs::Metadata, String)>> {
-    let record: Option<(String, String, String)> = connection
-        .query_row(
-            "SELECT files.path, folders.path, files.sha256 FROM files JOIN library_folders AS folders ON files.folder_id = folders.id
-             WHERE files.id = ?1 AND folders.user_id = ?2 AND folders.type = 'LOCAL'",
-            params![id, OWNER_ID],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-    let Some((path, root, hash)) = record else {
-        return Ok(None);
-    };
-    let found = database
-        .library()
-        .resolve_file(std::path::Path::new(&root), std::path::Path::new(&path))
-        .and_then(|path| Ok((std::fs::metadata(&path)?, path)));
-    match found {
-        Ok((metadata, path)) => Ok(Some((path, metadata, hash))),
-        // The row outlives a file or folder removed outside the app until the next scan.
-        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-/// `attachment` with an ASCII fallback name and the exact UTF-8 name, as browsers expect.
-fn attachment(path: &std::path::Path) -> HeaderValue {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "download".into());
-    let ascii: String = name
-        .chars()
-        .map(|character| match character {
-            '"' | '\\' => '_',
-            ' '..='~' => character,
-            _ => '_',
-        })
-        .collect();
-    let encoded: String = name
-        .bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'!'
-            | b'~'
-            | b'*'
-            | b'\''
-            | b'('
-            | b')' => char::from(byte).to_string(),
-            _ => format!("%{byte:02X}"),
-        })
-        .collect();
-    HeaderValue::from_str(&format!(
-        "attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}"
-    ))
-    .expect("visible ASCII header")
-}
-
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         if let Error::Refused { code, message } = &self {
@@ -552,64 +384,4 @@ impl IntoResponse for Error {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_refusal_tells_the_client_it_may_retry() {
-        let response = Error::Refused {
-            code: "BOORU_CAPTCHA",
-            message: "wait".into(),
-        }
-        .into_response();
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        let body = axum::body::to_bytes(response.into_body(), 1024)
-            .await
-            .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-            json!({"error": "wait", "code": "BOORU_CAPTCHA"})
-        );
-    }
-    /// The iPhone app drops a server whose socket iOS took back and starts another; the workers of
-    /// the dropped one must stop, or every restart adds a second sync, tagger and originals worker.
-    #[tokio::test]
-    async fn a_dropped_server_stops_its_workers() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
-        let server = Server::bind(db.clone(), 0, Frontend::Directory(dir.path().into()))
-            .await
-            .unwrap();
-        let clones = || Arc::strong_count(&db.favorites);
-        // Each worker holds its own copy of the database, and serve spawns them all at once.
-        let before = clones();
-        let (_shutdown, receiver) = oneshot::channel();
-        let serving = tokio::spawn(server.serve(receiver));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while clones() <= before {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the workers never started"
-            );
-            tokio::task::yield_now().await;
-        }
-        serving.abort();
-        let _ = serving.await;
-        while clones() > 1 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "{} workers still run after the server was dropped",
-                clones() - 1
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    }
-
-    #[test]
-    fn download_names_keep_unicode_and_cannot_break_the_header() {
-        assert_eq!(
-            attachment(std::path::Path::new("dir/é \"x\".png")),
-            "attachment; filename=\"_ _x_.png\"; filename*=UTF-8''%C3%A9%20%22x%22.png"
-        );
-    }
-}
+mod tests;

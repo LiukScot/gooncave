@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useForm, type UseFormRegister } from 'react-hook-form';
+import { useEffect, useState, type FocusEvent } from 'react';
+import { useForm, type UseFormRegister, type UseFormRegisterReturn } from 'react-hook-form';
 
 import {
   type BooruSiteAddFormInput,
@@ -15,6 +15,7 @@ import {
   SESSION_COOKIE_HELP,
   credentialFieldsForSchema
 } from './shared';
+import { siteEngine, useEngineDetection, type SitePrefill } from './useEngineDetection';
 
 import type {
   BooruCredentialSchema,
@@ -31,13 +32,7 @@ type AddBooruSiteFormProps = {
     payload: ReturnType<typeof toBooruSiteCreatePayload>
   ) => Promise<void>;
   onDetect: (baseUrl: string) => Promise<BooruDetectionResult>;
-  prefill?: {
-    name: string;
-    baseUrl: string;
-    engine: BooruEngineType;
-    credentialSchema: BooruCredentialSchema;
-    supportsSessionCookie: boolean;
-  } | null;
+  prefill?: SitePrefill | null;
 };
 
 function DetectionFailure({
@@ -216,18 +211,96 @@ function CredentialFields({
   );
 }
 
+/**
+ * Why the form cannot be sent yet, or null when it can. FurAffinity asks for both
+ * cookies here only where no sign-in window can take them.
+ */
+export const submitProblem = (
+  engine: BooruEngineType | null,
+  signInAvailable: boolean,
+  values: Pick<BooruSiteAddFormValues, 'cookieA' | 'cookieB'>
+): string | null => {
+  if (!engine) return 'No engine selected. Wait for detection or choose manually.';
+  const cookiesMissing = !values.cookieA.trim() || !values.cookieB.trim();
+  if (engine === 'furaffinity' && !signInAvailable && cookiesMissing) {
+    return 'Cookie a and Cookie b are both required.';
+  }
+  return null;
+};
+
+function DetectionStatus({
+  detecting,
+  detection
+}: {
+  detecting: boolean;
+  detection: BooruDetectionResult | null;
+}) {
+  return (
+    <>
+      {detecting ? (
+        <div className="col-12 text-muted-foreground text-sm">
+          Detecting engine…
+        </div>
+      ) : null}
+      {detection && 'engine' in detection ? (
+        <div className="col-12">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="badge text-bg-success">
+              Detected: {ENGINE_LABELS[detection.engine]}
+            </span>
+          </div>
+        </div>
+      ) : null}
+      {detection && 'error' in detection ? (
+        <DetectionFailure failure={detection} />
+      ) : null}
+    </>
+  );
+}
+
+/** A half-width labelled text field of the add form, with its validation message under it. */
+function SiteTextField({
+  id,
+  label,
+  placeholder,
+  registration,
+  error,
+  onBlur
+}: {
+  id: string;
+  label: string;
+  placeholder: string;
+  registration: UseFormRegisterReturn;
+  error?: string;
+  /** Replaces the registration's own blur, as the URL field normalizes what was typed. */
+  onBlur?: (value: string) => void;
+}) {
+  return (
+    <div className="col-md-6">
+      <label htmlFor={id} className="form-label text-sm mb-1 text-muted-foreground">
+        {label}
+      </label>
+      <input
+        id={id}
+        type="text"
+        className="form-control form-control-sm bg-background text-foreground border-secondary"
+        placeholder={placeholder}
+        {...registration}
+        {...(onBlur ? { onBlur: (event: FocusEvent<HTMLInputElement>) => onBlur(event.target.value) } : {})}
+      />
+      {error ? <div className="text-destructive text-sm mt-1">{error}</div> : null}
+    </div>
+  );
+}
+
 export function AddBooruSiteForm({
   signInAvailable = false,
   onCreate,
   onDetect,
   prefill
 }: AddBooruSiteFormProps) {
-  const [detection, setDetection] = useState<BooruDetectionResult | null>(null);
-  const [detecting, setDetecting] = useState(false);
-  const [detectError, setDetectError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [addingBusy, setAddingBusy] = useState(false);
-  const onDetectRef = useRef(onDetect);
   const form = useForm<
     BooruSiteAddFormInput,
     unknown,
@@ -254,111 +327,40 @@ export function AddBooruSiteForm({
   } = form;
   const baseUrl = watch('baseUrl');
   const normalizedBaseUrl = ensureHttps(baseUrl);
-  const detectedEngine = useMemo(() => {
-    if (detection && 'engine' in detection) {
-      return detection.engine;
-    }
-    return null;
-  }, [detection]);
-  const prefillBaseUrl = ensureHttps(prefill?.baseUrl ?? '');
-  const prefillMatchesBaseUrl =
-    !!prefill && !!normalizedBaseUrl && normalizedBaseUrl === prefillBaseUrl;
-  const selectedEngine =
-    detectedEngine ??
-    (prefillMatchesBaseUrl ? (prefill?.engine ?? null) : null);
-  const selectedSchema: BooruCredentialSchema =
-    detection && 'engine' in detection
-      ? detection.credentialSchema
-      : prefillMatchesBaseUrl
-        ? (prefill?.credentialSchema ?? 'none')
-        : 'none';
-  const supportsSessionCookie =
-    detection && 'engine' in detection
-      ? detection.supportsSessionCookie
-      : prefillMatchesBaseUrl
-        ? (prefill?.supportsSessionCookie ?? false)
-        : false;
-
-  useEffect(() => {
-    onDetectRef.current = onDetect;
-  }, [onDetect]);
+  const { detection, detecting, detectError, clear: clearDetection } = useEngineDetection(
+    normalizedBaseUrl,
+    onDetect
+  );
+  const {
+    engine: selectedEngine,
+    schema: selectedSchema,
+    supportsSessionCookie
+  } = siteEngine(detection, prefill, normalizedBaseUrl, ensureHttps(prefill?.baseUrl ?? ''));
 
   useEffect(() => {
     if (!prefill) return;
     setValue('name', prefill.name, { shouldValidate: true });
     setValue('baseUrl', prefill.baseUrl, { shouldValidate: true });
     setSubmitError(null);
-    setDetectError(null);
-    setDetection(null);
-  }, [prefill, setValue]);
-
-  useEffect(() => {
-    setDetection(null);
-    setDetecting(false);
-    setDetectError(null);
-    if (!normalizedBaseUrl) return;
-    let replaced = false;
-    const timeoutId = window.setTimeout(async () => {
-      setDetecting(true);
-      try {
-        const nextDetection = await new Promise<BooruDetectionResult>(
-          (resolve, reject) => {
-            const failTimerId = window.setTimeout(
-              () => reject(new Error('Engine detection timed out. Try again.')),
-              8_000
-            );
-            onDetectRef
-              .current(normalizedBaseUrl)
-              .then((result) => {
-                window.clearTimeout(failTimerId);
-                resolve(result);
-              })
-              .catch((error: unknown) => {
-                window.clearTimeout(failTimerId);
-                reject(error);
-              });
-          }
-        );
-        if (!replaced) setDetection(nextDetection);
-      } catch (error) {
-        if (!replaced) setDetectError((error as Error).message);
-      } finally {
-        if (!replaced) setDetecting(false);
-      }
-    }, 600);
-
-    return () => {
-      replaced = true;
-      window.clearTimeout(timeoutId);
-    };
-  }, [normalizedBaseUrl]);
+    clearDetection();
+  }, [clearDetection, prefill, setValue]);
 
   return (
     <form
       onSubmit={handleSubmit(async (values) => {
-        if (!selectedEngine) {
-          setSubmitError(
-            'No engine selected. Wait for detection or choose manually.'
-          );
-          return;
-        }
-        if (
-          selectedEngine === 'furaffinity' &&
-          !signInAvailable &&
-          (!values.cookieA.trim() || !values.cookieB.trim())
-        ) {
-          setSubmitError('Cookie a and Cookie b are both required.');
+        const problem = submitProblem(selectedEngine, signInAvailable, values);
+        if (problem || !selectedEngine) {
+          setSubmitError(problem);
           return;
         }
         setAddingBusy(true);
         setSubmitError(null);
         try {
           await onCreate(
-            toBooruSiteCreatePayload(values, selectedEngine as BooruEngineType)
+            toBooruSiteCreatePayload(values, selectedEngine)
           );
           reset();
-          setDetection(null);
-          setDetectError(null);
+          clearDetection();
         } catch (error) {
           setSubmitError((error as Error).message);
         } finally {
@@ -367,70 +369,23 @@ export function AddBooruSiteForm({
       })}
       className="row g-2"
     >
-      <div className="col-md-6">
-        <label
-          htmlFor="booru-name"
-          className="form-label text-sm mb-1 text-muted-foreground"
-        >
-          Name
-        </label>
-        <input
-          id="booru-name"
-          type="text"
-          className="form-control form-control-sm bg-background text-foreground border-secondary"
-          placeholder="My booru"
-          {...register('name')}
-        />
-        {errors.name ? (
-          <div className="text-destructive text-sm mt-1">
-            {errors.name.message}
-          </div>
-        ) : null}
-      </div>
-      <div className="col-md-6">
-        <label
-          htmlFor="booru-url"
-          className="form-label text-sm mb-1 text-muted-foreground"
-        >
-          Base URL
-        </label>
-        <input
-          id="booru-url"
-          type="text"
-          className="form-control form-control-sm bg-background text-foreground border-secondary"
-          placeholder="example.com"
-          {...register('baseUrl')}
-          onBlur={(event) => {
-            const normalized = ensureHttps(event.target.value);
-            setValue('baseUrl', normalized, { shouldValidate: true });
-          }}
-        />
-        {errors.baseUrl ? (
-          <div className="text-destructive text-sm mt-1">
-            {errors.baseUrl.message}
-          </div>
-        ) : null}
-      </div>
+      <SiteTextField
+        id="booru-name"
+        label="Name"
+        placeholder="My booru"
+        registration={register('name')}
+        error={errors.name?.message}
+      />
+      <SiteTextField
+        id="booru-url"
+        label="Base URL"
+        placeholder="example.com"
+        registration={register('baseUrl')}
+        error={errors.baseUrl?.message}
+        onBlur={(value) => setValue('baseUrl', ensureHttps(value), { shouldValidate: true })}
+      />
 
-      {detecting ? (
-        <div className="col-12 text-muted-foreground text-sm">
-          Detecting engine…
-        </div>
-      ) : null}
-
-      {detection && 'engine' in detection ? (
-        <div className="col-12">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="badge text-bg-success">
-              Detected: {ENGINE_LABELS[detection.engine]}
-            </span>
-          </div>
-        </div>
-      ) : null}
-
-      {detection && 'error' in detection ? (
-        <DetectionFailure failure={detection} />
-      ) : null}
+      <DetectionStatus detecting={detecting} detection={detection} />
 
       {selectedEngine === 'furaffinity' && signInAvailable ? (
         <p className="col-12 text-muted-foreground text-sm mb-0">
@@ -465,8 +420,7 @@ export function AddBooruSiteForm({
           className="btn btn-sm btn-outline-light"
           onClick={() => {
             reset();
-            setDetection(null);
-            setDetectError(null);
+            clearDetection();
             setSubmitError(null);
           }}
         >

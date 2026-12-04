@@ -3,6 +3,8 @@ import { Pencil, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 
+import { useSubscriptionFilter } from './useSubscriptionFilter';
+
 import type { BooruSite, PoolSubscription } from '@/api';
 import { FoldedBox } from '@/components/FoldedBox';
 import { HelpPopover } from '@/components/HelpPopover';
@@ -13,8 +15,7 @@ import { TagSearchInput } from '@/features/library/TagSearchInput';
 import {
   PanelSection,
   PanelToggle,
-  SearchPanel,
-  type FilterChip
+  SearchPanel
 } from '@/features/shell/SearchPanel';
 import { useBooruSites } from '@/hooks/booru-sites';
 import {
@@ -181,6 +182,72 @@ function SubscriptionTextEditor({
   );
 }
 
+/** Says what was removed, with an Undo that puts it back; an Undo that fails says why. */
+const offerUndo = (message: string, putBack: () => Promise<unknown>) =>
+  toast.success(message, {
+    action: {
+      label: 'Undo',
+      onClick: () => void putBack().catch((error: Error) => toast.error(error.message))
+    }
+  });
+
+function PoolLink({
+  pool,
+  sites,
+  onOpen
+}: {
+  pool: PoolSubscription;
+  /** The pool's own site, for its logo. */
+  sites: BooruSite[];
+  onOpen: () => void;
+}) {
+  const cover = <span className="subscription-cover" />;
+  return (
+    <Link
+      className="subscription-item-open"
+      to="/app/pool"
+      search={{ site: pool.siteId, pool: pool.poolId }}
+      onClick={onOpen}
+    >
+      {pool.coverUrl ? (
+        <RemoteImage
+          src={pool.coverUrl}
+          alt=""
+          className="subscription-cover"
+          loading="lazy"
+          decoding="async"
+          // danbooru's CDN answers 403 without a Referer; `origin`
+          // sends the host and never the path.
+          referrerPolicy="origin"
+          fallback={cover}
+        />
+      ) : (
+        cover
+      )}
+      <span className="subscription-item-title">{pool.name}</span>
+      <span className="subscription-item-meta">
+        <SiteLogos sites={sites} /> {pool.siteName} · {pool.postCount}{' '}
+        {pool.postCount === 1 ? 'page' : 'pages'}
+      </span>
+    </Link>
+  );
+}
+
+/** The list's place when it shows nothing: the filters hide everything, or nothing is followed. */
+function NothingShown({ filtered, loading }: { filtered: boolean; loading: boolean }) {
+  if (filtered) {
+    return <p className="text-muted-foreground text-sm mb-3">Nothing followed matches these filters.</p>;
+  }
+  if (loading) return null;
+  return (
+    <p className="text-muted-foreground text-sm mb-3">
+      Nothing followed yet. Type a search or an artist name above, hit
+      Subscribe next to a search in Explore, or open a comic or a pool and
+      hit Subscribe at the top.
+    </p>
+  );
+}
+
 function Subscriptions() {
   const subscriptions = useSubscriptions();
   const updateTags = useUpdateSubscriptionTags();
@@ -210,45 +277,16 @@ function Subscriptions() {
       : null,
     { action: { label: 'Accounts', onClick: () => void navigate({ to: '/app/settings/accounts' }) } }
   );
-  const [filterText, setFilterText] = useState('');
-  const [hiddenSites, setHiddenSites] = useState<Set<string>>(new Set());
-  const query = filterText.trim().toLowerCase();
-  const matches = (name: string) => name.toLowerCase().includes(query);
-  const sitesOf = (entry: string) =>
-    sites.filter((site) => siteHits[entry]?.includes(site.id));
-  // An entry without results anywhere stays visible only while no site is hidden.
-  const shows = (entry: string) =>
-    matches(entry) &&
-    (hiddenSites.size === 0 ||
-      sitesOf(entry).some((site) => !hiddenSites.has(site.id)));
-  const artistSearches = new Set(subscriptions.data?.artistSearches ?? []);
-  const shownTags = tags.filter((tag) => !artistSearches.has(tag) && shows(tag));
-  const shownArtistSearches = tags.filter((tag) => artistSearches.has(tag) && shows(tag));
-  const shownArtists = artists.filter(shows);
-  const shownPools = pools.filter(
-    (pool) => matches(pool.name) && !hiddenSites.has(pool.siteId)
-  );
-  const enabledSites = sites.filter((site) => !hiddenSites.has(site.id)).length;
-  const filters: FilterChip[] = [
-    ...(query
-      ? [
-          {
-            key: 'text',
-            label: `“${filterText.trim()}”`,
-            clear: () => setFilterText('')
-          }
-        ]
-      : []),
-    ...(hiddenSites.size > 0
-      ? [
-          {
-            key: 'sites',
-            label: `${enabledSites} of ${sites.length} sites`,
-            clear: () => setHiddenSites(new Set())
-          }
-        ]
-      : [])
-  ];
+  const filter = useSubscriptionFilter({
+    tags,
+    artists,
+    artistSearches: new Set(subscriptions.data?.artistSearches ?? []),
+    pools,
+    siteHits,
+    sites
+  });
+  const { shown } = filter;
+  const sitesOf = (entry: string) => sites.filter((site) => siteHits[entry]?.includes(site.id));
   const [newSearch, setNewSearch] = useState('');
   const normalizedNew = normalizeSubscriptionSearch(newSearch);
   const alreadyFollowed =
@@ -264,22 +302,16 @@ function Subscriptions() {
     }
   };
 
-  const add = async () => {
+  // A failure is shown as a toast (useErrorToast above), and the typed text stays.
+  const add = () => {
     if (!normalizedNew || alreadyFollowed) return;
-    try {
-      await addTag.mutateAsync({ search: normalizedNew });
-      setNewSearch('');
-    } catch {
-      // The mutation error is shown as a toast, and the typed text stays.
-    }
+    addTag.mutate({ search: normalizedNew }, { onSuccess: () => setNewSearch('') });
   };
 
   const remove = async (search: string) => {
     const before = tags;
     if (!(await save(tags.filter((tag) => tag !== search)))) return;
-    toast.success(`Unsubscribed from “${search}”`, {
-      action: { label: 'Undo', onClick: () => void save(before) }
-    });
+    offerUndo(`Unsubscribed from “${search}”`, () => save(before));
   };
 
   const removePool = async (pool: PoolSubscription) => {
@@ -290,15 +322,7 @@ function Subscriptions() {
       toast.error((error as Error).message);
       return;
     }
-    toast.success(`Unsubscribed from ${pool.name}`, {
-      action: {
-        label: 'Undo',
-        onClick: () =>
-          followPool
-            .mutateAsync(target)
-            .catch((error: Error) => toast.error(error.message))
-      }
-    });
+    offerUndo(`Unsubscribed from ${pool.name}`, () => followPool.mutateAsync(target));
   };
 
   const removeArtist = async (artist: string) => {
@@ -308,15 +332,7 @@ function Subscriptions() {
       // The mutation error is shown under the list.
       return;
     }
-    toast.success(`Unfollowed ${artist}`, {
-      action: {
-        label: 'Undo',
-        onClick: () =>
-          followArtist
-            .mutateAsync(artist)
-            .catch((error: Error) => toast.error(error.message))
-      }
-    });
+    offerUndo(`Unfollowed ${artist}`, () => followArtist.mutateAsync(artist));
   };
 
   const openSearch = (search: string) => {
@@ -346,7 +362,7 @@ function Subscriptions() {
         className="flex items-center gap-2 mb-3"
         onSubmit={(event) => {
           event.preventDefault();
-          void add();
+          add();
         }}
       >
         <label className="visually-hidden" htmlFor="subscription-new-search">
@@ -359,7 +375,7 @@ function Subscriptions() {
           value={newSearch}
           onChange={setNewSearch}
           onClear={() => setNewSearch('')}
-          onSubmit={() => void add()}
+          onSubmit={add}
         />
         <button
           className="btn btn-primary btn-sm shrink-0"
@@ -373,7 +389,7 @@ function Subscriptions() {
 
       <SearchPanel
         title="Filter subscriptions"
-        filters={filters}
+        filters={filter.chips}
         search={
           <input
             className="form-control"
@@ -382,27 +398,21 @@ function Subscriptions() {
             autoComplete="off"
             aria-label="Filter subscriptions by name"
             placeholder="Name"
-            value={filterText}
-            onChange={(event) => setFilterText(event.target.value)}
+            value={filter.text}
+            onChange={(event) => filter.setText(event.target.value)}
           />
         }
       >
         <PanelSection
           label="Sites"
-          aside={sites.length > 0 ? `${enabledSites} of ${sites.length}` : undefined}
+          aside={sites.length > 0 ? `${filter.shownSites} of ${sites.length}` : undefined}
         >
           <div className="panel-pills">
             {sites.map((site) => (
               <PanelToggle
                 key={site.id}
-                pressed={!hiddenSites.has(site.id)}
-                onToggle={() =>
-                  setHiddenSites((current) => {
-                    const next = new Set(current);
-                    if (!next.delete(site.id)) next.add(site.id);
-                    return next;
-                  })
-                }
+                pressed={!filter.hiddenSites.has(site.id)}
+                onToggle={() => filter.toggleSite(site.id)}
                 icon={<SiteLogo url={site.baseUrl} className="panel-pill-logo" />}
               >
                 {site.name}
@@ -412,15 +422,14 @@ function Subscriptions() {
         </PanelSection>
       </SearchPanel>
 
-      {tags.length || artists.length || pools.length ? (
-        shownTags.length || shownArtistSearches.length || shownArtists.length || shownPools.length ? (
+      {shown.tags.length || shown.artistSearches.length || shown.artists.length || shown.pools.length ? (
           <>
-            <SubscriptionGroup title="Searches" count={shownTags.length} rows={PILL_ROWS} className="subscription-pills">
-              {shownTags.map(searchItem)}
+            <SubscriptionGroup title="Searches" count={shown.tags.length} rows={PILL_ROWS} className="subscription-pills">
+              {shown.tags.map(searchItem)}
             </SubscriptionGroup>
-            <SubscriptionGroup title="Artists" count={shownArtists.length + shownArtistSearches.length} rows={PILL_ROWS} className="subscription-pills">
-              {shownArtistSearches.map(searchItem)}
-              {shownArtists.map((artist) => (
+            <SubscriptionGroup title="Artists" count={shown.artists.length + shown.artistSearches.length} rows={PILL_ROWS} className="subscription-pills">
+              {shown.artistSearches.map(searchItem)}
+              {shown.artists.map((artist) => (
                 <SubscriptionItem
                   key={`artist:${artist}`}
                   className="subscription-pill"
@@ -436,8 +445,8 @@ function Subscriptions() {
                 />
               ))}
             </SubscriptionGroup>
-            <SubscriptionGroup title="Pools" count={shownPools.length} rows={COVER_ROWS} className="subscription-covers">
-              {shownPools.map((pool) => (
+            <SubscriptionGroup title="Pools" count={shown.pools.length} rows={COVER_ROWS} className="subscription-covers">
+              {shown.pools.map((pool) => (
                 <SubscriptionItem
                   key={`${pool.siteId}:${pool.poolId}`}
                   className="subscription-cover-card"
@@ -445,50 +454,21 @@ function Subscriptions() {
                   removeDisabled={unfollowPool.isPending}
                   onRemove={() => void removePool(pool)}
                   open={
-                    <Link
-                      className="subscription-item-open"
-                      to="/app/pool"
-                      search={{ site: pool.siteId, pool: pool.poolId }}
-                      onClick={() => setPoolOrigin('subscriptions')}
-                    >
-                      {pool.coverUrl ? (
-                        <RemoteImage
-                          src={pool.coverUrl}
-                          alt=""
-                          className="subscription-cover"
-                          loading="lazy"
-                          decoding="async"
-                          // danbooru's CDN answers 403 without a Referer; `origin`
-                          // sends the host and never the path.
-                          referrerPolicy="origin"
-                          fallback={<span className="subscription-cover" />}
-                        />
-                      ) : (
-                        <span className="subscription-cover" />
-                      )}
-                      <span className="subscription-item-title">{pool.name}</span>
-                      <span className="subscription-item-meta">
-                        <SiteLogos sites={sites.filter((site) => site.id === pool.siteId)} />{' '}
-                        {pool.siteName} · {pool.postCount}{' '}
-                        {pool.postCount === 1 ? 'page' : 'pages'}
-                      </span>
-                    </Link>
+                    <PoolLink
+                      pool={pool}
+                      sites={sites.filter((site) => site.id === pool.siteId)}
+                      onOpen={() => setPoolOrigin('subscriptions')}
+                    />
                   }
                 />
               ))}
             </SubscriptionGroup>
           </>
-        ) : (
-          <p className="text-muted-foreground text-sm mb-3">
-            Nothing followed matches these filters.
-          </p>
-        )
-      ) : subscriptions.isLoading ? null : (
-        <p className="text-muted-foreground text-sm mb-3">
-          Nothing followed yet. Type a search or an artist name above, hit
-          Subscribe next to a search in Explore, or open a comic or a pool and
-          hit Subscribe at the top.
-        </p>
+      ) : (
+        <NothingShown
+          filtered={Boolean(tags.length || artists.length || pools.length)}
+          loading={subscriptions.isLoading}
+        />
       )}
 
       <SubscriptionTextEditor

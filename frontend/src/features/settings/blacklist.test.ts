@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  exploreBlacklist,
   applyBlacklistToQuery,
   effectiveBlacklist,
   isBlacklisted,
@@ -68,5 +69,18 @@ describe('isBlacklisted', () => {
 
   it('keeps posts with no listed tag', () => {
     expect(isBlacklisted([{ tag: 'wolf' }], new Set(['gore']))).toBe(false);
+  });
+});
+
+describe('exploreBlacklist', () => {
+  const settings = { tags: ['gore', 'wolf'], applyToExplore: true, applyToSubscriptions: false };
+
+  it('hides the list on the pages it applies to, minus what is searched', () => {
+    expect(exploreBlacklist(settings, false, 'wolf')).toEqual(['gore']);
+    expect(exploreBlacklist(settings, true, '')).toEqual([]);
+    expect(exploreBlacklist({ ...settings, applyToExplore: false, applyToSubscriptions: true }, true, '')).toEqual([
+      'gore',
+      'wolf'
+    ]);
   });
 });

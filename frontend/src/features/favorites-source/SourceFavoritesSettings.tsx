@@ -1,22 +1,15 @@
 import { Link } from '@tanstack/react-router';
 
+import type { FetchState, progressSegments } from './sourceFavorites';
 import { canTargetSource } from './sourceLabels';
 
 import type { CredentialProvider, SourceProgress, SourceEntry } from '@/api';
-
-type FetchState = { loading: boolean; error: string | null };
-
-interface SourceProgressSegments {
-  matched: number;
-  failed: number;
-  pending: number;
-}
 
 export interface SourceFavoritesSettingsProps {
   sources: SourceEntry[];
   sourceProgress: SourceProgress;
   sourceState: FetchState;
-  sourceProgressSegments: SourceProgressSegments;
+  sourceProgressSegments: ReturnType<typeof progressSegments>;
   displaySet: Set<string>;
   targetSet: Set<string>;
 

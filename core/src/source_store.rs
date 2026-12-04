@@ -128,54 +128,108 @@ pub(crate) fn finish(
     Ok(true)
 }
 
+/// The post id a source address names on `site`, when it is a post page of that site's own origin.
 pub(crate) fn candidate(site: &Site, raw: &str) -> Option<String> {
     if !site.enabled {
         return None;
     }
     let source = reqwest::Url::parse(raw).ok()?;
     let home = reqwest::Url::parse(&booru_engines::website(site)).ok()?;
+    if !same_origin(&source, &home) {
+        return None;
+    }
+    if site.engine == "gelbooru" {
+        return gelbooru_post(&source);
+    }
+    let id = source
+        .path()
+        .strip_prefix(post_path(&site.engine)?)?
+        .trim_end_matches('/');
+    if id.contains('/') {
+        return None;
+    }
+    booru_engines::id(&json!(id)).ok()
+}
+
+/// Same host (with or without `www.`) and port, over http(s), carrying no credentials.
+fn same_origin(source: &reqwest::Url, home: &reqwest::Url) -> bool {
     let host = |u: &reqwest::Url| {
         u.host_str()
             .map(|s| s.trim_start_matches("www.").to_ascii_lowercase())
     };
-    if host(&source) != host(&home)
-        || source.port_or_known_default() != home.port_or_known_default()
-        || !source.username().is_empty()
-        || source.password().is_some()
-        || !matches!(source.scheme(), "http" | "https")
-    {
-        return None;
-    }
-    let prefix = match site.engine.as_str() {
+    host(source) == host(home)
+        && source.port_or_known_default() == home.port_or_known_default()
+        && source.username().is_empty()
+        && source.password().is_none()
+        && matches!(source.scheme(), "http" | "https")
+}
+
+/// Where an engine's post pages live, followed by the post id.
+fn post_path(engine: &str) -> Option<&'static str> {
+    Some(match engine {
         "e621" | "danbooru" => "/posts/",
         "moebooru" | "sankaku" => "/post/show/",
         "philomena" => "/images/",
         "shimmie" => "/post/view/",
         "szurubooru" => "/post/",
         "furaffinity" => "/view/",
-        "gelbooru" => {
-            if source.path() != "/index.php" {
-                return None;
-            }
-            let pairs = source
-                .query_pairs()
-                .collect::<std::collections::HashMap<_, _>>();
-            if pairs.get("page").map(|s| s.as_ref()) != Some("post")
-                || pairs.get("s").map(|s| s.as_ref()) != Some("view")
-            {
-                return None;
-            }
-            return pairs
-                .get("id")
-                .and_then(|v| booru_engines::id(&json!(v.as_ref())).ok());
-        }
         _ => return None,
-    };
-    let id = source.path().strip_prefix(prefix)?.trim_end_matches('/');
-    if id.contains('/') {
+    })
+}
+
+/// Gelbooru names a post in the query: `/index.php?page=post&s=view&id=N`.
+fn gelbooru_post(source: &reqwest::Url) -> Option<String> {
+    if source.path() != "/index.php" {
         return None;
     }
-    booru_engines::id(&json!(id)).ok()
+    let pairs = source
+        .query_pairs()
+        .collect::<std::collections::HashMap<_, _>>();
+    if pairs.get("page").map(|s| s.as_ref()) != Some("post")
+        || pairs.get("s").map(|s| s.as_ref()) != Some("view")
+    {
+        return None;
+    }
+    pairs
+        .get("id")
+        .and_then(|v| booru_engines::id(&json!(v.as_ref())).ok())
+}
+
+/// Sites name their own categories (e6ai adds `director` and `franchise`), so the shape is
+/// checked, not a fixed list.
+fn well_formed_category(category: &str) -> bool {
+    !category.is_empty()
+        && category.len() <= 32
+        && category
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'_')
+}
+
+/// The usable tags of a source's answer as `(name, category)`, normalized, with `metadata`
+/// read as `meta`. An error for a tag or category that is not text of the expected shape.
+fn validated_tags(entries: &[Value]) -> Result<Vec<(String, String)>> {
+    let mut validated = Vec::new();
+    for entry in entries {
+        let name = entry["tag"]
+            .as_str()
+            .filter(|s| s.len() <= 500)
+            .ok_or_else(|| Error::Remote("The source returned an invalid tag.".into()))?;
+        let category = entry["category"].as_str().unwrap_or("general");
+        if !well_formed_category(category) {
+            return Err(Error::Remote(
+                "The source returned an invalid tag category.".into(),
+            ));
+        }
+        let name = tags::normalize(name);
+        if !name.is_empty() && !tags::unusable(&name) {
+            let category = match category {
+                "metadata" => "meta",
+                other => other,
+            };
+            validated.push((name, category.to_owned()));
+        }
+    }
+    Ok(validated)
 }
 
 pub(crate) fn apply_tags(
@@ -201,34 +255,7 @@ pub(crate) fn apply_tags(
             Error::Remote("The source returned invalid tags. Existing tags were kept.".into())
         })?;
     let provider = site.public["presetKey"].as_str().unwrap_or(&site.id);
-    let mut validated = Vec::new();
-    for entry in entries {
-        let name = entry["tag"]
-            .as_str()
-            .filter(|s| s.len() <= 500)
-            .ok_or_else(|| Error::Remote("The source returned an invalid tag.".into()))?;
-        let category = entry["category"].as_str().unwrap_or("general");
-        // Sites name their own categories (e6ai adds `director` and `franchise`), so the
-        // shape is checked, not a fixed list.
-        if category.is_empty()
-            || category.len() > 32
-            || !category
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b == b'_')
-        {
-            return Err(Error::Remote(
-                "The source returned an invalid tag category.".into(),
-            ));
-        }
-        let name = tags::normalize(name);
-        if !name.is_empty() && !tags::unusable(&name) {
-            let category = match category {
-                "metadata" => "meta".to_owned(),
-                other => other.to_owned(),
-            };
-            validated.push((name, category));
-        }
-    }
+    let validated = validated_tags(entries)?;
     if validated.is_empty() {
         return Ok(false);
     }
@@ -299,129 +326,4 @@ pub(crate) fn remove_match(connection: &mut Connection, id: &str, url: &str) -> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn site() -> Site {
-        Site {
-            id: "test".into(),
-            name: "Test".into(),
-            engine: "e621".into(),
-            base: "https://e621.net".into(),
-            username: None,
-            key: None,
-            cookie: None,
-            enabled: true,
-            public: json!({"presetKey":"E621"}),
-        }
-    }
-
-    #[test]
-    fn source_candidates_require_matching_host_and_post_path() {
-        assert_eq!(
-            candidate(&site(), "https://e621.net/posts/12"),
-            Some("12".into())
-        );
-        for address in [
-            "https://e621.net.evil.example/posts/12",
-            "https://e621.net/users/12",
-            "https://e621.net/posts/12/extra",
-            "https://e621.net:444/posts/12",
-        ] {
-            assert!(candidate(&site(), address).is_none(), "{address}");
-        }
-    }
-
-    #[tokio::test]
-    async fn refresh_preserves_manual_tags_suppressions_and_richer_categories() {
-        let directory = tempfile::tempdir().unwrap();
-        let db = crate::db::Database::open(
-            &directory.path().join("data"),
-            &directory.path().join("library"),
-        )
-        .unwrap();
-        db.call(|c| {
-            c.execute(&format!("INSERT INTO folders (id,user_id,path,type,status,created_at,updated_at) VALUES ('folder',?1,'/fixture','LOCAL','IDLE',{NOW},{NOW})"),[OWNER_ID])?;
-            c.execute("INSERT INTO active_library_folders (id) VALUES ('folder')",[])?;
-            c.execute(&format!("INSERT INTO files (id,folder_id,location_type,path,size_bytes,mtime,sha256,media_type,created_at,updated_at) VALUES ('file','folder','LOCAL','/fixture/image.png',1,{NOW},'digest','IMAGE',{NOW},{NOW})"),[])?;
-            c.execute(&format!("INSERT INTO file_tags (file_id,tag,canonical_tag,category,source,created_at,updated_at) VALUES ('file','manual_tag','manual_tag','general','MANUAL',{NOW},{NOW})"),[])?;
-            c.execute(&format!("INSERT INTO file_tag_suppressions (file_id,tag,created_at) VALUES ('file','blue_eyes',{NOW})"),[])?;
-            c.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,is_preset,preset_key,enabled,sort_order,created_at,updated_at) VALUES ('test',?1,'Test','e621','https://e621.net',1,'E621',1,0,{NOW},{NOW})"),[OWNER_ID])?;
-            let snapshot=file(c,"file")?.unwrap();
-            let post=json!({"tags":[{"tag":"test_artist","category":"artist"},{"tag":"blue_eyes","category":"general"}]});
-            assert!(apply_tags(c,&snapshot,&site(),"https://e621.net/posts/12",&post)?);
-            assert!(!apply_tags(c,&snapshot,&site(),"https://e621.net/posts/12",&json!({"tags":[{"tag":"blue_eyes","category":"general"}]}))?);
-            let e6ai=json!({"tags":[{"tag":"sysns","category":"director"},{"tag":"pokemon","category":"franchise"}]});
-            assert!(apply_tags(c,&snapshot,&site(),"https://e621.net/posts/12",&e6ai)?);
-            assert_eq!(c.query_row("SELECT category FROM file_tags WHERE tag='sysns'",[],|r|r.get::<_,String>(0))?,"director");
-            assert!(apply_tags(c,&snapshot,&site(),"https://e621.net/posts/12",&json!({"tags":[{"tag":"x","category":"Bad Category"}]})).is_err());
-            assert!(apply_tags(c,&snapshot,&site(),"https://e621.net/posts/12",&post)?);
-            let good = begin(c,"file","FLUFFLE")?;
-            assert!(finish(c,&snapshot,&good,&[],None,false)?);
-            for _ in 0..70 {
-                let failed = begin(c,"file","FLUFFLE")?;
-                assert!(finish(c,&snapshot,&failed,&[],Some("Provider unavailable"),false)?);
-            }
-            let history = runs(c,"file")?;
-            assert!(history.len() <= 64);
-            assert!(history.iter().any(|row| row["id"] == good && row["status"] == "COMPLETED"));
-            assert_eq!(c.query_row("SELECT count(*) FROM file_tags WHERE source='MANUAL'",[],|r|r.get::<_,i64>(0))?,1);
-            assert_eq!(c.query_row("SELECT category FROM file_tags WHERE tag='test_artist'",[],|r|r.get::<_,String>(0))?,"artist");
-            assert_eq!(c.query_row("SELECT count(*) FROM file_tag_suppressions WHERE tag='blue_eyes'",[],|r|r.get::<_,i64>(0))?,1);
-            c.execute("UPDATE user_booru_sites SET api_key='changed' WHERE id='test'",[])?;
-            assert!(!apply_tags(c,&snapshot,&site(),"https://e621.net/posts/12",&post)?);
-            c.execute("UPDATE user_booru_sites SET api_key=NULL WHERE id='test'",[])?;
-            c.execute("UPDATE files SET sha256='changed' WHERE id='file'",[])?;
-            assert!(!apply_tags(c,&snapshot,&site(),"https://e621.net/posts/12",&post)?);
-            Ok(())
-        }).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_failed_tag_write_leaves_the_file_unread_for_the_tag_refresh() {
-        let directory = tempfile::tempdir().unwrap();
-        let db = crate::db::Database::open(
-            &directory.path().join("data"),
-            &directory.path().join("library"),
-        )
-        .unwrap();
-        db.call(|c| {
-            c.execute(&format!("INSERT INTO folders (id,user_id,path,type,status,created_at,updated_at) VALUES ('folder',?1,'/fixture','LOCAL','IDLE',{NOW},{NOW})"),[OWNER_ID])?;
-            c.execute("INSERT INTO active_library_folders (id) VALUES ('folder')",[])?;
-            c.execute(&format!("INSERT INTO files (id,folder_id,location_type,path,size_bytes,mtime,sha256,media_type,created_at,updated_at) VALUES ('file','folder','LOCAL','/fixture/image.png',1,{NOW},'digest','IMAGE',{NOW},{NOW})"),[])?;
-            c.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,is_preset,preset_key,enabled,sort_order,created_at,updated_at) VALUES ('test',?1,'Test','e621','https://e621.net',1,'E621',1,0,{NOW},{NOW})"),[OWNER_ID])?;
-            c.execute_batch("CREATE TEMP TRIGGER refuse_tags BEFORE INSERT ON file_tags BEGIN SELECT RAISE(ABORT, 'disk full'); END;")?;
-            let snapshot=file(c,"file")?.unwrap();
-            let post=json!({"tags":[{"tag":"test_artist","category":"artist"}]});
-            assert!(apply_tags(c,&snapshot,&site(),"https://e621.net/posts/12",&post).is_err());
-            assert_eq!(c.query_row("SELECT count(*) FROM site_tag_reads",[],|r|r.get::<_,i64>(0))?,0);
-            Ok(())
-        }).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn uncategorised_site_tags_take_the_vocabulary_category() {
-        let directory = tempfile::tempdir().unwrap();
-        let db = crate::db::Database::open(
-            &directory.path().join("data"),
-            &directory.path().join("library"),
-        )
-        .unwrap();
-        db.call(|c| {
-            c.execute(&format!("INSERT INTO folders (id,user_id,path,type,status,created_at,updated_at) VALUES ('folder',?1,'/fixture','LOCAL','IDLE',{NOW},{NOW})"),[OWNER_ID])?;
-            c.execute("INSERT INTO active_library_folders (id) VALUES ('folder')",[])?;
-            c.execute(&format!("INSERT INTO files (id,folder_id,location_type,path,size_bytes,mtime,sha256,media_type,created_at,updated_at) VALUES ('file','folder','LOCAL','/fixture/image.png',1,{NOW},'digest','IMAGE',{NOW},{NOW})"),[])?;
-            c.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,is_preset,preset_key,enabled,sort_order,created_at,updated_at) VALUES ('test',?1,'Test','e621','https://e621.net',1,'E621',1,0,{NOW},{NOW})"),[OWNER_ID])?;
-            c.execute("INSERT INTO tag_categories (tag,category) VALUES ('some_character','character'),('beach','general')",[])?;
-            let snapshot=file(c,"file")?.unwrap();
-            // A site without categories (rule34) sends every tag as general.
-            let post=json!({"tags":[{"tag":"some_character","category":"general"},{"tag":"beach","category":"general"},{"tag":"unknown_tag","category":"general"}]});
-            assert!(apply_tags(c,&snapshot,&site(),"https://e621.net/posts/12",&post)?);
-            let category=|tag:&str| c.query_row("SELECT category FROM file_tags WHERE tag=?1",[tag],|r|r.get::<_,String>(0));
-            assert_eq!(category("some_character")?,"character");
-            assert_eq!(category("beach")?,"general");
-            assert_eq!(category("unknown_tag")?,"general");
-            Ok(())
-        }).await.unwrap();
-    }
-}
+mod tests;
