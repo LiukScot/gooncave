@@ -404,17 +404,20 @@ async fn the_first_opening_reports_how_many_searches_it_has_read() {
     );
     task.abort();
 }
-#[tokio::test]
-async fn an_opening_reading_older_posts_names_the_sites_it_reads() {
-    // An e621 of posts 1 to 100 whose older pages wait for `gate`.
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let opened = gate.clone();
+/// An e621 of `fox` posts 1 to 100, newest first, whose older pages (`page=b<id>`) wait for
+/// `gate`; with the requests it was sent, as `tags page=N`.
+async fn gated_booru(
+    gate: Arc<tokio::sync::Notify>,
+) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let asked = requests.clone();
     let app = Router::new().fallback(any(move |request: Request| {
-        let gate = opened.clone();
+        let (gate, asked) = (gate.clone(), asked.clone());
         async move {
             let query = request.uri().query().unwrap_or("").to_owned();
             let url = reqwest::Url::parse(&format!("https://fixture.example/?{query}")).unwrap();
             let params = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+            asked.lock().unwrap().push(format!("{} page={}", params["tags"], params["page"]));
             let below = match params["page"].strip_prefix('b') {
                 Some(below) => {
                     gate.notified().await;
@@ -434,6 +437,28 @@ async fn an_opening_reading_older_posts_names_the_sites_it_reads() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, requests, task)
+}
+/// Whether `done` holds within two seconds.
+async fn eventually(done: impl Fn() -> bool) -> bool {
+    for _ in 0..200 {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    done()
+}
+#[tokio::test]
+async fn an_opening_reading_older_posts_names_the_sites_and_syncs_only_after() {
+    // The opening's own sync reads the saved sites, which refuse this computer otherwise.
+    if !crate::booru_http::allows_local_sites(
+        "subscription_feed::tests::an_opening_reading_older_posts_names_the_sites_and_syncs_only_after",
+    ) {
+        return;
+    }
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let (base, requests, task) = gated_booru(gate.clone()).await;
     let (_dir, db) = open();
     let site = setup(&db, "e621", &base).await;
     subscribe(&db, json!(["fox"])).await;
@@ -441,30 +466,34 @@ async fn an_opening_reading_older_posts_names_the_sites_it_reads() {
     assert!(sync_sites(&db, &t(), std::slice::from_ref(&site), false)
         .await
         .is_empty());
-    // Everything saved is read.
+    // Everything saved is read, and the search is due for a sync.
     db.call(|c| {
             for id in 61..=100 {
                 c.execute("INSERT INTO read_marks(scope,item_key,user_id,read_at) VALUES ('post',?1,?2,'2026-11-19')",
                     params![format!("fixture:{id}"), OWNER_ID])?;
             }
+            c.execute("UPDATE subscription_searches SET synced_at=0", [])?;
             Ok(())
         }).await.unwrap();
+    let before = requests.lock().unwrap().len();
     let opening = {
         let db = db.clone();
         tokio::spawn(async move { page(&db, &t(), vec![site], options(None, 40, true)).await })
     };
-    let mut seen = json!(null);
-    for _ in 0..200 {
-        seen = progress(State(db.clone())).await.0;
-        if !seen["total"].is_null() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(seen, json!({"read": 0, "total": 0, "sites": ["Fixture"]}));
+    let reported = db.subscription_progress.clone();
+    eventually(|| reported.lock().unwrap().is_some()).await;
+    assert_eq!(
+        progress(State(db.clone())).await.0,
+        json!({"read": 0, "total": 0, "sites": ["Fixture"]})
+    );
+    // A window for the sync's request, which must not come while the page reads.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(requests.lock().unwrap()[before..], ["fox page=b61"]);
     gate.notify_one();
     let shown = opening.await.unwrap().unwrap();
     assert_eq!(shown["posts"].as_array().unwrap().len(), 40);
+    let synced = || requests.lock().unwrap()[before..].contains(&"fox page=1".to_owned());
+    assert!(eventually(synced).await, "the opening started no sync");
     task.abort();
 }
 #[tokio::test]
