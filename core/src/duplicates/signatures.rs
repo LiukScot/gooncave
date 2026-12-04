@@ -15,7 +15,20 @@ pub(super) struct Candidate {
     pub(super) width: i64,
     pub(super) height: i64,
     pub(super) phash: Option<String>,
+    /// The thumbnail stands in for an original that is not on this device.
+    pub(super) thumbnail: Option<String>,
     pub(super) summary: Value,
+}
+
+impl Candidate {
+    /// What a stored signature was made from: a thumbnail's must not pass for the original's once
+    /// the original arrives.
+    pub(super) fn source_hash(&self) -> String {
+        match self.thumbnail {
+            Some(_) => format!("thumb:{}", self.sha256),
+            None => self.sha256.clone(),
+        }
+    }
 }
 
 pub(super) enum Signature {
@@ -316,6 +329,18 @@ pub(super) async fn build_signature(
     file: &Candidate,
     options: &Options,
 ) -> Option<Signature> {
+    if let Some(thumbnail) = &file.thumbnail {
+        // A strip's thumbnail is a crop of its top: it does not stand for the whole picture.
+        if thumbnail.ends_with(crate::media::CROPPED_THUMB_SUFFIX) {
+            return None;
+        }
+        let name = Path::new(thumbnail).file_name()?;
+        let path = db.library().thumbnails.join(name);
+        return media::signature_frame(&path, MediaKind::Image, options.sample_size, None)
+            .await
+            .ok()
+            .map(Signature::Image);
+    }
     let path = db
         .library()
         .resolve_file(Path::new(&file.folder), Path::new(&file.path))
@@ -372,15 +397,29 @@ pub(super) fn progress(
 /// Changes when a library file is added, removed, trashed, restored, gets its size or changes
 /// in place, so a finished scan can tell that it no longer covers the library. Taken before a
 /// scan reads the files.
-pub(super) fn library_stamp(c: &Connection) -> rusqlite::Result<String> {
-    c.query_row(
-        "SELECT COUNT(*) || ':' || COALESCE(MAX(rowid), 0) || ':' || COALESCE(MAX(f.updated_at), '')
-           || ':' || (SELECT COUNT(*) || ':' || COALESCE(MAX(trashed_at), '') FROM trash) FROM files f
-         WHERE f.folder_id IN (SELECT id FROM library_folders) AND f.location_type = 'LOCAL'
-           AND f.width > 0 AND f.height > 0",
+pub(super) fn library_stamp(c: &Connection) -> Result<String> {
+    stamp_with(c, uses_thumbnails(c)?)
+}
+
+/// [`library_stamp`] for a scan that already read the thumbnail setting.
+pub(super) fn stamp_with(c: &Connection, thumbnails: bool) -> Result<String> {
+    let stamp: String = c.query_row(
+        &format!(
+            "SELECT COUNT(*) || ':' || COALESCE(MAX(rowid), 0) || ':' || COALESCE(MAX(f.updated_at), '')
+               || ':' || (SELECT COUNT(*) || ':' || COALESCE(MAX(trashed_at), '') FROM trash) FROM files f
+             WHERE f.folder_id IN (SELECT id FROM library_folders) AND {}
+               AND f.width > 0 AND f.height > 0",
+            readable(thumbnails)
+        ),
         [],
         |r| r.get(0),
-    )
+    )?;
+    // Turning thumbnails on or off changes which files a scan reads.
+    Ok(if thumbnails {
+        format!("{stamp}:thumbnails")
+    } else {
+        stamp
+    })
 }
 
 pub(super) async fn save_signatures(
@@ -439,7 +478,9 @@ pub(super) fn same_file_picture(
 ) -> bool {
     // A shape group chains sizes, so its ends can be further apart than one step.
     let ratio = (a.width as f64 / a.height as f64) / (b.width as f64 / b.height as f64);
-    if (a.width, a.height) == (b.width, b.height) {
+    // A thumbnail differs from its original as much as a site's preview does.
+    let thumbnail = a.thumbnail.is_some() || b.thumbnail.is_some();
+    if (a.width, a.height) == (b.width, b.height) && !thumbnail {
         same_picture(left, right, threshold)
             // Two encodings of one clip at one size differ as much as two sizes do.
             || (matches!(left, Signature::Video(_)) && same_rescaled_picture(left, right))

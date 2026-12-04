@@ -122,6 +122,48 @@ async fn a_saved_favorite_remembers_its_relatives_from_the_download_and_the_next
     task.abort();
 }
 #[tokio::test]
+async fn a_favorite_downloaded_long_after_it_was_made_keeps_its_place_in_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = png(dir.path());
+    let (site, task) = fixture(bytes).await;
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    register(&db, &site).await;
+    // Another device shared the favorite months ago; this one downloads its file only now.
+    let favorited = "2026-03-30T00:00:00.000Z";
+    db.call(move |c| {
+        c.execute(
+            &format!("INSERT INTO favorite_items (user_id,provider,remote_id,file_path,created_at,updated_at) VALUES (?1,'fixture','7','elsewhere.png',?2,{NOW})"),
+            params![OWNER_ID, favorited],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let (id, _) = import(
+        &db,
+        &Transport {
+            allow_loopback: true,
+        },
+        &site,
+        "7",
+        Some(post(&site)),
+    )
+    .await
+    .unwrap();
+    let date = db
+        .call(move |c| {
+            Ok(
+                c.query_row("SELECT gallery_at FROM files WHERE id = ?1", [id], |r| {
+                    r.get::<_, String>(0)
+                })?,
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(date, favorited);
+    task.abort();
+}
+#[tokio::test]
 async fn a_post_downloaded_while_its_site_is_removed_stays_as_a_plain_file() {
     let dir = tempfile::tempdir().unwrap();
     let (site, task) = fixture(png(dir.path())).await;

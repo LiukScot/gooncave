@@ -311,7 +311,8 @@ pub(super) fn older_job(db: Database, t: Transport, site: Site, row: Row) -> Wor
 
 /// Runs `job` on each row, a few at a time per site. Returns the posts saved, by site index, and
 /// the first error of each site that failed. With `count`, each finished row counts in
-/// `subscription_progress`.
+/// `subscription_progress`. A site whose searches took long is logged with its slowest one, so a
+/// report says which site held "Reading your searches" up.
 pub(super) async fn run(
     db: &Database,
     t: &Transport,
@@ -322,6 +323,9 @@ pub(super) async fn run(
 ) -> (Vec<(usize, Value)>, HashMap<usize, String>) {
     let mut queued = rows.into_iter().collect::<std::collections::VecDeque<_>>();
     let mut running = vec![0; sites.len()];
+    let started = Instant::now();
+    // Searches read and the slowest one, by site index.
+    let mut timing = vec![(0usize, Duration::ZERO); sites.len()];
     let mut pending = tokio::task::JoinSet::new();
     let (mut saved, mut failed) = (Vec::new(), HashMap::new());
     loop {
@@ -336,16 +340,22 @@ pub(super) async fn run(
             running[row.site] += 1;
             let index = row.site;
             let work = job(db.clone(), t.clone(), sites[index].clone(), row);
-            pending.spawn(async move { (index, work.await) });
+            pending.spawn(async move {
+                let began = Instant::now();
+                let result = work.await;
+                (index, began.elapsed(), result)
+            });
         }
         let Some(done) = pending.join_next().await else {
             break;
         };
         match done {
-            Ok((index, result)) => {
+            Ok((index, took, result)) => {
                 running[index] -= 1;
+                timing[index].0 += 1;
+                timing[index].1 = timing[index].1.max(took);
                 if count {
-                    if let Some((read, _)) = db
+                    if let Some((read, _, _)) = db
                         .subscription_progress
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
@@ -367,5 +377,19 @@ pub(super) async fn run(
             Err(e) => eprintln!("[developer] A subscription search task failed: {e}"),
         }
     }
+    let took = started.elapsed();
+    if took >= SLOW_RUN {
+        for (site, (searches, slowest)) in sites.iter().zip(&timing).filter(|(_, (n, _))| *n > 0) {
+            eprintln!(
+                "[developer] Subscriptions read {searches} searches of {} in a run of {:.1} s; the slowest took {:.1} s.",
+                site.name,
+                took.as_secs_f64(),
+                slowest.as_secs_f64()
+            );
+        }
+    }
     (saved, failed)
 }
+
+/// A run of searches this long is logged by site.
+const SLOW_RUN: Duration = Duration::from_secs(5);

@@ -150,7 +150,7 @@ test('back from a file opened offline, the reader is on that file after reconnec
   await expect(page).toHaveURL(/fileId=/);
 
   await reconnect(page);
-  await page.getByRole('button', { name: 'Back to gallery' }).click();
+  await page.getByRole('button', { name: 'Back to library' }).click();
   await expect(page).not.toHaveURL(/fileId=/);
   await expect.poll(() => topOf(page, opened.name), { timeout: 15_000 }).toBeCloseTo(opened.top, -1);
 });
@@ -179,7 +179,7 @@ test('back from a file opened in a short offline list, the reader is on that fil
   await expect(page).toHaveURL(/fileId=/);
 
   await reconnect(page);
-  await page.getByRole('button', { name: 'Back to gallery' }).click();
+  await page.getByRole('button', { name: 'Back to library' }).click();
   await expect(tile(page, 'anchor-251.png')).toBeAttached({ timeout: 15_000 });
   await expect.poll(() => topOf(page, 'anchor-251'), { timeout: 15_000 }).toBeCloseTo(top, -1);
 });
@@ -244,7 +244,7 @@ test('offline, Explore shows the results the core kept and opens a post from the
   await page.goto('/app/explore');
   await expect(page.getByRole('button', { name: /Open post 5 from Kept/ })).toBeVisible();
   await setOffline(page, true);
-  await goTo(page, 'Gallery');
+  await goTo(page, 'Library');
   await goTo(page, 'Explore');
 
   const card = page.getByRole('button', { name: /Open post 5 from Kept/ });
@@ -326,7 +326,7 @@ test('a file opened in the Gallery joins a History list seen earlier', async ({ 
   await goTo(page, 'History');
   await expect(page.locator(`[data-read-key="library:${first}"]`)).toBeVisible();
 
-  await goTo(page, 'Gallery');
+  await goTo(page, 'Library');
   const second = await openInGallery(page, AWAY);
   await page.goBack();
   await goTo(page, 'History');

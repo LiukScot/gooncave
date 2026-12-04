@@ -115,7 +115,7 @@ test('browses the library folder, stars a file and deletes another', async ({ pa
     // The one action that loses something comes last.
     await expect(page.locator('.more-actions-pills button').last()).toHaveText('Delete file');
     await page.getByRole('button', { name: 'Give a star' }).click();
-    await page.getByRole('button', { name: 'Back to gallery' }).click();
+    await page.getByRole('button', { name: 'Back to library' }).click();
     expect((await starPosted).ok()).toBeTruthy();
     await page.reload();
     const galleryStar = card(page, uploaded).locator('..').getByRole('button', { name: /Can get a star again in .*; 1 star$/ });
@@ -214,7 +214,7 @@ test('a file deleted with its undo pending stays out of the gallery while the li
   await page.getByRole('button', { name: 'Delete file' }).click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   // The viewer moves on to the next file.
-  await page.getByRole('button', { name: 'Back to gallery' }).click();
+  await page.getByRole('button', { name: 'Back to library' }).click();
   await expect(page).not.toHaveURL(/fileId=/);
 
   // The server still lists the file until the undo window ends, and this change refreshes the list.
@@ -467,7 +467,7 @@ test('a post link pasted in Gallery search opens that post, and Back returns to 
   await box.fill('https://fixture.invalid/posts/78');
   await box.press('Enter');
   await expect(page.getByRole('group', { name: 'Post actions' })).toBeVisible();
-  await page.getByRole('button', { name: 'Back to gallery' }).first().click();
+  await page.getByRole('button', { name: 'Back to library' }).first().click();
   await expect(page).toHaveURL(/\/app\/gallery/);
 });
 
@@ -636,7 +636,7 @@ test('closing a file, the picture leaves with the page instead of staying alone 
   await card(page, 'landscape.png').click();
   await expect(page.locator('.file-detail-panel-current .file-detail-media-wrap img')).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0);
-  await page.getByRole('button', { name: 'Back to gallery' }).first().click();
+  await page.getByRole('button', { name: 'Back to library' }).first().click();
   // The page sinking away is a copy, and the picture is part of it.
   const closing = await page.evaluate(() => ({
     viewTransition: document.documentElement.matches(':active-view-transition'),

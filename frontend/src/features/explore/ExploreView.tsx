@@ -13,7 +13,7 @@ import { useColumnCount } from './useColumnCount';
 import { explorePostKey, useExploreController } from './useExploreController';
 import { useExploreSelectionActions } from './useExploreSelectionActions';
 import { useSiteErrorToasts } from './useSiteErrorToasts';
-import { useSubscriptionProgress } from './useSubscriptionProgress';
+import { syncProgressText, useSubscriptionProgress } from './useSubscriptionProgress';
 
 import type { ExploreFeed, ExplorePost } from '@/api';
 import { useScrolledPastRead } from '@/features/read-marks/useScrolledPastRead';
@@ -32,7 +32,9 @@ export function ExploreView({
   const ctl = useExploreController({ feed });
   const firstSubscriptionsLoad =
     ctl.sort === 'subscribed' && ctl.posts.length === 0 && (ctl.loading || ctl.sitesLoading);
-  const syncProgress = useSubscriptionProgress(firstSubscriptionsLoad);
+  // Load more also waits while the core reads older posts, which the progress names.
+  const syncProgress = useSubscriptionProgress(ctl.sort === 'subscribed' && (ctl.loading || ctl.sitesLoading));
+  const olderStatus = syncProgress?.total === 0 ? syncProgressText(syncProgress).label : null;
   const { maxGridColumns } = useExtraSettings();
   const online = useOnline();
   useSiteErrorToasts(ctl.siteErrors, ctl.retrySearch, online);
@@ -182,6 +184,7 @@ export function ExploreView({
                     readTrackingEnabled={ctl.readTrackingEnabled && ctl.sort !== 'history'}
                     unreadOnly={ctl.unreadOnly}
                     loading={ctl.loading}
+                    loadingStatus={olderStatus}
                     onLoadMore={ctl.loadMore}
                     onMarkLoadedRead={ctl.markLoadedRead}
                   />

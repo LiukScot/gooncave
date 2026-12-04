@@ -1,4 +1,4 @@
-import { expect, test, type Page, thumbnailablePng, uploadSampleImages } from './helpers';
+import { expect, openFirstTile, test, type Page, thumbnailablePng, uploadSampleImages } from './helpers';
 
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 812 } });
 
@@ -33,7 +33,7 @@ for (const path of ['/app/gallery', '/app/explore']) {
 
 test('on the file page, where the lens is hidden, the toast sits just above the action buttons', async ({ page }) => {
   await page.goto('/app/gallery');
-  await page.locator('.gallery-thumb').first().click();
+  await openFirstTile(page);
   await expect(page.locator('.file-detail-panel-current .file-detail-tags')).toBeVisible();
   const actions = await page.locator('.phone-actions').evaluate((element) => window.innerHeight - element.getBoundingClientRect().top);
   const gap = await toastGap(page);
@@ -43,7 +43,7 @@ test('on the file page, where the lens is hidden, the toast sits just above the 
 
 test('with More actions open, the toast sits above the menu instead of over it', async ({ page }) => {
   await page.goto('/app/gallery');
-  await page.locator('.gallery-thumb').first().click();
+  await openFirstTile(page);
   await expect(page.locator('.file-detail-panel-current .file-detail-tags')).toBeVisible();
   await page.locator('.phone-actions .file-detail-more-action').tap();
   const menu = page.locator('.more-actions-menu');
@@ -55,7 +55,7 @@ test('with More actions open, the toast sits above the menu instead of over it',
 
 test('in a window narrow enough to reach the corner buttons, the toast stays above them', async ({ page }) => {
   await page.goto('/app/gallery');
-  await page.locator('.gallery-thumb').first().click();
+  await openFirstTile(page);
   await expect(page.locator('.file-detail-panel-current .file-detail-tags')).toBeVisible();
   // Up to 600px wide sonner's toasts span the whole width, over the corner buttons too.
   await page.setViewportSize({ width: 500, height: 600 });

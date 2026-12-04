@@ -208,7 +208,7 @@ export const GalleryCard = memo(function GalleryCard({
       {file.mediaType === 'VIDEO' && file.thumbUrl && !playing ? (
         <button
           type="button"
-          className="explore-video-play"
+          className="explore-video-play gallery-video-play"
           data-test-id="gallery-video-play"
           aria-label={`Play video ${file.path}`}
           onClick={() => setPlaying(true)}

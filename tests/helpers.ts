@@ -103,3 +103,14 @@ export const waitForAnimations = (page: Page) =>
 /** Waits until the browser has drawn two more frames, so effects of the last input have run. */
 export const waitForPaint = (page: Page) =>
   page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+/**
+ * Opens the first Library file. The tap lands on the tile's left edge: in the middle of a video
+ * tile, a phone plays it in place instead.
+ */
+export const openFirstTile = async (page: Page) => {
+  const tile = page.locator('.gallery-thumb').first();
+  await tile.waitFor();
+  const box = await tile.boundingBox();
+  await tile.click({ position: { x: 12, y: (box?.height ?? 24) / 2 } });
+};

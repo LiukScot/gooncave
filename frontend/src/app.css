@@ -1035,8 +1035,10 @@ html.has-window-controls:not(:has(.file-detail-frame.is-fullscreen)) body::befor
 
 /* Chromium stacks drag regions in document order, not by z-index: a drag region later in the page
    takes the clicks of a button before it. So the bar's buttons sit inside their drag region or
-   after it, never before one that overlaps them (as the Settings title row would). */
-.has-window-controls :is(button, a, input, select, textarea, [role='button']) {
+   after it, never before one that overlaps them (as the Settings title row would). The tiles of a
+   grid lie in no drag region, so they need no no-drag: scrolled under the heading, theirs would
+   take the heading's place, and the window would neither move nor maximize from it. */
+.has-window-controls :is(button, a, input, select, textarea, [role='button']):not(:is(.gallery-thumb, .pool-tile) *) {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
@@ -2148,10 +2150,12 @@ html.panel-over-keyboard #root {
   outline-offset: 2px;
 }
 
-/* A phone tile is too small to hold a player. The icon stays as the mark of
-   a video and the tap goes through to the tile, which opens the detail view. */
+/* An Explore tile on a phone shares its row with the post's actions, which
+   leave no room for a player: the icon stays as the mark of a video and the
+   tap goes through to the tile, which opens the detail view. A Library tile
+   plays in place on a phone too. */
 @media (hover: none) and (pointer: coarse) {
-  .explore-video-play {
+  .explore-video-play:not(.gallery-video-play) {
     pointer-events: none;
   }
 }
@@ -2357,11 +2361,10 @@ html.panel-over-keyboard #root {
   text-transform: uppercase;
 }
 
-/* iOS Safari zooms the whole page in on any field whose text is under 16px,
-   and does not always zoom back out when the field is left — the login form
-   was the worst of it (issue #284). The alternative fix, `maximum-scale=1`
-   in the viewport meta, would also take pinch-zoom away from everyone, so
-   the fields are sized up on touch screens instead. */
+/* iOS zooms the whole page in on any field whose text is under 16px, and
+   does not always zoom back out when the field is left — the login form was
+   the worst of it (issue #284). `maximum-scale=1` in index.html now stops the
+   zoom too; the fields stay at 16px so text typed on a phone stays legible. */
 @media (pointer: coarse) {
   .form-control,
   .form-control-sm,
@@ -2643,6 +2646,26 @@ html.panel-over-keyboard #root {
 
 .file-detail-frame.is-swiping .file-detail-panel-preview {
   visibility: visible;
+}
+
+.file-detail-loading-layer {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  background: hsl(var(--page-background));
+}
+
+.file-detail-frame.is-fullscreen .file-detail-loading-layer {
+  min-height: 0;
+  height: 100%;
+  background: #000;
+}
+
+.file-detail-loading-text {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: hsl(var(--foreground) / 0.72);
 }
 
 .file-detail-preview-shell {
@@ -3471,9 +3494,10 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
 }
 
 /* The cut of a FoldedBox: the height is set inline, the fade only while the
-   content really overflows. */
+   content really overflows. The fade covers the last two lines and keeps them
+   faintly readable, so it hints at more text without hiding a block of it. */
 .folded-box.is-cut {
-  mask-image: linear-gradient(#000 60%, transparent);
+  mask-image: linear-gradient(#000 calc(100% - 3rem), rgb(0 0 0 / 0.35));
 }
 
 .file-detail-comment + .file-detail-comment {

@@ -28,9 +28,10 @@ pub(crate) use reading::*;
 use {saved::*, syncing::*};
 
 const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
-/// A search synced this recently is not read again, so opening the feed right after a sync asks
-/// no site.
-const SYNCED_RECENTLY: i64 = 60;
+/// A search synced this recently is not read again, so opening the feed asks no site for searches
+/// the periodic sync or an earlier opening just read. Shorter than [`SYNC_EVERY`], so the periodic
+/// sync still reads every search.
+const SYNCED_RECENTLY: i64 = 5 * 60;
 const RETENTION_DAYS: i64 = 365;
 /// Pages a sync reads per search before it stops looking for the newest post saved before; the
 /// posts in between are then read as older posts.
@@ -169,12 +170,35 @@ async fn sync_sites(
     }
     *db.subscription_progress
         .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some((0, rows.len()));
+        .unwrap_or_else(|p| p.into_inner()) = Some((0, rows.len(), site_names(sites, &rows)));
     let reported = Reported(db);
     let (saved, failed) = run(db, t, sites, rows, sync_job, true).await;
     drop(reported);
     hits(db, sites, &saved).await;
     failed
+}
+/// The names of the sites `rows` read, each once, as the progress shows them.
+fn site_names(sites: &[Site], rows: &[Row]) -> Vec<String> {
+    let mut names = Vec::new();
+    for row in rows {
+        let name = &sites[row.site].name;
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+/// Reports a feed page reading older posts of `sites`, unless a sync is reporting its own.
+fn report_older(db: &Database, sites: Vec<String>) -> Option<Reported<'_>> {
+    let mut progress = db
+        .subscription_progress
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if progress.is_some() {
+        return None;
+    }
+    *progress = Some((0, 0, sites));
+    Some(Reported(db))
 }
 /// Ends the reported progress with its sync, also when the request running it is dropped.
 struct Reported<'a>(&'a Database);

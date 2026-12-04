@@ -126,8 +126,8 @@ export function useSelectFileTag(closeFile: () => void) {
   return useCallback(
     async (tag: string, category: string) => {
       const mode = await chooseTag(tag, category, [
-        { value: 'search', label: 'Search tag' },
-        { value: 'explore', label: 'Search tag in Explore' }
+        { value: 'search', label: 'Search in Library' },
+        { value: 'explore', label: 'Search in Explore' }
       ]);
       if (!mode) return;
       if (mode === 'explore') {

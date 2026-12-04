@@ -47,6 +47,18 @@ export const apiSettings = {
     });
     return handle<DuplicateSettingsResponse>(res);
   },
+  getDuplicateThumbnails: async () => {
+    const res = await apiFetch(`${API_BASE}/duplicates/thumbnails`);
+    return handle<{ enabled: boolean }>(res);
+  },
+  updateDuplicateThumbnails: async (enabled: boolean) => {
+    const res = await apiFetch(`${API_BASE}/duplicates/thumbnails`, {
+      method: 'PUT',
+      headers: jsonHeaders,
+      body: JSON.stringify({ enabled })
+    });
+    return handle<{ enabled: boolean }>(res);
+  },
   previewDuplicatePolicy: async (input: {
     style: Exclude<DuplicateSettings['style'], null>;
     preferredProviders: string[];

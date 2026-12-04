@@ -58,7 +58,7 @@ const post = (remoteId: string): ExplorePost => ({
 const open = post('open');
 const anchor = post('anchor');
 const excursion = (returnsByBack: boolean): GalleryExcursionNav => ({
-  backLabel: 'Back to gallery',
+  backLabel: 'Back to library',
   hasPrev: false,
   hasNext: false,
   goRelative: () => {},

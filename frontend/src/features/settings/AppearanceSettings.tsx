@@ -45,9 +45,9 @@ const MODES: { value: AppearanceMode; label: string; icon: LucideIcon }[] = [
 ];
 
 const QUICK_PAGES: { page: QuickPage; label: string }[] = [
-  { page: 'gallery', label: 'Gallery' },
+  { page: 'gallery', label: 'Library' },
   { page: 'explore', label: 'Explore' },
-  { page: 'file', label: 'Open post in Gallery' },
+  { page: 'file', label: 'Open post in Library' },
   { page: 'post', label: 'Open post in Explore' }
 ];
 

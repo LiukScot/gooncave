@@ -5,6 +5,7 @@ import {
   readExploreQuery,
   readExploreSnapshot,
   rememberExploreQuery,
+  whyNoSnapshot,
   writeExploreSnapshot,
   type ExploreSnapshot
 } from './exploreSnapshot';
@@ -91,5 +92,24 @@ describe('exploreSearchKey', () => {
     const history = { ...search, sort: 'history' as const };
     expect(exploreSearchKey({ ...history, historyTags: 'other' })).not.toBe(exploreSearchKey(history));
     expect(exploreSearchKey({ ...history, historyPeriod: 'all' })).not.toBe(exploreSearchKey(history));
+  });
+
+  it('names what differs from the saved results, never the search itself', () => {
+    const key = (subscriptionKey: string, activeSiteKey = 'e621') =>
+      exploreSearchKey({
+        tagQuery: 'secret_tag', sort: 'subscribed', popularWindow: 'day', popularDate: '',
+        activeSiteKey, subscriptionKey, unreadOnly: false, stackDuplicates: true,
+        favoriteEveryMatchedCopy: false, historyTags: '', historyPeriod: 'day'
+      });
+    writeExploreSnapshot(null);
+    expect(whyNoSnapshot(key('["fox"]'))).toBe('no results were saved');
+    writeExploreSnapshot({
+      key: key('["fox"]'), posts: [], siteErrors: [], hasMore: false, streams: new Map(),
+      subscriptionCursor: null, subscriptionNewestAt: null, seen: { keys: new Set() }, scrollY: 0
+    });
+    expect(whyNoSnapshot(key('["fox"]'))).toBeNull();
+    const why = whyNoSnapshot(key('["fox","wolf"]', 'e621,furaffinity'));
+    expect(why).toBe('the saved results answer another search (sites, subscriptions)');
+    expect(why).not.toMatch(/fox|wolf|secret_tag|furaffinity/);
   });
 });

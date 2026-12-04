@@ -2,6 +2,7 @@
   "tolerances": {
     "firstContentMs": 300,
     "lastThumbnailMs": 500,
+    "actionMs": 300,
     "requests": 3,
     "siteRequests": 0,
     "failedRequests": 0,
@@ -9,266 +10,306 @@
   },
   "screens": {
     "desktop/explore": {
-      "firstContentMs": 219,
-      "lastThumbnailMs": 334,
+      "firstContentMs": 310,
+      "lastThumbnailMs": 440,
+      "actionMs": 76,
+      "requests": 61,
+      "siteRequests": 1,
+      "failedRequests": 0,
+      "slowestRequestMs": 155
+    },
+    "desktop/explore-post": {
+      "firstContentMs": 630,
+      "lastThumbnailMs": 358,
+      "actionMs": 25,
+      "requests": 69,
+      "siteRequests": 4,
+      "failedRequests": 0,
+      "slowestRequestMs": 128
+    },
+    "desktop/file-detail": {
+      "firstContentMs": 679,
+      "lastThumbnailMs": 667,
+      "actionMs": 98,
+      "requests": 81,
+      "siteRequests": 4,
+      "failedRequests": 0,
+      "slowestRequestMs": 109
+    },
+    "desktop/gallery": {
+      "firstContentMs": 374,
+      "lastThumbnailMs": 409,
+      "actionMs": 47,
+      "requests": 69,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 115
+    },
+    "desktop/games": {
+      "firstContentMs": 201,
+      "requests": 22,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 38
+    },
+    "desktop/pool": {
+      "firstContentMs": 234,
+      "lastThumbnailMs": 339,
       "requests": 64,
       "siteRequests": 1,
       "failedRequests": 0,
-      "slowestRequestMs": 123
-    },
-    "desktop/explore-post": {
-      "firstContentMs": 467,
-      "lastThumbnailMs": 253,
-      "requests": 67,
-      "siteRequests": 4,
-      "failedRequests": 0,
-      "slowestRequestMs": 138
-    },
-    "desktop/file-detail": {
-      "firstContentMs": 410,
-      "lastThumbnailMs": 446,
-      "requests": 80,
-      "siteRequests": 4,
-      "failedRequests": 0,
-      "slowestRequestMs": 70
-    },
-    "desktop/gallery": {
-      "firstContentMs": 271,
-      "lastThumbnailMs": 316,
-      "requests": 68,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 112
-    },
-    "desktop/games": {
-      "firstContentMs": 144,
-      "requests": 21,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 24
-    },
-    "desktop/pool": {
-      "firstContentMs": 181,
-      "lastThumbnailMs": 239,
-      "requests": 63,
-      "siteRequests": 1,
-      "failedRequests": 0,
-      "slowestRequestMs": 122
+      "slowestRequestMs": 187
     },
     "desktop/settings-accounts": {
-      "firstContentMs": 188,
-      "requests": 27,
+      "firstContentMs": 260,
+      "requests": 28,
       "siteRequests": 0,
       "failedRequests": 0,
-      "slowestRequestMs": 48
+      "slowestRequestMs": 56
     },
     "desktop/settings-appearance": {
-      "firstContentMs": 162,
-      "requests": 21,
+      "firstContentMs": 214,
+      "requests": 22,
       "siteRequests": 0,
       "failedRequests": 0,
-      "slowestRequestMs": 29
+      "slowestRequestMs": 34
     },
     "desktop/settings-blacklist": {
-      "firstContentMs": 164,
-      "requests": 22,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 23
-    },
-    "desktop/settings-duplicates": {
-      "firstContentMs": 180,
-      "requests": 21,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 27
-    },
-    "desktop/settings-extra": {
-      "firstContentMs": 169,
-      "requests": 22,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 23
-    },
-    "desktop/settings-file-sources": {
-      "firstContentMs": 150,
-      "requests": 21,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 60
-    },
-    "desktop/settings-menu": {
-      "firstContentMs": 163,
-      "requests": 21,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 50
-    },
-    "desktop/settings-report": {
-      "firstContentMs": 150,
-      "requests": 22,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 56
-    },
-    "desktop/settings-shortcuts": {
-      "firstContentMs": 156,
-      "requests": 21,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 56
-    },
-    "desktop/settings-subscriptions": {
-      "firstContentMs": 177,
+      "firstContentMs": 228,
       "requests": 23,
       "siteRequests": 0,
       "failedRequests": 0,
-      "slowestRequestMs": 58
+      "slowestRequestMs": 56
     },
-    "desktop/settings-sync": {
-      "firstContentMs": 162,
+    "desktop/settings-duplicates": {
+      "firstContentMs": 243,
       "requests": 24,
       "siteRequests": 0,
       "failedRequests": 0,
-      "slowestRequestMs": 22
+      "slowestRequestMs": 36
+    },
+    "desktop/settings-extra": {
+      "firstContentMs": 236,
+      "requests": 24,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 30
+    },
+    "desktop/settings-file-sources": {
+      "firstContentMs": 204,
+      "requests": 22,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 31
+    },
+    "desktop/settings-menu": {
+      "firstContentMs": 208,
+      "requests": 22,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 44
+    },
+    "desktop/settings-report": {
+      "firstContentMs": 203,
+      "requests": 23,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 53
+    },
+    "desktop/settings-shortcuts": {
+      "firstContentMs": 204,
+      "requests": 22,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 62
+    },
+    "desktop/settings-subscriptions": {
+      "firstContentMs": 215,
+      "requests": 24,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 61
+    },
+    "desktop/settings-sync": {
+      "firstContentMs": 211,
+      "requests": 25,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 65
     },
     "desktop/settings-trash": {
-      "firstContentMs": 164,
+      "firstContentMs": 221,
+      "requests": 23,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 52
+    },
+    "desktop/subscriptions": {
+      "firstContentMs": 219,
+      "lastThumbnailMs": 302,
+      "requests": 67,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 110
+    },
+    "desktop/video": {
+      "firstContentMs": 590,
+      "actionMs": 5,
+      "requests": 80,
+      "siteRequests": 4,
+      "failedRequests": 0,
+      "slowestRequestMs": 95
+    },
+    "iphone/explore": {
+      "firstContentMs": 307,
+      "lastThumbnailMs": 392,
+      "actionMs": 90,
+      "requests": 55,
+      "siteRequests": 1,
+      "failedRequests": 0,
+      "slowestRequestMs": 97
+    },
+    "iphone/explore-post": {
+      "firstContentMs": 604,
+      "lastThumbnailMs": 330,
+      "actionMs": 22,
+      "requests": 69,
+      "siteRequests": 4,
+      "failedRequests": 0,
+      "slowestRequestMs": 123
+    },
+    "iphone/file-detail": {
+      "firstContentMs": 546,
+      "lastThumbnailMs": 532,
+      "actionMs": 89,
+      "requests": 55,
+      "siteRequests": 4,
+      "failedRequests": 0,
+      "slowestRequestMs": 63
+    },
+    "iphone/gallery": {
+      "firstContentMs": 318,
+      "lastThumbnailMs": 340,
+      "actionMs": 46,
+      "requests": 43,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 52
+    },
+    "iphone/games": {
+      "firstContentMs": 199,
       "requests": 22,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 53
+    },
+    "iphone/pool": {
+      "firstContentMs": 242,
+      "lastThumbnailMs": 322,
+      "requests": 55,
+      "siteRequests": 1,
+      "failedRequests": 0,
+      "slowestRequestMs": 151
+    },
+    "iphone/settings-accounts": {
+      "firstContentMs": 244,
+      "requests": 27,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 49
+    },
+    "iphone/settings-appearance": {
+      "firstContentMs": 217,
+      "requests": 21,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 49
+    },
+    "iphone/settings-blacklist": {
+      "firstContentMs": 224,
+      "requests": 22,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 32
+    },
+    "iphone/settings-duplicates": {
+      "firstContentMs": 240,
+      "requests": 23,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 36
+    },
+    "iphone/settings-extra": {
+      "firstContentMs": 240,
+      "requests": 23,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 52
+    },
+    "iphone/settings-file-sources": {
+      "firstContentMs": 204,
+      "requests": 21,
       "siteRequests": 0,
       "failedRequests": 0,
       "slowestRequestMs": 51
     },
-    "iphone/explore": {
-      "firstContentMs": 219,
-      "lastThumbnailMs": 303,
-      "requests": 64,
-      "siteRequests": 1,
-      "failedRequests": 0,
-      "slowestRequestMs": 113
-    },
-    "iphone/explore-post": {
-      "firstContentMs": 444,
-      "lastThumbnailMs": 252,
-      "requests": 67,
-      "siteRequests": 4,
-      "failedRequests": 0,
-      "slowestRequestMs": 118
-    },
-    "iphone/file-detail": {
-      "firstContentMs": 348,
-      "lastThumbnailMs": 391,
-      "requests": 54,
-      "siteRequests": 4,
-      "failedRequests": 0,
-      "slowestRequestMs": 59
-    },
-    "iphone/gallery": {
-      "firstContentMs": 229,
-      "lastThumbnailMs": 253,
-      "requests": 42,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 39
-    },
-    "iphone/games": {
-      "firstContentMs": 144,
-      "requests": 21,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 23
-    },
-    "iphone/pool": {
-      "firstContentMs": 170,
-      "lastThumbnailMs": 205,
-      "requests": 54,
-      "siteRequests": 1,
-      "failedRequests": 0,
-      "slowestRequestMs": 92
-    },
-    "iphone/settings-accounts": {
-      "firstContentMs": 182,
-      "requests": 26,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 47
-    },
-    "iphone/settings-appearance": {
-      "firstContentMs": 156,
-      "requests": 20,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 25
-    },
-    "iphone/settings-blacklist": {
-      "firstContentMs": 165,
-      "requests": 21,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 21
-    },
-    "iphone/settings-duplicates": {
-      "firstContentMs": 184,
-      "requests": 20,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 47
-    },
-    "iphone/settings-extra": {
-      "firstContentMs": 163,
-      "requests": 21,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 20
-    },
-    "iphone/settings-file-sources": {
-      "firstContentMs": 157,
-      "requests": 20,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 22
-    },
     "iphone/settings-menu": {
-      "firstContentMs": 149,
-      "requests": 21,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 57
-    },
-    "iphone/settings-report": {
-      "firstContentMs": 158,
-      "requests": 21,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 48
-    },
-    "iphone/settings-shortcuts": {
-      "firstContentMs": 148,
-      "requests": 20,
-      "siteRequests": 0,
-      "failedRequests": 0,
-      "slowestRequestMs": 19
-    },
-    "iphone/settings-subscriptions": {
-      "firstContentMs": 175,
+      "firstContentMs": 209,
       "requests": 22,
       "siteRequests": 0,
       "failedRequests": 0,
-      "slowestRequestMs": 25
+      "slowestRequestMs": 53
     },
-    "iphone/settings-sync": {
-      "firstContentMs": 162,
-      "requests": 23,
+    "iphone/settings-report": {
+      "firstContentMs": 196,
+      "requests": 22,
       "siteRequests": 0,
       "failedRequests": 0,
-      "slowestRequestMs": 47
+      "slowestRequestMs": 35
     },
-    "iphone/settings-trash": {
-      "firstContentMs": 176,
+    "iphone/settings-shortcuts": {
+      "firstContentMs": 197,
       "requests": 21,
       "siteRequests": 0,
       "failedRequests": 0,
-      "slowestRequestMs": 27
+      "slowestRequestMs": 38
+    },
+    "iphone/settings-subscriptions": {
+      "firstContentMs": 203,
+      "requests": 23,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 42
+    },
+    "iphone/settings-sync": {
+      "firstContentMs": 208,
+      "requests": 24,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 45
+    },
+    "iphone/settings-trash": {
+      "firstContentMs": 218,
+      "requests": 22,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 34
+    },
+    "iphone/subscriptions": {
+      "firstContentMs": 222,
+      "lastThumbnailMs": 273,
+      "requests": 57,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 64
+    },
+    "iphone/video": {
+      "firstContentMs": 547,
+      "actionMs": 5,
+      "requests": 54,
+      "siteRequests": 4,
+      "failedRequests": 0,
+      "slowestRequestMs": 51
     }
   }
 }

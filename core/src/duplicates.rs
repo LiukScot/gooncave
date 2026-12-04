@@ -110,6 +110,25 @@ impl Options {
     }
 }
 
+/// Where the setting that lets a scan read thumbnails is kept, as `{"enabled": bool}`.
+pub(crate) const THUMBNAILS_KEY: &str = "duplicates.thumbnails";
+
+/// Whether scans read the thumbnail of a picture whose original is not on this device.
+pub(crate) fn uses_thumbnails(c: &Connection) -> Result<bool> {
+    Ok(crate::db::read_setting(c, THUMBNAILS_KEY, &json!({"enabled": false}))?["enabled"] == true)
+}
+
+/// The files a scan reads, as SQL over `files f`: originals on this device, and with
+/// `thumbnails`, pictures known only from sync, through their thumbnail. A video's thumbnail is
+/// one frame, too little to tell two clips apart.
+pub(super) fn readable(thumbnails: bool) -> &'static str {
+    if thumbnails {
+        "(f.location_type = 'LOCAL' OR (f.location_type = 'REMOTE' AND f.media_type = 'IMAGE' AND f.thumb_path IS NOT NULL))"
+    } else {
+        "f.location_type = 'LOCAL'"
+    }
+}
+
 /// Scans the active library. `report` receives progress; `cancel` stops between files.
 pub(crate) async fn find(
     db: &Database,
@@ -145,9 +164,9 @@ pub(crate) async fn find(
             .map(|(w, h)| format!("{w}x{h}"))
             .collect::<Vec<_>>())
         .to_string();
-        let (kind, sample) = (kind.clone(), options.sample_size);
+        let (kind, sample, thumbnails) = (kind.clone(), options.sample_size, library.thumbnails);
         let (files, mut signatures) = db
-            .call(move |c| shape_files(c, &kind, &shapes, sample))
+            .call(move |c| shape_files(c, &kind, &shapes, sample, thumbnails))
             .await?;
         let missing: Vec<Candidate> = files
             .iter()

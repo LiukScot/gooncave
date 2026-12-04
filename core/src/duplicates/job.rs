@@ -107,7 +107,7 @@ pub(super) async fn start(State(db): State<Database>, body: Bytes) -> Result<Jso
 pub(super) async fn status(State(db): State<Database>) -> Result<Json<Value>> {
     let mut state = db.duplicates.snapshot();
     if state["status"] == "done" {
-        let stamp = db.call(|c| Ok(library_stamp(c)?)).await?;
+        let stamp = db.call(|c| library_stamp(c)).await?;
         state["stale"] = json!(state["result"]["libraryStamp"] != stamp.as_str());
     }
     Ok(Json(state))

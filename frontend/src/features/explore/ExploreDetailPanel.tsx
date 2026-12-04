@@ -13,7 +13,7 @@ import { PostMoreMenu } from './PostMoreMenu';
 import { prefetchNeighbors } from './prefetchNeighbors';
 
 import type { ExplorePost } from '@/api';
-import { DetailFrame, DetailLayer, EmptyLayer, OpenItemSections } from '@/features/file-detail/DetailLayer';
+import { DetailFrame, DetailLayer, EmptyLayer, LoadingLayer, OpenItemSections } from '@/features/file-detail/DetailLayer';
 import { FullscreenButton, OverlayButton, WindowBarBack } from '@/features/file-detail/DetailSections';
 import { shareLink } from '@/features/file-detail/share';
 import { useExplorePostText } from '@/features/file-detail/SourceTextSection';
@@ -57,6 +57,7 @@ export function ExploreDetailPanel({
   backLabel,
   hasPrev,
   hasNext,
+  waitingNext = false,
   onGoRelative,
   onClose,
   onVote,
@@ -85,6 +86,8 @@ export function ExploreDetailPanel({
   backLabel: string;
   hasPrev: boolean;
   hasNext: boolean;
+  /** Next was asked for past the last loaded post, and its page is still loading. */
+  waitingNext?: boolean;
   onGoRelative: (delta: number) => void;
   onClose: () => void;
   onVote: (score: 1 | -1) => void;
@@ -112,6 +115,8 @@ export function ExploreDetailPanel({
     itemKey: postKey,
     canPrev: hasPrev,
     canNext: hasNext,
+    nextPending: hasNext && !nextPost && !nextPreview,
+    waiting: waitingNext,
     onCommit: onGoRelative
   });
   useBodyScrollLock(mediaFullscreen || swipe.locked);
@@ -323,7 +328,7 @@ export function ExploreDetailPanel({
       layers={[
         renderLayer(prevPost ?? prevPreview, 'prev'),
         renderLayer(post, null),
-        renderLayer(nextPost ?? nextPreview, 'next')
+        hasNext && !nextPost && !nextPreview ? <LoadingLayer direction="next" /> : renderLayer(nextPost ?? nextPreview, 'next')
       ]}
     >
       {mediaFullscreen ? null : <WindowBarBack label={backLabel} onClick={() => onClose()} />}

@@ -862,3 +862,50 @@ async fn scan_rejects_invalid_options_and_cancel_is_idle_without_a_scan() {
         json!({"status": "idle"})
     );
 }
+
+#[tokio::test]
+async fn a_group_matched_through_a_thumbnail_is_left_unchanged() {
+    let (_dir, db) = open();
+    assert_eq!(
+        call(&db, "GET", "/duplicates/thumbnails", json!({})).await,
+        (200, json!({"enabled": false}))
+    );
+    assert_eq!(
+        call(
+            &db,
+            "PUT",
+            "/duplicates/thumbnails",
+            json!({"enabled": "yes"})
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(
+        call(
+            &db,
+            "PUT",
+            "/duplicates/thumbnails",
+            json!({"enabled": true})
+        )
+        .await,
+        (200, json!({"enabled": true}))
+    );
+    assert!(db.call(|c| duplicates::uses_thumbnails(c)).await.unwrap());
+
+    let group = json!({"key": "IMAGE:640x480:here", "files": [
+        {"id": "here", "path": "here.png", "width": 640, "height": 480, "sizeBytes": 10, "locationType": "LOCAL"},
+        {"id": "away", "path": "away.jpg", "width": 640, "height": 480, "sizeBytes": 20, "locationType": "REMOTE"}
+    ]});
+    let policy = Policy {
+        style: "favorite_all".into(),
+        preferred: Vec::new(),
+    };
+    let actions = db
+        .call(move |c| plan_group(c, &group, &policy, &[]))
+        .await
+        .unwrap();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].kind, "attention");
+    assert_eq!(actions[0].file_id.as_deref(), Some("away"));
+}

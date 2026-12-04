@@ -71,7 +71,7 @@ export function useGalleryFavoriteMatches({
       }
     })().catch((error) => {
       if (generation !== generationRef.current) return;
-      notifyActionError('Could not check your gallery for matches', error);
+      notifyActionError('Could not check your library for matches', error);
     });
   }, [enabled, generationRef, revision, isFavorited, posts, setPosts, siteById]);
 

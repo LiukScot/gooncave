@@ -290,3 +290,69 @@ fn scan_options_are_validated() {
         (Some("VIDEO"), 32)
     );
 }
+
+#[tokio::test]
+async fn a_picture_known_only_from_sync_matches_through_its_thumbnail_once_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let (root, thumbnails) = (db.library().root.clone(), db.library().thumbnails.clone());
+    std::fs::create_dir_all(&thumbnails).unwrap();
+    let ffmpeg = |args: &[&str], out: &Path| {
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y"])
+            .args(args)
+            .args(["-frames:v", "1"])
+            .arg(out)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    ffmpeg(
+        &["-f", "lavfi", "-i", "testsrc=s=640x480"],
+        &root.join("here.png"),
+    );
+    let here = root.join("here.png").to_string_lossy().into_owned();
+    // The other device's copy is a JPEG: only its 320px thumbnail came through sync.
+    ffmpeg(
+        &["-i", &here, "-vf", "scale=320:240", "-q:v", "6"],
+        &thumbnails.join("away.jpg"),
+    );
+    // A strip's thumbnail is only its top, so it must not match even when it looks the same.
+    std::fs::copy(
+        thumbnails.join("away.jpg"),
+        thumbnails.join("strip-crop.jpg"),
+    )
+    .unwrap();
+    crate::library::scan(&db).await.unwrap();
+    let thumb = |name: &str| thumbnails.join(name).to_string_lossy().into_owned();
+    let (away, strip) = (thumb("away.jpg"), thumb("strip-crop.jpg"));
+    db.call(move |c| {
+        let folder: String = c.query_row("SELECT id FROM library_folders LIMIT 1", [], |r| r.get(0))?;
+        for (id, path) in [("away", away), ("strip", strip)] {
+            c.execute(&format!("INSERT INTO files (id,folder_id,location_type,path,size_bytes,mtime,sha256,media_type,width,height,thumb_path,created_at,updated_at) VALUES (?1,?2,'REMOTE',?1 || '.jpg',900,{NOW},?1 || '-sha','IMAGE',640,480,?3,{NOW},{NOW})"), params![id, folder, path])?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let (options, cancel) = (Options::default(), AtomicBool::new(false));
+    let scan = || find(&db, &options, |_| {}, &cancel);
+
+    assert_eq!(scan().await.unwrap()["groups"], json!([]));
+
+    db.call(|c| crate::db::write_setting(c, THUMBNAILS_KEY, &json!({"enabled": true})))
+        .await
+        .unwrap();
+    let result = scan().await.unwrap();
+    let groups = result["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{result}");
+    let mut ids: Vec<&str> = groups[0]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids.len(), 2, "{result}");
+    assert!(ids.contains(&"away") && !ids.contains(&"strip"), "{result}");
+}
