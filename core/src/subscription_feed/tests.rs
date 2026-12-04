@@ -244,6 +244,46 @@ async fn a_sync_saves_every_new_post_and_they_wait_above_an_open_feed() {
     task.abort();
 }
 #[tokio::test]
+async fn opening_the_feed_again_minutes_later_asks_no_site() {
+    let posts: Posts = Arc::new(Mutex::new(vec![(1, "fox", 1_800_000_000)]));
+    let (base, requests, _task) = booru(posts).await;
+    let (_dir, db) = open();
+    let site = setup(&db, "e621", &base).await;
+    subscribe(&db, json!(["fox"])).await;
+    page(&db, &t(), vec![site.clone()], options(None, 10, false))
+        .await
+        .unwrap();
+    let synced = |ago: i64| {
+        let db = db.clone();
+        async move {
+            db.call(move |c| {
+                c.execute(
+                    "UPDATE subscription_searches SET synced_at=?1",
+                    [now() - ago],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap()
+        }
+    };
+    synced(2 * 60).await;
+    let asked = requests.lock().unwrap().len();
+    sync_sites(&db, &t(), std::slice::from_ref(&site), false).await;
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        asked,
+        "read two minutes ago"
+    );
+    synced(SYNC_EVERY.as_secs() as i64).await;
+    sync_sites(&db, &t(), std::slice::from_ref(&site), false).await;
+    assert!(
+        requests.lock().unwrap().len() > asked,
+        "the periodic sync reads it"
+    );
+}
+
+#[tokio::test]
 async fn unread_only_skips_read_posts_without_asking_the_site_again() {
     let posts = (1..=60)
         .map(|id| (id, "fox", 1_800_000_000 + id as i64))

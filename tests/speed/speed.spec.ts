@@ -87,6 +87,12 @@ const SCREENS: Screen[] = [
     content: '.file-detail-panel-current video',
     action: { click: '.file-detail-panel-current .video-controls-play', until: { plays: '.file-detail-panel-current video' } }
   },
+  {
+    name: 'subscriptions',
+    url: '/app/explore?feed=subscribed',
+    content: '[data-test-id="explore-card"]',
+    tiles: '[data-test-id="explore-card"]'
+  },
   { name: 'pool', url: '/app/pool?site=fixture&pool=3', content: '[data-test-id="pool-tile"]', tiles: '[data-test-id="pool-tile"]' },
   { name: 'games', url: '/app/games', content: 'h1' },
   settings('menu', ''),
@@ -125,6 +131,12 @@ async function mockBooru(page: Page, origin: string) {
     engineCredentialSchema: 'username_api_key', sortOrder: 0
   }] } }));
   await page.route('**/explore/posts?*', (route) => route.fulfill({ json: { posts: explorePosts, siteErrors: [], sites: ['fixture'] } }));
+  // The saved feed comes from the core's own copy, which a sync fills from the sites.
+  await page.route('**/explore/subscriptions?*', (route) => route.fulfill({ json: {
+    posts: explorePosts, hasMore: false, nextCursor: null, newestAt: 1_800_000_000, siteErrors: []
+  } }));
+  await page.route('**/settings/subscriptions/tags', (route) => route.fulfill({ json: { tags: ['fixture_artist'], artists: [] } }));
+  await page.route('**/explore/subscriptions/new?*', (route) => route.fulfill({ json: { count: 0 } }));
   await page.route('**/explore/pool?*', (route) => route.fulfill({ json: {
     siteId: 'fixture', poolId: '3', siteName: 'Fixture', name: 'Fixture pool', postCount: explorePosts.length, page: 1,
     pageSize: explorePosts.length, postIds: explorePosts.map((post) => post.remoteId),

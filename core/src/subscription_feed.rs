@@ -28,9 +28,10 @@ pub(crate) use reading::*;
 use {saved::*, syncing::*};
 
 const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
-/// A search synced this recently is not read again, so opening the feed right after a sync asks
-/// no site.
-const SYNCED_RECENTLY: i64 = 60;
+/// A search synced this recently is not read again, so opening the feed asks no site for searches
+/// the periodic sync or an earlier opening just read. Shorter than [`SYNC_EVERY`], so the periodic
+/// sync still reads every search.
+const SYNCED_RECENTLY: i64 = 5 * 60;
 const RETENTION_DAYS: i64 = 365;
 /// Pages a sync reads per search before it stops looking for the newest post saved before; the
 /// posts in between are then read as older posts.

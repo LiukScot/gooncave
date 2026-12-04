@@ -3,12 +3,9 @@
 use crate::{
     booru_http::Transport,
     boorus::{self, Site},
-    cache,
     db::Database,
     explore,
-    gallery_matches::{
-        self, Post, MAX_HASH_DISTANCE, MAX_RATIO_DIFFERENCE, SIGNATURE_SIZE, SKIPPED_EXTENSIONS,
-    },
+    gallery_matches::{self, Post, MAX_HASH_DISTANCE, MAX_RATIO_DIFFERENCE, SKIPPED_EXTENSIONS},
     Error, Result,
 };
 use axum::{body::Bytes, extract::State, Json};
@@ -24,7 +21,6 @@ pub(crate) const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 const CONCURRENCY: usize = 8;
 /// The page is held back while its pictures are compared, so that no tile moves afterwards.
 const BUDGET: Duration = Duration::from_millis(2500);
-const HASH_LENGTH: usize = 16;
 
 #[derive(serde::Deserialize)]
 struct Request {
@@ -77,26 +73,12 @@ fn comparable(a: &Candidate, b: &Candidate) -> bool {
     (ratio - 1.0).abs() <= MAX_RATIO_DIFFERENCE
 }
 
-/// A picture's average hash and samples, kept so a post loaded earlier is not downloaded again
-/// for every later page.
 async fn look(
     db: &Database,
     t: &Transport,
     site: Option<&Site>,
     candidate: &Candidate,
 ) -> Option<(String, Vec<u8>)> {
-    let key = format!("look:{}:{}", candidate.site, candidate.raw);
-    let samples = (SIGNATURE_SIZE * SIGNATURE_SIZE) as usize;
-    match cache::get(db, &key).await {
-        Ok(Some(entry)) if entry.bytes.len() == HASH_LENGTH + samples => {
-            let (hash, signature) = entry.bytes.split_at(HASH_LENGTH);
-            if let Ok(hash) = std::str::from_utf8(hash) {
-                return Some((hash.to_owned(), signature.to_vec()));
-            }
-        }
-        Ok(_) => {}
-        Err(error) => eprintln!("[developer] Cannot read a kept picture comparison: {error}"),
-    }
     let post = Post {
         key: candidate.key.clone(),
         match_preview_url: String::new(),
@@ -105,15 +87,8 @@ async fn look(
         file_ext: candidate.file_ext.clone(),
         uploader: None,
     };
-    let remote = gallery_matches::prepare(t, site, post, candidate.raw.clone()).await?;
-    let signature = remote.signature?;
-    if remote.hash.len() == HASH_LENGTH && signature.len() == samples {
-        let bytes = [remote.hash.as_bytes(), &signature].concat();
-        if let Err(error) = cache::put(db, &key, "look", "application/octet-stream", &bytes).await {
-            eprintln!("[developer] Cannot keep a picture comparison: {error}");
-        }
-    }
-    Some((remote.hash, signature))
+    let remote = gallery_matches::remembered(db, t, site, post, candidate.raw.clone()).await?;
+    Some((remote.hash, remote.signature?))
 }
 
 /// Pairs `[post, other]` of keys: `post` is one of `posts` and shows the picture of `other`, which
