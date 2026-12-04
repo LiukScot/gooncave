@@ -15,12 +15,15 @@ const WAIT_MS = 15_000;
 // A hold under this is not noticed by a person; the core logs from 300 ms.
 const DATABASE_HOLD_LIMIT_MS = 500;
 
-const METRICS = ['firstContentMs', 'lastThumbnailMs', 'requests', 'siteRequests', 'failedRequests', 'slowestRequestMs'] as const;
+const METRICS = ['firstContentMs', 'lastThumbnailMs', 'actionMs', 'requests', 'siteRequests', 'failedRequests', 'slowestRequestMs'] as const;
 // What the core answers by asking a booru, which serves one request at a time: each extra one delays the rest.
 const SITE_REQUEST = /^\/explore\/(post|posts|pool)(-|$)|^\/files\/[^/]+\/(relations|pools|comments|source-text)$/;
 type Metric = typeof METRICS[number];
 type Measured = Partial<Record<Metric, number>>;
 type RecordedRequest = { path: string; status: number; durationMs: number };
+/** What the person waits for after the action: an element that appears, a video that plays, a picture that is replaced. */
+type Until = { shows: string } | { plays: string } | { replaces: string };
+type Action = ({ press: string } | { click: string }) & { until: Until };
 
 type Screen = {
   name: string;
@@ -33,6 +36,8 @@ type Screen = {
   loadsBehindGate?: boolean;
   /** What the person clicks once the page has loaded, for a screen no address opens. */
   click?: string;
+  /** Done once the screen has settled; `actionMs` runs from the key or the press to what it shows. */
+  action?: Action;
 };
 
 const settings = (name: string, slug: string): Screen => ({
@@ -42,22 +47,45 @@ const settings = (name: string, slug: string): Screen => ({
   loadsBehindGate: true
 });
 
+const NEXT_ITEM: Action = { press: 'ArrowRight', until: { replaces: '.file-detail-panel-current .file-detail-media' } };
+
 const SCREENS: Screen[] = [
-  { name: 'gallery', url: '/app/gallery', content: '[data-test-id="file-card"]', tiles: '[data-test-id="file-card"]' },
-  { name: 'explore', url: '/app/explore', content: '[data-test-id="explore-card"]', tiles: '[data-test-id="explore-card"]' },
+  {
+    name: 'gallery',
+    url: '/app/gallery',
+    content: '[data-test-id="file-card"]',
+    tiles: '[data-test-id="file-card"]',
+    action: { click: '[data-test-id="gallery-video-play"]', until: { plays: '[data-test-id="gallery-inline-video"]' } }
+  },
+  {
+    name: 'explore',
+    url: '/app/explore',
+    content: '[data-test-id="explore-card"]',
+    tiles: '[data-test-id="explore-card"]',
+    action: { click: '[data-test-id="explore-card"][aria-label^="Open post 2 from"]', until: { shows: '.file-detail-panel-current .file-detail-media' } }
+  },
   {
     name: 'file-detail',
     url: '/app/gallery',
     click: '[data-test-id="file-card"][aria-label*=".jpg"]',
     content: '.file-detail-panel-current .file-detail-media-wrap',
-    tiles: '.file-detail-panel-current .file-detail-media-wrap'
+    tiles: '.file-detail-panel-current .file-detail-media-wrap',
+    action: NEXT_ITEM
   },
   {
     name: 'explore-post',
     url: '/app/explore',
     click: '[data-test-id="explore-card"][aria-label^="Open post 1 from"]',
     content: '.file-detail-panel-current .file-detail-media-wrap',
-    tiles: '.file-detail-panel-current .file-detail-media-wrap'
+    tiles: '.file-detail-panel-current .file-detail-media-wrap',
+    action: NEXT_ITEM
+  },
+  {
+    name: 'video',
+    url: '/app/gallery',
+    click: '[data-test-id="file-card"][aria-label*="clip.mp4"]',
+    content: '.file-detail-panel-current video',
+    action: { click: '.file-detail-panel-current .video-controls-play', until: { plays: '.file-detail-panel-current video' } }
   },
   { name: 'pool', url: '/app/pool?site=fixture&pool=3', content: '[data-test-id="pool-tile"]', tiles: '[data-test-id="pool-tile"]' },
   { name: 'games', url: '/app/games', content: 'h1' },
@@ -142,6 +170,36 @@ function readPictures(page: Page, tiles: string) {
   }, tiles);
 }
 
+type InputClock = Window & { speedInputAt?: number };
+
+/** Milliseconds from the key or the press to what the action shows, read in the page on the frame it shows. */
+async function runAction(page: Page, action: Action) {
+  const until = action.until;
+  const selector = 'shows' in until ? until.shows : 'plays' in until ? until.plays : until.replaces;
+  const before = await page.evaluate((target) => {
+    const clock = window as InputClock;
+    clock.speedInputAt = undefined;
+    for (const type of ['keydown', 'pointerdown']) {
+      addEventListener(type, (event) => { clock.speedInputAt ??= event.timeStamp; }, { capture: true, once: true });
+    }
+    return document.querySelector(target)?.getAttribute('src') ?? null;
+  }, selector);
+  if ('press' in action) await page.keyboard.press(action.press);
+  else await page.locator(action.click).first().click({ timeout: WAIT_MS });
+  const shown = await page.waitForFunction(([wanted, target, previous]) => {
+    const element = document.querySelector(target);
+    const visible = element !== null && element.getBoundingClientRect().height > 0;
+    const done = 'plays' in wanted
+      ? element instanceof HTMLVideoElement && !element.paused && element.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA && element.currentTime > 0
+      : 'replaces' in wanted
+        ? visible && element.getAttribute('src') !== previous && (!(element instanceof HTMLImageElement) || element.naturalWidth > 0)
+        : visible;
+    const startedAt = (window as InputClock).speedInputAt;
+    return done && startedAt !== undefined ? performance.now() - startedAt : null;
+  }, [until, selector, before] as const, { polling: 'raf', timeout: WAIT_MS });
+  return shown.jsonValue() as Promise<number>;
+}
+
 async function sample(browser: Browser, testInfo: TestInfo, screen: Screen) {
   const { baseURL, viewport, hasTouch, isMobile } = testInfo.project.use;
   // A new context per sample: an empty browser cache, as on a first visit.
@@ -183,6 +241,8 @@ async function sample(browser: Browser, testInfo: TestInfo, screen: Screen) {
     measured.siteRequests = requests.filter((request) => SITE_REQUEST.test(request.path)).length;
     measured.failedRequests = requests.filter(({ status }) => status === 0 || status >= 400).length;
     measured.slowestRequestMs = Math.max(0, ...requests.map(({ durationMs }) => durationMs));
+    // After the counts, so the requests of the action do not count for the screen.
+    if (screen.action) measured.actionMs = await runAction(page, screen.action);
     return { measured, requests, blank };
   } finally {
     await context.close();

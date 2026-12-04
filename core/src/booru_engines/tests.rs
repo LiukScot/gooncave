@@ -225,6 +225,56 @@ async fn a_gelbooru_search_with_no_results_answers_an_empty_body() {
     assert_eq!(f.requests.lock().unwrap().len(), 2);
 }
 #[tokio::test]
+async fn a_gelbooru_post_read_as_xml_carries_its_upload_date_not_its_last_edit() {
+    let t = Transport {
+        allow_loopback: true,
+    };
+    // Rule34 puts each field in an attribute, Gelbooru in a child element.
+    for xml in [
+        r#"<?xml version="1.0" encoding="UTF-8"?><posts count="1" offset="0"><post id="7" file_url="https://cdn.example.com/a.png?x=1&amp;y=2" tags=" plain " change="1780000000" created_at="Tue Nov 17 15:00:51 +0100 2020" owner="anon"/></posts>"#,
+        r#"<posts count="1"><post><id>7</id><file_url>https://cdn.example.com/a.png?x=1&amp;y=2</file_url><tags><![CDATA[plain]]></tags><change>1780000000</change><created_at>Tue Nov 17 15:00:51 +0100 2020</created_at><owner>anon</owner></post></posts>"#,
+    ] {
+        let f = fixture(xml.into(), "text/xml").await;
+        let posts = search(&t, &site("gelbooru", &f.base), &Search::default())
+            .await
+            .unwrap();
+        assert_eq!(posts.len(), 1, "{xml}");
+        assert_eq!(posts[0]["createdAt"], "2020-11-17T15:00:51+01:00", "{xml}");
+        assert_eq!(posts[0]["uploader"], "anon", "{xml}");
+        assert_eq!(
+            posts[0]["fileUrl"], "https://cdn.example.com/a.png?x=1&y=2",
+            "{xml}"
+        );
+        let query = f.requests.lock().unwrap()[0].0.clone();
+        assert!(!query.contains("json=1"), "{query}");
+    }
+}
+#[tokio::test]
+async fn a_gelbooru_refusal_says_why_and_broken_lists_are_not_read_as_empty() {
+    let f = fixture(
+        r#"<response success="false" reason="Missing authentication."/>"#.into(),
+        "text/xml",
+    )
+    .await;
+    let error = search(
+        &Transport {
+            allow_loopback: true,
+        },
+        &site("gelbooru", &f.base),
+        &Search::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("Missing authentication."),
+        "{error}"
+    );
+    assert!(xml_posts("<posts><post id='1' broken></posts>").is_err());
+    assert!(xml_posts("<html><body>Challenge</body></html>").is_err());
+    let many = format!("<posts>{}</posts>", "<post id='1'/>".repeat(101));
+    assert!(xml_posts(&many).is_err());
+}
+#[tokio::test]
 async fn all_nine_engines_search_and_preserve_ids_media_and_tag_categories() {
     let cases=[
    ("e621",json!({"posts":[{"id":7,"file":{"url":"https://cdn.example.com/file.webm","width":640,"height":480,"ext":"webm"},"preview":{"url":"https://cdn.example.com/thumb.jpg"},"sample":{"url":"https://cdn.example.com/sample.jpg"},"score":{"total":22},"tags":{"artist":["test_artist"],"species":["canine"]},"pools":[3],"relationships":{"parent_id":4,"has_children":true},"is_favorited":true,"vote":-1}]}).to_string(),"application/json","/posts.json",Some("Basic ZmFrZS11c2VyOmZha2Uta2V5")),
@@ -393,16 +443,31 @@ async fn hot_asks_each_engine_for_its_own_sort_and_recent_posts() {
 }
 #[tokio::test]
 async fn gelbooru_hot_finds_its_window_after_an_empty_answer() {
+    let unix = |s: i64| {
+        OffsetDateTime::from_unix_timestamp(s)
+            .unwrap()
+            .format(&Rfc3339)
+            .unwrap()
+    };
     let now = OffsetDateTime::now_utc();
     let at = now.unix_timestamp();
     let f = fixture_answers(
         vec![
             String::new(),
-            json!({"post":[{"id":1_000_000,"change":at}]}).to_string(),
-            json!({"post":[{"id":900_000,"change":at - 100_000}]}).to_string(),
-            json!({"post":[]}).to_string(),
+            // `change` is the last edit: the window follows the upload date beside it.
+            format!(
+                r#"<posts><post id="1000000" change="{}" created_at="{}"/></posts>"#,
+                at + 7,
+                unix(at)
+            ),
+            format!(
+                r#"<posts><post id="900000" change="{}" created_at="{}"/></posts>"#,
+                at + 9,
+                unix(at - 100_000)
+            ),
+            "<posts/>".into(),
         ],
-        "application/json",
+        "text/xml",
     )
     .await;
     search(

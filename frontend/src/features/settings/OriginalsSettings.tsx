@@ -67,7 +67,7 @@ export function OriginalsSettings() {
         ? `GoonCave downloads ${files(change.download.files)} (${formatBytes(change.download.bytes)}) to this device.`
         : null
       : change.free.files > 0
-        ? `Up to ${files(change.free.files)} (${formatBytes(change.free.bytes)}) leave this device: booru favorites at once, other files once the folder has a copy. They stay in the gallery and download when you open them.`
+        ? `Up to ${files(change.free.files)} (${formatBytes(change.free.bytes)}) leave this device: booru favorites at once, other files once the folder has a copy. They stay in the library and download when you open them.`
         : null;
     if (message && !(await confirm(message, {
       title: keepAll ? 'Keep every file here?' : 'Stop keeping every file?',

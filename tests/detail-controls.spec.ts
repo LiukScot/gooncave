@@ -1,4 +1,4 @@
-import { expect, test, waitForAnimations, waitForPaint } from './helpers';
+import { expect, openFirstTile, test, waitForAnimations, waitForPaint } from './helpers';
 
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 812 } });
 
@@ -16,7 +16,7 @@ test('moving to the next file never shows the previous file’s tags or an updat
     });
   });
   await page.goto('/app/gallery');
-  await page.locator('.gallery-thumb').first().click();
+  await openFirstTile(page);
   const current = page.locator('.file-detail-panel-current');
   await expect(current.locator('.file-detail-tags')).toContainText('tag_');
   const first = (await current.locator('.file-detail-tags').innerText()).match(/tag_\S+/)![0];
@@ -46,7 +46,7 @@ test('moving to the next file never shows the previous file’s tags or an updat
 
 test('the neighbour that slides in carries the same buttons as the open file', async ({ page }) => {
   await page.goto('/app/gallery');
-  await page.locator('.gallery-thumb').first().click();
+  await openFirstTile(page);
   await expect(page.locator('.file-detail-panel-current .file-detail-tags')).toBeVisible();
   const count = (panel: string, selector: string) => page.locator(`.file-detail-panel-${panel} ${selector}`).count();
   for (const selector of ['.file-detail-ghost-button', '.file-detail-overlay-back', '.file-detail-fullscreen-btn']) {
@@ -58,7 +58,7 @@ test('the neighbour that slides in carries the same buttons as the open file', a
 
 test('the stand-in thumbnail of a very tall picture stays inside the picture', async ({ page }) => {
   await page.goto('/app/gallery');
-  await page.locator('.gallery-thumb').first().click();
+  await openFirstTile(page);
   const wrap = page.locator('.file-detail-panel-current .file-detail-media-wrap');
   await expect(wrap).toBeVisible();
   // A 1:4 file, whose thumbnail is a 1:2 strip cropped from its top.
@@ -74,7 +74,7 @@ test('the stand-in thumbnail of a very tall picture stays inside the picture', a
 
 test('a section hidden in Appearance stays hidden on every file', async ({ page }) => {
   await page.goto('/app/gallery');
-  await page.locator('.gallery-thumb').first().click();
+  await openFirstTile(page);
   const current = page.locator('.file-detail-panel-current');
   const tagsTitle = current.locator('.file-detail-section-title', { hasText: /^Tags$/ });
   await expect(tagsTitle).toBeVisible();
@@ -101,7 +101,7 @@ test('a section hidden in Appearance stays hidden on every file', async ({ page 
 
 test('a quick tap on a round button squares it off before it springs back', async ({ page }) => {
   await page.goto('/app/gallery');
-  await page.locator('.gallery-thumb').first().click();
+  await openFirstTile(page);
   const button = page.locator('.file-detail-panel-current .file-detail-overlay-back');
   await expect(button).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0);
@@ -138,7 +138,7 @@ test('a source card shares its post link from the button beside Copy', async ({ 
     favoriteSourceLinks: [{ siteName: 'Fixture', sourceUrl: 'https://fixture.invalid/posts/5' }]
   } }));
   await page.goto('/app/gallery');
-  await page.locator('.gallery-thumb').first().click();
+  await openFirstTile(page);
   await page.getByRole('button', { name: 'Share', exact: true }).first().click();
   const share = page.getByRole('button', { name: 'Share link to Fixture' });
   await expect(page.getByRole('button', { name: 'Copy link to Fixture' })).toBeVisible();

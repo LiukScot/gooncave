@@ -76,15 +76,15 @@ The table maps each table of the current database
 
 | Table | Synced | Key across devices | Change time |
 | --- | --- | --- | --- |
-| `files` | Metadata only: `sha256`, `media_type`, `size_bytes`, `width`, `height`, `duration_ms`, `phash`, `gallery_at` (the Gallery date; the oldest one any device has wins, so every device shows the same order), `raised_at` (sent only when set: when the content was last uploaded or shared into GoonCave; the latest one wins over `gallery_at`, so content added again goes to the top of the Gallery on every device) | `sha256` | `updated_at` |
+| `files` | Metadata only: `sha256`, `media_type`, `size_bytes`, `width`, `height`, `duration_ms`, `phash`, `gallery_at` (the Library date: when the content entered the library or was first made a favorite, whichever is older; the oldest one any device has wins, so every device shows the same order), `raised_at` (sent only when set: when the content was last uploaded or shared into GoonCave; the latest one wins over `gallery_at`, so content added again goes to the top of the Library on every device) | `sha256` | `updated_at` |
 | `file_tags` (sources `WD14`, `MANUAL` and booru sites) | Yes | File + `tag` + `source` | `updated_at` |
 | `file_tag_suppressions` (tags removed by hand) | Yes | File + `tag` | `created_at` |
-| `file_votes` (Gallery stars) | Yes | File | `last_vote_at` |
+| `file_votes` (Library stars) | Yes | File | `last_vote_at` |
 | `provider_runs` (found sources from SauceNAO and Fluffle) | Latest `COMPLETED` run, including runs with no match | File + `provider` | `completed_at` |
 | `file_post_relations` (parent, children and pools) | Yes | File + `source` | `updated_at` |
 | `read_marks`, scope `file` | Yes | File | `read_at` |
 | `read_marks`, scope `post` | Yes, with the post History shows | Site + `remote_id` | `read_at` |
-| `read_marks`, scope `opened` (files opened in the Gallery, for History) | Yes | File | `read_at` |
+| `read_marks`, scope `opened` (files opened in the Library, for History) | Yes | File | `read_at` |
 | `favorite_items` (booru favorites) | Yes | `provider` + `remote_id` | `updated_at` |
 | `favorite_choices` (posts removed from or added to the favorites by the person, or removed by the duplicate policy) | Yes; a choice for a site this device lacks waits for the site | Site + `remote_id` | `changed_at` |
 | `user_settings` | Only `blacklist.settings`, `duplicates.policy`, `shortcuts.bindings`, `subscriptions.tags`, `subscriptions.artists`, `source_targets`, `source_display`, `source_display_initialized`, `trash.enabled`, `explore.recentSearches` | `key` | Stamped by the sync |
@@ -134,7 +134,7 @@ opposite ways. Custom sites in its preferred list travel by address.
 
 ### On each device
 
-- Every device shows every file it can open in the Gallery, with its
+- Every device shows every file it can open in the Library, with its
   thumbnail, tags, stars and sources, whether or not the original is on the
   device. A tile whose original is not on the device carries a cloud mark.
 - For a GIF that is only online, the device can make an animated tile from
@@ -144,7 +144,7 @@ opposite ways. Custom sites in its preferred list travel by address.
   the work of a tile that leaves the screen.
 - A file missing on the device shows only while the folder holds its original
   or a booru favorite has it. Otherwise its records wait and it leaves the
-  Gallery until an original comes back. Leaving the Gallery is not a deletion.
+  Library until an original comes back. Leaving the Library is not a deletion.
 - **Keep every file on this device** decides what the device keeps. It is on
   by default on desktop and off on iPhone.
   - On: the device downloads every original it lacks.
@@ -168,9 +168,9 @@ opposite ways. Custom sites in its preferred list travel by address.
   originals: the scan may still find a file on disk.
 - Before turning **Keep every file** on or off downloads or frees files, the
   setting shows how much and asks for confirmation.
-- The Gallery filter **Downloaded only** shows the files whose original is on
+- The Library filter **Downloaded only** shows the files whose original is on
   the device.
-- Without a network the page heading says **Offline** and the Gallery stays on
+- Without a network the page heading says **Offline** and the Library stays on
   **Downloaded only**. History still lists everything: entries whose original
   is not on the device show an offline mark and do not open. Explore,
   Subscriptions and Pools say they come back on reconnecting.
@@ -179,7 +179,7 @@ opposite ways. Custom sites in its preferred list travel by address.
 
 - Deleting a file removes it from the library on every device.
 - The trash is on by default; the setting is shared by every device. A
-  deleted file moves to the trash: it leaves the Gallery on every device, and
+  deleted file moves to the trash: it leaves the Library on every device, and
   keeps its originals, tags and stars. It can be restored for 14 days.
 - Deleting a file removes it at once from the booru favorites where reverse
   sync is on. When a booru refuses, the delete fails with the booru's reason.

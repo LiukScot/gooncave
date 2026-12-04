@@ -1,3 +1,4 @@
+import { Loader2 } from 'lucide-react';
 import React from 'react';
 
 import { layerClass, type LayerMedia, mediaWrapClass, mediaWrapStyle } from './layerMedia';
@@ -81,6 +82,21 @@ export function EmptyLayer({ direction }: { direction: Direction }): React.React
       className={`file-detail-panel file-detail-panel-preview file-detail-panel-${direction}`}
       aria-hidden="true"
     />
+  );
+}
+
+/**
+ * The next slot while the next page of results is on its way: a swipe past the last loaded post
+ * waits here, so the reader sees why the picture has not changed.
+ */
+export function LoadingLayer({ direction }: { direction: Direction }): React.ReactElement {
+  return (
+    <div className={`file-detail-panel file-detail-panel-preview file-detail-panel-${direction} file-detail-loading-layer`}>
+      <p role="status" className="file-detail-loading-text">
+        <Loader2 className="size-5 animate-spin" aria-hidden="true" />
+        Loading more posts…
+      </p>
+    </div>
   );
 }
 

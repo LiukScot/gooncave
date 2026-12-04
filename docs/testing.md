@@ -62,8 +62,8 @@ Run these on the release build, on the desktop app installed from the
 | Action | Expected |
 | --- | --- |
 | In dark mode, open Settings → Appearance and go back; repeat in light mode | The pages slide; no white or black frame between them |
-| Open a file from the Gallery, then go back with the back button and with a swipe | The Gallery returns at the same tile; no white or black frame |
-| Scroll the Gallery fast to the bottom and back to the top | Tiles fill in; the background never turns white |
+| Open a file from the Library, then go back with the back button and with a swipe | The Library returns at the same tile; no white or black frame |
+| Scroll the Library fast to the bottom and back to the top | Tiles fill in; the background never turns white |
 | Open and close the app window | The window opens in the page colour, not white |
 
 When a by-hand check finds a flash, record the screen before fixing it

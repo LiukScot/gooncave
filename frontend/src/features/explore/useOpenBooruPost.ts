@@ -102,7 +102,7 @@ export const useOpenPostOverGallery = (): ((post: LibraryAwarePost) => void) => 
       const store = useExploreUiStore.getState();
       store.setPendingPost({ post, anchors: false });
       store.setExcursionNav({
-        backLabel: 'Back to gallery',
+        backLabel: 'Back to library',
         hasPrev: false,
         hasNext: false,
         goRelative: () => undefined,

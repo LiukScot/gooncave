@@ -202,7 +202,7 @@ export function useExploreController({
    */
   const selectTag = useCallback(
     async (tag: string, category: string) => {
-      const mode = await chooseTag(tag, category, [{ value: 'search', label: 'Search tag' }], subscriptionsAvailable);
+      const mode = await chooseTag(tag, category, [{ value: 'search', label: 'Search in Explore' }], subscriptionsAvailable);
       if (mode !== 'search') return;
       const next = appendTagTerm(tagInput, tag);
       setTagInput(next);
@@ -239,7 +239,8 @@ export function useExploreController({
     goRelative: sequenceGoRelative,
     prevPost,
     nextPost,
-    stacks
+    stacks,
+    waitingNext
   } =
     useExploreSequence({
       posts,
@@ -342,6 +343,7 @@ export function useExploreController({
     goRelative,
     hasPrev,
     hasNext,
+    waitingNext,
     isFavorited,
     voteOf,
     pendingVoteKeys,

@@ -74,7 +74,7 @@ time track; tapping the open view in the menu clears its search and glides to th
 
 Moving between the views of the menu changes the page at once, with no slide.
 
-In Gallery and Explore, opening a file, changing file or entering fullscreen
+In Library and Explore, opening a file, changing file or entering fullscreen
 shows media controls for four seconds. Tapping the media toggles them on release;
 scrolling and dragging leave visibility unchanged. Using a control restarts the
 timer after release. Mouse movement anywhere in the detail view restarts the

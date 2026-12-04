@@ -20,6 +20,7 @@ desktop/gallery firstContentMs: measured 1293, standard 309, limit 609
 | --- | --- | --- |
 | `firstContentMs` | From the start of the page load until the screen shows its content | Work added before the first render |
 | `lastThumbnailMs` | Until the last picture on screen has arrived | The thumbnail requests in `speed-requests.json` |
+| `actionMs` | From the key or the press of one action until it shows its result, measured after the screen settled. Gallery: a tile video starts playing. Explore: a post opens. File and post views: the next one replaces the current one. `video`: the Play button starts the clip | The handler of that control and what it waits for |
 | `requests` | Requests the screen made | A request added or repeated |
 | `siteRequests` | Requests that can make the core ask a booru | A new call on opening a post. Boorus answer one at a time, so each extra one delays the others |
 | `failedRequests` | Requests that ended without an answer or with status 400 or above | The status in `speed-requests.json` |

@@ -189,7 +189,9 @@ impl Core {
     }
 
     /// iOS can end the web view's content process in the background, and the window then stays
-    /// black. Back in the foreground the page is asked to answer; one that does not is loaded again.
+    /// black. Back in the foreground the page is asked whether the library is drawn; one that does
+    /// not answer, or answers from an empty page, is loaded again. A plain `1 + 1` was not enough:
+    /// the blank page a new content process starts on answers it too.
     #[cfg(mobile)]
     fn check_window(&self, app: &AppHandle) {
         let Some(window) = app.get_webview_window(WINDOW) else {
@@ -203,11 +205,14 @@ impl Core {
         let asked = std::time::Instant::now();
         let (answered, answer) = oneshot::channel();
         let answered = Mutex::new(Some(answered));
-        if let Err(error) = window.eval_with_callback("1 + 1", move |result| {
-            if let Some(answered) = answered.lock().unwrap_or_else(|p| p.into_inner()).take() {
-                let _ = answered.send(result);
-            }
-        }) {
+        if let Err(error) = window.eval_with_callback(
+            "document.querySelector('#root > *') ? 2 : 0",
+            move |result| {
+                if let Some(answered) = answered.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    let _ = answered.send(result);
+                }
+            },
+        ) {
             eprintln!("[developer] Cannot ask the window whether it answers: {error}");
             return;
         }
@@ -219,6 +224,7 @@ impl Core {
                 ),
                 outcome => {
                     let why = match outcome {
+                        Ok(Ok(result)) if result.trim() == "0" => "showed an empty page",
                         Ok(Ok(_)) => "answered with an error",
                         _ => "did not answer",
                     };
@@ -398,12 +404,11 @@ fn open_window(app: &tauri::App, core: &Arc<Core>) -> Result<(), Box<dyn std::er
             false
         })
         .on_page_load(|window, payload| {
-            // Only the library's own page counts; the opening page is bundled.
-            if !matches!(payload.url().scheme(), "http" | "https") {
-                return;
-            }
+            // Only the library's own page counts; the opening page is bundled, has no library to
+            // check, and must not be reloaded on each return from the background.
+            let library = matches!(payload.url().scheme(), "http" | "https");
             if let Some(core) = window.try_state::<Arc<Core>>() {
-                let loaded = matches!(payload.event(), PageLoadEvent::Finished);
+                let loaded = library && matches!(payload.event(), PageLoadEvent::Finished);
                 core.page_loaded.store(loaded, Ordering::SeqCst);
             }
         });
@@ -443,7 +448,18 @@ pub fn run() {
     // iOS throws if a background task is registered after launch has finished.
     #[cfg(target_os = "ios")]
     background::register();
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Without this the window stays black until the next return from the background.
+    #[cfg(target_os = "ios")]
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        eprintln!(
+            "[developer] iOS ended the web view's content process, so the page is loaded again."
+        );
+        if let Err(error) = webview.reload() {
+            eprintln!("[developer] Cannot load the page again after iOS ended it: {error}");
+        }
+    });
+    let app = builder
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![retry, haptic, lock::app_lock])
         .setup(|app| {

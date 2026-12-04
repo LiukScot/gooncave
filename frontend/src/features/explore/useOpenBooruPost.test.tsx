@@ -48,7 +48,7 @@ const lastNavigation = (previous: { feed?: string } = {}) => {
   return { to: options.to, replace: options.replace, search };
 };
 const bridge = {
-  backLabel: 'Back to gallery',
+  backLabel: 'Back to library',
   hasPrev: true,
   hasNext: false,
   goRelative: () => undefined,
@@ -112,7 +112,7 @@ describe('useOpenPostOverGallery', () => {
     const open = await renderHook(useOpenPostOverGallery);
     open.current(post('1'));
     const excursion = useExploreUiStore.getState().excursionNav;
-    expect(excursion).toMatchObject({ backLabel: 'Back to gallery', hasPrev: false, hasNext: false, returnsByBack: true });
+    expect(excursion).toMatchObject({ backLabel: 'Back to library', hasPrev: false, hasNext: false, returnsByBack: true });
     expect(lastNavigation()).toEqual({ to: '/app/explore', replace: undefined, search: { post: explorePostKey(post('1')) } });
     excursion?.close();
     expect(router.back).toHaveBeenCalledOnce();

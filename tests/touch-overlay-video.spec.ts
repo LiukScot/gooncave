@@ -6,6 +6,14 @@ test.use({ launchOptions: PHONE.launchOptions });
 test.describe('phone video controls', () => {
   test.use({ hasTouch: PHONE.hasTouch, isMobile: PHONE.isMobile, viewport: PHONE.viewport });
 
+  test('a Library video plays in its own tile instead of opening the file', async ({ page }) => {
+    await page.goto('/app/gallery');
+    const tile = page.locator('.gallery-thumb').filter({ has: page.locator('[data-test-id="file-card"][aria-label*="clip.mp4"]') });
+    await tile.getByRole('button', { name: /^Play video/ }).tap();
+    await expect(tile.locator('[data-test-id="gallery-inline-video"]')).toBeVisible();
+    await expect(page).not.toHaveURL(/fileId=/);
+  });
+
   test('the buttons over a video are 48px and the video bar still fits beside them', async ({ page }) => {
     await page.goto('/app/gallery');
     await openExplore(page, true);

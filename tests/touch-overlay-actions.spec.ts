@@ -148,7 +148,7 @@ test.describe('phone detail actions', () => {
 
     await page.goto('/app/settings/appearance');
     await page.getByRole('radiogroup', { name: 'Open post in Explore' }).getByText('None', { exact: true }).click();
-    await page.getByRole('radiogroup', { name: 'Gallery', exact: true }).getByText('None', { exact: true }).click();
+    await page.getByRole('radiogroup', { name: 'Library', exact: true }).getByText('None', { exact: true }).click();
     await page.goto('/app/gallery');
     await expect(page.locator('.search-lens-action')).toHaveCount(0);
     await expect(page.locator('.search-lens')).toBeVisible();

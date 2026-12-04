@@ -197,6 +197,25 @@ pub(crate) fn upsert(
     Ok(id)
 }
 
+/// Gives the copies of `sha` the date of their earliest favorite when it is older than their
+/// Library date: a favorite downloaded months after it was made would otherwise land on top of
+/// the Library. Content added again on purpose (`raised_at`) keeps that date. Only a date in
+/// the Library's own form counts: another one would sort wrongly and fail to sync.
+pub(crate) fn date_from_favorites(connection: &Connection, sha: &str) -> Result<()> {
+    connection.execute(
+        "WITH favorite AS (
+           SELECT MIN(fav.created_at) AS at FROM favorite_items fav
+           JOIN files f ON f.path = fav.file_path
+           WHERE f.sha256 = ?1 AND fav.created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'
+         )
+         UPDATE files SET gallery_at = (SELECT at FROM favorite)
+         WHERE sha256 = ?1 AND gallery_at > (SELECT at FROM favorite)
+           AND NOT EXISTS (SELECT 1 FROM files r WHERE r.sha256 = ?1 AND r.raised_at IS NOT NULL)",
+        [sha],
+    )?;
+    Ok(())
+}
+
 /// Forgets the rows of files the scan did not find, given as `(id, path)` from its start. A row
 /// the clean-up freed meanwhile names the synced copy now, not the missing file, and stays:
 /// deleting it made sync add the file again as a new row, and the Gallery showed both.

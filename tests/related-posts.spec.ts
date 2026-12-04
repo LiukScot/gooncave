@@ -39,7 +39,7 @@ test('a Gallery file known to have relatives holds their place before they arriv
   await tile(lone).click({ position: { x: 8, y: 8 } });
   await expect(page.locator('.file-detail-panel-current')).toBeVisible();
   await expect(page.locator('.file-detail-panel-current .file-detail-relation')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Back to gallery' }).click();
+  await page.getByRole('button', { name: 'Back to library' }).click();
 
   await tile(related).click({ position: { x: 8, y: 8 } });
   const current = page.locator('.file-detail-panel-current');

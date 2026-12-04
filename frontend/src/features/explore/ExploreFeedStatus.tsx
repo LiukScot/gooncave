@@ -26,7 +26,7 @@ function EmptyFeedMessage({
     );
   }
   if (ctl.sort === 'history') {
-    return 'Posts you scroll past or open in Explore, and files you open in the Gallery, show up here, newest first.';
+    return 'Posts you scroll past or open in Explore, and files you open in the Library, show up here, newest first.';
   }
   if (ctl.sort === 'subscribed' && !ctl.hasSubscriptions) {
     return (

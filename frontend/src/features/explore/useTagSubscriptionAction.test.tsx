@@ -45,7 +45,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const search: ChoiceAction<'search'>[] = [{ value: 'search', label: 'Search tag' }];
+const search: ChoiceAction<'search'>[] = [{ value: 'search', label: 'Search in Explore' }];
 const offered = () =>
   (mocks.choose.mock.calls[0][1] as { actions: ChoiceAction<string>[] }).actions.map((action) => action.value);
 

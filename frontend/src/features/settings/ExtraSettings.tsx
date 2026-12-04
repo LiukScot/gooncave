@@ -79,8 +79,8 @@ const TOGGLES: {
     key: 'starsEnabled',
     icon: Star,
     group: 'browsing',
-    label: 'Gallery stars',
-    description: 'Star a file once a day, and sort the Gallery by stars.'
+    label: 'Library stars',
+    description: 'Star a file once a day, and sort the Library by stars.'
   },
   {
     key: 'autoVoteOnFavorite',

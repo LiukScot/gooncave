@@ -62,7 +62,7 @@ describe('PoolNavigators', () => {
   it('keeps Gallery as the pool origin during a Gallery excursion', () => {
     useExploreUiStore.setState({
       excursionNav: {
-        backLabel: 'Back to gallery',
+        backLabel: 'Back to library',
         hasPrev: false,
         hasNext: false,
         goRelative: vi.fn(),

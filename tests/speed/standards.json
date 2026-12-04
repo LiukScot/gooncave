@@ -2,6 +2,7 @@
   "tolerances": {
     "firstContentMs": 300,
     "lastThumbnailMs": 500,
+    "actionMs": 300,
     "requests": 3,
     "siteRequests": 0,
     "failedRequests": 0,
