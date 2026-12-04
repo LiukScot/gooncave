@@ -197,6 +197,14 @@ async fn a_taken_name_gets_a_number_and_a_long_one_is_shortened_to_fit() {
         std::fs::read_to_string(root.join("Video.mov")).unwrap(),
         "already here"
     );
+    // Past the file system's limit, the first try already fits: it used to fail the whole upload.
+    let too_long = format!("{}.jpg", "日".repeat(100));
+    let (_, name, path) = create_free(&root, &too_long).await.unwrap();
+    assert!(
+        name.len() <= MAX_NAME_BYTES && name.ends_with("日.jpg"),
+        "{name}"
+    );
+    assert!(path.is_file());
 }
 
 #[tokio::test]

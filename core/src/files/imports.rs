@@ -109,7 +109,12 @@ pub(super) async fn create_free(
         .and_then(|stem| stem.to_str())
         .unwrap_or(name);
     let extension = path.extension().and_then(|extension| extension.to_str());
-    let mut candidate = name.to_owned();
+    // A name too long for the file system would fail the whole upload, not just this file.
+    let mut candidate = if name.len() > MAX_NAME_BYTES {
+        fit_name(stem, &extension.map_or(String::new(), |e| format!(".{e}")))
+    } else {
+        name.to_owned()
+    };
     let mut number = 1;
     loop {
         let target = folder.join(&candidate);
@@ -129,15 +134,20 @@ pub(super) async fn create_free(
                     None => format!(" ({number})"),
                 };
                 // A name that was just short enough would not fit with its number.
-                let mut cut = MAX_NAME_BYTES.saturating_sub(suffix.len()).min(stem.len());
-                while !stem.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                candidate = format!("{}{suffix}", &stem[..cut]);
+                candidate = fit_name(stem, &suffix);
             }
             Err(error) => return Err(error),
         }
     }
+}
+
+/// `stem` cut at a character boundary so that it and `suffix` fit in [`MAX_NAME_BYTES`].
+fn fit_name(stem: &str, suffix: &str) -> String {
+    let mut cut = MAX_NAME_BYTES.saturating_sub(suffix.len()).min(stem.len());
+    while !stem.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}{suffix}", &stem[..cut])
 }
 
 pub(super) async fn upload(
