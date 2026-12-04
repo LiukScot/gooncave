@@ -69,16 +69,21 @@ test('while the first Subscriptions page waits, the bar moves until the sync cou
   }] } }));
   // The feed stays open while the core prepares the searches, then counts them.
   await page.route('**/explore/subscriptions?*', () => undefined);
-  let progress: { read: number | null; total: number | null } = { read: null, total: null };
+  let progress: { read: number | null; total: number | null; sites: string[] | null } = { read: null, total: null, sites: null };
   await page.route('**/explore/subscriptions/progress', (route) => route.fulfill({ json: progress }));
   try {
     await page.goto('/app/explore?feed=subscribed');
     const bar = page.getByRole('progressbar', { name: 'Reading your searches' });
     await expect(bar).toBeVisible();
     await expect(bar).not.toHaveAttribute('aria-valuenow');
-    progress = { read: 3, total: 10 };
+    progress = { read: 3, total: 10, sites: ['Fixture'] };
     await expect(bar).toHaveAttribute('aria-valuenow', '3');
     await expect(page.getByText('3 of 10')).toBeVisible();
+    await expect(page.getByText('Loading Fixture posts…')).toBeVisible();
+    // One search goes from none read to done: the site says it, a count of 0 of 1 would not.
+    progress = { read: 0, total: 1, sites: ['Fixture'] };
+    await expect(bar).not.toHaveAttribute('aria-valuenow');
+    await expect(page.getByText('0 of 1')).toHaveCount(0);
   } finally {
     await page.request.put('/settings/subscriptions/tags', { data: { tags: [] } });
   }

@@ -5,7 +5,18 @@ import { api } from '@/api';
 /** How often a Subscriptions feed waiting for its first page asks how far the sync got. */
 export const PROGRESS_CHECK_MS = 500;
 
-export type SubscriptionProgress = { read: number; total: number };
+export type SubscriptionProgress = { read: number; total: number; sites: string[] };
+
+const SITE_LIST = new Intl.ListFormat('en', { type: 'conjunction' });
+
+/**
+ * What the waiting feed says: the sites the sync reads, and how many of its searches it read
+ * when there is more than one, as one search goes from none read to done with nothing between.
+ */
+export const syncProgressText = ({ read, total, sites }: SubscriptionProgress) => ({
+  label: sites.length ? `Loading ${SITE_LIST.format(sites)} posts…` : 'Reading your searches…',
+  count: total > 1 ? `${read} of ${total}` : null
+});
 
 /**
  * The searches the running Subscriptions sync has read, asked every half second while
@@ -16,16 +27,18 @@ export function useSubscriptionProgress(active: boolean): SubscriptionProgress |
   useEffect(() => {
     setProgress(null);
     if (!active) return;
-    const controller = new AbortController();
+    // A check still running when the feed shows is left to finish and ignored: cancelling it
+    // would end a request of the page in failure for nothing.
+    let stopped = false;
     const check = () => {
       api
-        .subscriptionProgress(controller.signal)
-        .then(({ read, total }) => {
-          if (controller.signal.aborted) return;
-          setProgress(read === null || total === null ? null : { read, total });
+        .subscriptionProgress()
+        .then(({ read, total, sites }) => {
+          if (stopped) return;
+          setProgress(read === null || total === null ? null : { read, total, sites: sites ?? [] });
         })
         .catch((error: unknown) => {
-          if (controller.signal.aborted) return;
+          if (stopped) return;
           console.error('[developer] Cannot read the subscriptions sync progress:', error);
         });
     };
@@ -33,7 +46,7 @@ export function useSubscriptionProgress(active: boolean): SubscriptionProgress |
     const timer = window.setInterval(check, PROGRESS_CHECK_MS);
     return () => {
       window.clearInterval(timer);
-      controller.abort();
+      stopped = true;
     };
   }, [active]);
   return progress;

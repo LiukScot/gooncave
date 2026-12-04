@@ -355,7 +355,7 @@ pub(super) async fn run(
                 timing[index].0 += 1;
                 timing[index].1 = timing[index].1.max(took);
                 if count {
-                    if let Some((read, _)) = db
+                    if let Some((read, _, _)) = db
                         .subscription_progress
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())

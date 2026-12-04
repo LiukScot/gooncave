@@ -140,16 +140,18 @@ pub(super) async fn page(
         "siteErrors": errors,
     }))
 }
-/// The searches the running sync has read and has to read: `read` and `total`, both null when
-/// no sync runs. A failed site's searches never count as read.
+/// The searches the running sync has read and has to read, `read` and `total`, and the names of
+/// the sites it reads, `sites`; all null when no sync runs. A failed site's searches never count
+/// as read.
 pub(super) async fn progress(State(db): State<Database>) -> Json<Value> {
-    let progress = *db
+    let progress = db
         .subscription_progress
         .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
     Json(match progress {
-        Some((read, total)) => json!({"read": read, "total": total}),
-        None => json!({"read": null, "total": null}),
+        Some((read, total, sites)) => json!({"read": read, "total": total, "sites": sites}),
+        None => json!({"read": null, "total": null, "sites": null}),
     })
 }
 /// How many saved posts are newer than `after` (a feed's `newestAt`): what a sync found while

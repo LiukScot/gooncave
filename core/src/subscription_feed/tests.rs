@@ -393,14 +393,14 @@ async fn the_first_opening_reports_how_many_searches_it_has_read() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(seen, json!({"read": 0, "total": 1}));
+    assert_eq!(seen, json!({"read": 0, "total": 1, "sites": ["Fixture"]}));
     release.0.send(()).unwrap();
     holder.join().unwrap();
     let first = opening.await.unwrap().unwrap();
     assert_eq!(first["posts"].as_array().unwrap().len(), 1);
     assert_eq!(
         progress(State(db.clone())).await.0,
-        json!({"read": null, "total": null})
+        json!({"read": null, "total": null, "sites": null})
     );
     task.abort();
 }

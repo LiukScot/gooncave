@@ -32,8 +32,8 @@ pub struct Database {
     pub(crate) watchlist_sync_queued: Arc<std::sync::atomic::AtomicBool>,
     /// Held by the saved Subscriptions feed sync.
     pub(crate) subscription_feed: Arc<tokio::sync::Mutex<()>>,
-    /// Searches read and to read by the running feed sync, if any.
-    pub(crate) subscription_progress: Arc<Mutex<Option<(usize, usize)>>>,
+    /// Searches read and to read by the running feed sync, if any, and the names of its sites.
+    pub(crate) subscription_progress: Arc<Mutex<Option<(usize, usize, Vec<String>)>>>,
     pub(crate) sources: Arc<crate::source_jobs::Job>,
     pub(crate) wd14: Arc<crate::wd14::Job>,
     pub(crate) duplicates: Arc<crate::duplicates::Job>,

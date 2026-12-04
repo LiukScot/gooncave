@@ -173,7 +173,14 @@ async fn sync_sites(
             .lock()
             .unwrap_or_else(|p| p.into_inner())
     };
-    *progress() = Some((0, rows.len()));
+    let mut names = Vec::new();
+    for row in &rows {
+        let name = &sites[row.site].name;
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    *progress() = Some((0, rows.len(), names));
     let (saved, failed) = run(db, t, sites, rows, sync_job, true).await;
     *progress() = None;
     hits(db, sites, &saved).await;
