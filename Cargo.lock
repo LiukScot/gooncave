@@ -1642,6 +1642,7 @@ dependencies = [
  "libc",
  "notify",
  "ort",
+ "percent-encoding",
  "quick-xml",
  "regex",
  "reqwest",

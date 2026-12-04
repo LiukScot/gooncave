@@ -119,6 +119,31 @@ async fn a_copy_added_after_its_larger_twin_was_trashed_is_not_deleted() {
 }
 
 #[tokio::test]
+async fn turning_the_policy_off_before_the_worker_runs_deletes_nothing() {
+    let (_dir, db) = open();
+    let root = db.library().root.clone();
+    picture(&root.join("copy.png"), "testsrc=s=160x120");
+    picture(&root.join("copy.bmp"), "testsrc=s=160x120");
+    library::scan(&db).await.unwrap();
+
+    let preview = preview_and_confirm(&db).await;
+    let (status, _) = call(
+        &db,
+        "PUT",
+        "/duplicates/settings",
+        json!({"enabled": false}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    process(&db).await.unwrap();
+    assert!(
+        root.join("copy.png").exists() && root.join("copy.bmp").exists(),
+        "a policy turned off deletes no copy: {preview}"
+    );
+    assert_eq!(settings(&db).await.unwrap()["enabled"], false);
+}
+
+#[tokio::test]
 async fn copies_stack_and_a_confirmed_policy_keeps_one_file_with_its_favorites() {
     let (_dir, db) = open();
     let root = db.library().root.clone();

@@ -69,6 +69,11 @@ async fn tags(State(db): State<Database>) -> Result<Json<Value>> {
         json!({"tags":tags,"artists":artists,"aliases":aliases}),
     ))
 }
+/// Whether `search` is one plain tag, with no operator or wildcard.
+fn plain_tag(search: &str) -> bool {
+    !search.contains(|c: char| c.is_whitespace() || c == ':' || c == '*')
+        && !search.starts_with(['-', '~'])
+}
 /// The saved single-tag searches the tag vocabulary has renamed, with the tag they now go by: a
 /// site answers the old name with posts carrying only the new one.
 pub(crate) fn aliases(
@@ -77,7 +82,7 @@ pub(crate) fn aliases(
 ) -> Result<HashMap<String, String>> {
     let mut renamed = HashMap::new();
     for tag in tags {
-        if tag.contains([' ', ':', '*']) || tag.starts_with(['-', '~']) {
+        if !plain_tag(tag) {
             continue;
         }
         let now = crate::tags::canonical(c, &crate::tags::normalize(tag))?;
@@ -156,7 +161,7 @@ fn artist_searches(c: &rusqlite::Connection, tags: &[String]) -> Result<Vec<Stri
     )?;
     let mut artists = Vec::new();
     for tag in tags {
-        if tag.contains([' ', ':', '*']) || tag.starts_with(['-', '~']) {
+        if !plain_tag(tag) {
             continue;
         }
         if s.query_row([tag], |r| r.get(0))? {

@@ -125,9 +125,10 @@ async fn waiting_records_are_counted_by_what_they_wait_for() {
     let gone = "b".repeat(64);
     let away = "c".repeat(64);
     let binned = "d".repeat(64);
+    let removed = "e".repeat(64);
     let counts = database
-            .call(move |c| {
-                c.execute_batch(&format!("
+        .call(move |c| {
+            c.execute_batch(&format!("
                     INSERT INTO folders (id, user_id, path, type, status, created_at, updated_at)
                       VALUES ('d', '{OWNER_ID}', '/library', 'LOCAL', 'ACTIVE', {NOW}, {NOW});
                     INSERT INTO files (id, folder_id, path, size_bytes, mtime, sha256, media_type, location_type, created_at, updated_at)
@@ -138,6 +139,8 @@ async fn waiting_records_are_counted_by_what_they_wait_for() {
                       ('tag', '[\"{gone}\",\"wolf\",\"E621\"]', '{{}}', {NOW}, 0),
                       ('tag', '[\"{binned}\",\"wolf\",\"url:https://e6ai.net\"]', '{{}}', {NOW}, 0),
                       ('vote', '[\"{gone}\"]', '{{}}', {NOW}, 0),
+                      ('file', '[\"{removed}\"]', '{{}}', {NOW}, 3),
+                      ('vote', '[\"{removed}\"]', '{{}}', {NOW}, 0),
                       ('tag', '[\"{away}\",\"wolf\",\"E621\"]', '{{}}', {NOW}, 0),
                       ('favorite', '[\"url:https://e6ai.net\",\"1\"]', '{{\"sha256\":\"{away}\"}}', {NOW}, 0),
                       ('tag', '[\"{here}\",\"wolf\",\"url:https://e6ai.net\"]', '{{}}', {NOW}, 0),
@@ -194,6 +197,14 @@ async fn a_taken_name_gets_a_number_and_a_long_one_is_shortened_to_fit() {
         std::fs::read_to_string(root.join("Video.mov")).unwrap(),
         "already here"
     );
+    // Past the file system's limit, the first try already fits: it used to fail the whole upload.
+    let too_long = format!("{}.jpg", "日".repeat(100));
+    let (_, name, path) = create_free(&root, &too_long).await.unwrap();
+    assert!(
+        name.len() <= MAX_NAME_BYTES && name.ends_with("日.jpg"),
+        "{name}"
+    );
+    assert!(path.is_file());
 }
 
 #[tokio::test]

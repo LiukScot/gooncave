@@ -286,10 +286,15 @@ fn is_app_url(url: &Url, origin: &str) -> bool {
     url.origin().ascii_serialization() == origin
 }
 
-/// Opens the library again from the error page.
+/// Opens the library again from the error page. Off the main thread, like the first opening:
+/// it can repair the database, and iOS ends an app whose main thread blocks too long.
 #[tauri::command]
-fn retry(window: WebviewWindow, core: tauri::State<'_, Arc<Core>>) -> Result<(), String> {
-    let origin = Url::parse(&core.start()?).map_err(|e| e.to_string())?;
+async fn retry(window: WebviewWindow, core: tauri::State<'_, Arc<Core>>) -> Result<(), String> {
+    let core = core.inner().clone();
+    let origin = tauri::async_runtime::spawn_blocking(move || core.start())
+        .await
+        .map_err(|e| e.to_string())??;
+    let origin = Url::parse(&origin).map_err(|e| e.to_string())?;
     window.navigate(origin).map_err(|e| e.to_string())
 }
 

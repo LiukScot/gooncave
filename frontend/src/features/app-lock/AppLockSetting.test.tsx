@@ -47,7 +47,7 @@ const type = async (digits: string) => {
   for (const digit of digits) await click(digit);
 };
 const alert = () => document.querySelector('[role="alert"]')?.textContent;
-const title = () => document.getElementById('app-lock-title')?.textContent ?? null;
+const title = () => document.querySelector('[role="dialog"] .app-lock-title')?.textContent ?? null;
 
 beforeEach(() => {
   invoke.mockReset();

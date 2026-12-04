@@ -1,5 +1,13 @@
 use super::*;
 
+#[test]
+fn a_plain_tag_has_no_operator_wildcard_or_space() {
+    assert!(plain_tag("fox") && plain_tag("red_fox") && plain_tag("fox_(character)"));
+    for search in ["fox wolf", "rating:s", "fox*", "-fox", "~fox", "fox\twolf"] {
+        assert!(!plain_tag(search), "{search}");
+    }
+}
+
 #[tokio::test]
 async fn a_single_tag_counts_as_an_artist_unless_the_vocabulary_files_it_elsewhere() {
     let dir = tempfile::tempdir().unwrap();

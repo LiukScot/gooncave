@@ -41,7 +41,7 @@ pub(super) async fn media(
             .acquire()
             .await
             .map_err(|_| booru_http::remote("The thumbnail request was cancelled."))?;
-        let response = Transport::default().get(url, headers).await?;
+        let response = Transport::default().download(url, headers).await?;
         let (mime, bytes) = motion_preview(response, &db.library().temp).await?;
         return Ok(kept(&db, &key, mime, bytes));
     }
@@ -56,7 +56,8 @@ pub(super) async fn media(
     .acquire()
     .await
     .map_err(|_| booru_http::remote("The media request was cancelled."))?;
-    let response = Transport::default().get(url, headers).await?;
+    // A whole picture or a playing video can take longer than a page; only a stalled one fails.
+    let response = Transport::default().download(url, headers).await?;
     let status = response.status();
     let h = response.headers().clone();
     let mime = h
@@ -106,9 +107,11 @@ pub(super) async fn media(
         drop(slot);
         return Ok(kept(&db, &key, mime, bytes));
     }
+    // A stream lasts as long as the video plays: it must not keep a slot from the tiles.
+    drop(slot);
     let stream = futures_util::stream::try_unfold(
-        (response, 0usize, slot),
-        move |(mut response, size, slot)| async move {
+        (response, 0usize),
+        move |(mut response, size)| async move {
             let chunk = response
                 .chunk()
                 .await
@@ -116,7 +119,7 @@ pub(super) async fn media(
             match chunk {
                 Some(chunk) if size + chunk.len() <= max => {
                     let next = size + chunk.len();
-                    Ok(Some((chunk, (response, next, slot))))
+                    Ok(Some((chunk, (response, next))))
                 }
                 Some(_) => Err(std::io::Error::other("Media size limit exceeded")),
                 None => Ok(None),

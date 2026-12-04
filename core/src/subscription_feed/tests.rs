@@ -404,6 +404,32 @@ async fn the_first_opening_reports_how_many_searches_it_has_read() {
     );
     task.abort();
 }
+#[tokio::test]
+async fn an_opening_that_is_abandoned_no_longer_reports_progress() {
+    let app = Router::new().fallback(any(std::future::pending::<Json<Value>>));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (_dir, db) = open();
+    let site = setup(&db, "e621", &base).await;
+    subscribe(&db, json!(["fox"])).await;
+    let opening = {
+        let db = db.clone();
+        tokio::spawn(async move { page(&db, &t(), vec![site], options(None, 40, false)).await })
+    };
+    while progress(State(db.clone())).await.0["total"].is_null() {
+        assert!(!opening.is_finished(), "the opening never read the search");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The person leaves the page: its request is dropped while the site is silent.
+    opening.abort();
+    let _ = opening.await;
+    assert_eq!(
+        progress(State(db.clone())).await.0,
+        json!({"read": null, "total": null, "sites": null})
+    );
+    server.abort();
+}
 #[tokio::test(start_paused = true)]
 async fn launching_the_app_reads_no_search_before_the_first_period() {
     let mut schedule = sync_schedule();

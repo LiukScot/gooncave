@@ -55,15 +55,12 @@ pub(crate) async fn absent_searches(
     site: &Site,
     searches: &[String],
 ) -> Vec<usize> {
-    let plain = |s: &str| {
-        !s.chars().any(|c| c.is_whitespace() || c == ':' || c == '*') && !s.starts_with(['-', '~'])
-    };
     if site.engine != "danbooru" {
         return vec![];
     }
     let mut names = searches
         .iter()
-        .filter(|s| plain(s))
+        .filter(|s| plain_tag(s))
         .map(|s| s.to_lowercase())
         .collect::<Vec<_>>();
     names.sort();
@@ -101,7 +98,7 @@ pub(crate) async fn absent_searches(
     searches
         .iter()
         .enumerate()
-        .filter(|(_, s)| plain(s) && !known.contains(&s.to_lowercase()))
+        .filter(|(_, s)| plain_tag(s) && !known.contains(&s.to_lowercase()))
         .map(|(i, _)| i)
         .collect()
 }

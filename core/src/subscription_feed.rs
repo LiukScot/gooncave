@@ -168,11 +168,6 @@ async fn sync_sites(
     if rows.is_empty() {
         return HashMap::new();
     }
-    let progress = || {
-        db.subscription_progress
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-    };
     let mut names = Vec::new();
     for row in &rows {
         let name = &sites[row.site].name;
@@ -180,11 +175,25 @@ async fn sync_sites(
             names.push(name.clone());
         }
     }
-    *progress() = Some((0, rows.len(), names));
+    *db.subscription_progress
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some((0, rows.len(), names));
+    let reported = Reported(db);
     let (saved, failed) = run(db, t, sites, rows, sync_job, true).await;
-    *progress() = None;
+    drop(reported);
     hits(db, sites, &saved).await;
     failed
+}
+/// Ends the reported progress with its sync, also when the request running it is dropped.
+struct Reported<'a>(&'a Database);
+impl Drop for Reported<'_> {
+    fn drop(&mut self) {
+        *self
+            .0
+            .subscription_progress
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
 }
 /// Only the Settings filter depends on it: a failure must not stop the feed.
 async fn hits(db: &Database, sites: &[Site], saved: &[(usize, Value)]) {

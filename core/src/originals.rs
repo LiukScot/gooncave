@@ -259,6 +259,10 @@ pub(crate) struct Job {
     /// Files whose original could not be fetched since the app started; not retried in the
     /// background until a restart.
     failed: Mutex<HashSet<String>>,
+    /// Files the sync folder did not take or give, the longest waiting first. They move after
+    /// every other file, so one the folder always refuses does not keep the rest waiting. The
+    /// error cannot tell: a server that refuses a large upload often just closes the connection.
+    postponed: Mutex<Vec<String>>,
     /// Deleted files whose booru favorites could not be removed since the app started; not
     /// retried in the background until a restart.
     unfavorite_failed: Mutex<HashSet<String>>,
@@ -331,6 +335,33 @@ async fn listing(db: &Database, folder: &Folder, fresh: bool) -> Result<Arc<List
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), listing.clone()));
     Ok(listing)
+}
+
+/// Puts the files that did not move last time after the others.
+fn postponed_last<T>(db: &Database, files: &mut [T], sha: impl Fn(&T) -> &str) {
+    let postponed = db
+        .originals
+        .postponed
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    files.sort_by_cached_key(|file| postponed.iter().position(|known| known == sha(file)));
+}
+
+/// Notes whether a file moved. `true` when it did not move last time either.
+fn note_move(db: &Database, sha: &str, moved: bool) -> bool {
+    let mut postponed = db
+        .originals
+        .postponed
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let known = postponed.iter().position(|known| known == sha);
+    if let Some(index) = known {
+        postponed.remove(index);
+    }
+    if !moved {
+        postponed.push(sha.to_owned());
+    }
+    known.is_some()
 }
 
 fn forget_listing(db: &Database) {
@@ -418,25 +449,33 @@ async fn pass(db: &Database) -> Result<()> {
     purge(db, folder.as_ref()).await?;
     let settings = db.call(|c| settings(c)).await?;
     let mut known = Arc::new(Listing::default());
+    let mut moved = Ok(());
     if let Some(folder) = &folder {
-        let listing = listing(db, folder, true).await?;
-        purge_folder(db, folder, &listing).await?;
-        note_folder(db, &listing).await?;
-        recall_set_aside(db, &listing).await?;
-        if settings.upload {
-            upload(db, folder, &listing).await?;
+        known = listing(db, folder, true).await?;
+        let purged = purge_folder(db, folder, &known).await;
+        note_folder(db, &known).await?;
+        recall_set_aside(db, &known).await?;
+        let uploaded = match settings.upload {
+            true => upload(db, folder, &known).await,
+            false => Ok(()),
+        };
+        moved = purged.and(uploaded);
+        // One file the folder refuses must not stop the rest. A folder that no longer answers
+        // must: every download would fail and wait for a restart.
+        if moved.is_err() {
+            known = listing(db, folder, true).await?;
         }
-        known = listing;
     }
     // A running scan may be finding the originals of remote rows right now, for example after the
     // library moved: downloading or freeing them meanwhile would fetch copies the disk already has.
     if db.scan.running.load(std::sync::atomic::Ordering::Relaxed) {
-        return Ok(());
+        return moved;
     }
     if !settings.keep_all {
         free_space(db, &known).await?;
     }
-    download(db, settings.keep_all).await
+    download(db, settings.keep_all).await?;
+    moved
 }
 
 /// Whether the system is downloading originals for this device.

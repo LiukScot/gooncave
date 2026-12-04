@@ -171,6 +171,57 @@ test('a lock the iPhone cannot read at launch still offers the code and Face ID'
   await expect(lock).toBeHidden();
 });
 
+test('a lock the iPhone could not read at launch is read again when the app comes back', async ({ page }) => {
+  await iphone(page, { code: '1234', stateFails: true });
+  await page.goto('/app/gallery');
+  const lock = page.getByRole('dialog', { name: 'GoonCave is locked' });
+  await expect(lock.getByRole('button', { name: 'Unlock with Face ID' })).toBeVisible();
+  await page.evaluate(() => {
+    (window as unknown as { gooncaveLock: Lock }).gooncaveLock.stateFails = false;
+  });
+  await awayFor(page, 1);
+  await expect(lock.getByRole('button', { name: 'Unlock with Face ID' })).toHaveCount(0);
+  await expect(lock.getByRole('button', { name: '5', exact: true })).toBeVisible();
+});
+
+test('a lock read late does not lock again an app the person just unlocked', async ({ page }) => {
+  await iphone(page, { code: '1234', stateFails: true });
+  await page.goto('/app/settings/extra');
+  const lock = page.getByRole('dialog', { name: 'GoonCave is locked' });
+  await enterCode(lock, '1234');
+  await lock.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(lock).toBeHidden();
+  await page.evaluate(() => {
+    (window as unknown as { gooncaveLock: Lock }).gooncaveLock.stateFails = false;
+  });
+  await awayFor(page, 1);
+  await expect(page.getByRole('checkbox', { name: 'Code' })).toBeChecked();
+  await expect(lock).toBeHidden();
+});
+
+test('keys typed on the lock do not reach the code sheet under it', async ({ page }) => {
+  await iphone(page, { code: '1234' });
+  await page.goto('/app/settings/extra');
+  const lock = page.getByRole('dialog', { name: 'GoonCave is locked' });
+  await expect(lock).toBeVisible();
+  await page.keyboard.type('1234');
+  await page.keyboard.press('Enter');
+  await expect(lock).toBeHidden();
+  await page.getByRole('checkbox', { name: 'Code' }).click();
+  const off = page.getByRole('dialog', { name: 'Turn off the code' });
+  await expect(off).toBeVisible();
+  await off.getByRole('button', { name: 'Cancel' }).focus();
+
+  await awayFor(page, 6);
+  await expect(lock).toBeVisible();
+  await expect(page.locator('.app-lock').first()).toHaveJSProperty('inert', true);
+  await page.keyboard.type('1234');
+  await page.keyboard.press('Enter');
+  await expect(lock).toBeHidden();
+  await expect(off.getByText('0 of 4 to 12 digits entered')).toBeAttached();
+  expect((await lockState(page)).code).toBe('1234');
+});
+
 test('Extra leaves Face ID off and says why when Face ID fails while turning it on', async ({ page }) => {
   await iphone(page, {});
   await page.goto('/app/settings/extra');
@@ -237,6 +288,9 @@ test('Cancel closes the code sheet and changes nothing', async ({ page }) => {
   await page.goto('/app/settings/extra');
   await page.getByRole('checkbox', { name: 'Code' }).click();
   await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('checkbox', { name: 'Code' }).click();
+  await page.getByRole('button', { name: 'Cancel' }).press('Enter');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('checkbox', { name: 'Code' })).not.toBeChecked();
   await expect(page.locator('#root')).toHaveJSProperty('inert', false);

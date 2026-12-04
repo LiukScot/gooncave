@@ -93,6 +93,49 @@ fn a_success_sent_before_a_429_does_not_end_the_pause() {
     note(&target, 200, None, Instant::now());
     assert!(pausing(&target).is_none());
 }
+#[test]
+fn answers_to_requests_sent_before_the_pause_add_no_strike() {
+    let target = Url::parse("https://burst.example/posts").unwrap();
+    let before = Instant::now();
+    for _ in 0..4 {
+        note(&target, 429, None, before);
+    }
+    let strikes =
+        |target: &Url| LIMITED.lock().unwrap().as_ref().unwrap()[&site_key(target)].strikes;
+    assert_eq!(strikes(&target), 1);
+    note(&target, 429, None, Instant::now());
+    assert_eq!(strikes(&target), 2);
+}
+#[tokio::test]
+async fn requests_waiting_for_a_slot_are_not_sent_once_the_site_pauses() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let app = axum::Router::new().fallback(|| async {
+        ASKED.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        axum::http::StatusCode::TOO_MANY_REQUESTS
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let t = Transport {
+        allow_loopback: true,
+    };
+    let asks = (0..3 * NETWORK_CONCURRENCY).map(|i| {
+        let target = Url::parse(&format!("{base}/{i}.jpg")).unwrap();
+        t.bytes(target, HeaderMap::new(), 1024)
+    });
+    for answer in futures_util::future::join_all(asks).await {
+        assert!(answer.is_err());
+    }
+    // Other tests may hold some of the shared slots, so fewer can be sent at first.
+    let asked = ASKED.load(Ordering::SeqCst);
+    assert!(
+        (1..=NETWORK_CONCURRENCY).contains(&asked),
+        "asked {asked} times"
+    );
+    task.abort();
+}
 #[tokio::test]
 async fn a_site_that_answered_429_is_asked_nothing_until_its_pause_ends() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -120,11 +163,11 @@ async fn a_site_that_answered_429_is_asked_nothing_until_its_pause_ends() {
         )
     };
 
-    assert!(limited(t.get(target.clone(), HeaderMap::new()).await));
+    assert!(limited(t.download(target.clone(), HeaderMap::new()).await));
     let asked = ASKED.load(Ordering::SeqCst);
     assert_eq!(asked, 1, "the request asked again during its own pause");
     // Another part of the app asks the same site while it pauses.
-    assert!(limited(t.get(target.clone(), HeaderMap::new()).await));
+    assert!(limited(t.download(target.clone(), HeaderMap::new()).await));
     let write = t.write(target.clone(), HeaderMap::new(), reqwest::Method::GET, None);
     assert!(limited(write.await));
     assert_eq!(
@@ -134,7 +177,7 @@ async fn a_site_that_answered_429_is_asked_nothing_until_its_pause_ends() {
     );
 
     note(&target, 200, None, Instant::now());
-    assert!(limited(t.get(target.clone(), HeaderMap::new()).await));
+    assert!(limited(t.download(target.clone(), HeaderMap::new()).await));
     assert!(
         ASKED.load(Ordering::SeqCst) > asked,
         "the pause did not end"
@@ -272,7 +315,7 @@ async fn an_offline_page_behind_a_refusal_names_the_outage_not_the_account() {
         let t = t.clone();
         let url = Url::parse(&format!("{base}{path}")).unwrap();
         async move {
-            match t.get(url, HeaderMap::new()).await {
+            match t.download(url, HeaderMap::new()).await {
                 Err(Error::Remote(m)) => m,
                 _ => panic!("expected a remote error"),
             }
@@ -337,7 +380,10 @@ async fn names_a_cloudflare_challenge_instead_of_blaming_credentials() {
         ("/challenge", "BOORU_CAPTCHA"),
         ("/busy", "BOORU_RATE_LIMITED"),
     ] {
-        assert_eq!(code(t.get(at(path), HeaderMap::new()).await).0, expected);
+        assert_eq!(
+            code(t.download(at(path), HeaderMap::new()).await).0,
+            expected
+        );
         assert_eq!(
             code(
                 t.write(at(path), HeaderMap::new(), reqwest::Method::GET, None)
@@ -350,16 +396,16 @@ async fn names_a_cloudflare_challenge_instead_of_blaming_credentials() {
     // The 429s above left the site pausing; a later success is what ends that.
     note(&at("/"), 200, None, Instant::now());
     // Cloudflare challenges only some requests: a later attempt goes through.
-    assert!(t.get(at("/flaky"), HeaderMap::new()).await.is_ok());
+    assert!(t.download(at("/flaky"), HeaderMap::new()).await.is_ok());
     assert!(t
         .write(at("/flaky"), HeaderMap::new(), reqwest::Method::GET, None)
         .await
         .is_ok());
-    let (_, challenged) = code(t.get(at("/challenge"), HeaderMap::new()).await);
+    let (_, challenged) = code(t.download(at("/challenge"), HeaderMap::new()).await);
     assert!(challenged.contains("Cloudflare"), "{challenged}");
     assert!(!challenged.contains("API key"), "{challenged}");
     let denied = message(
-        t.get(
+        t.download(
             Url::parse(&format!("{base}/denied")).unwrap(),
             HeaderMap::new(),
         )
