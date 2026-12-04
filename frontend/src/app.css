@@ -1035,8 +1035,10 @@ html.has-window-controls:not(:has(.file-detail-frame.is-fullscreen)) body::befor
 
 /* Chromium stacks drag regions in document order, not by z-index: a drag region later in the page
    takes the clicks of a button before it. So the bar's buttons sit inside their drag region or
-   after it, never before one that overlaps them (as the Settings title row would). */
-.has-window-controls :is(button, a, input, select, textarea, [role='button']) {
+   after it, never before one that overlaps them (as the Settings title row would). The tiles of a
+   grid lie in no drag region, so they need no no-drag: scrolled under the heading, theirs would
+   take the heading's place, and the window would neither move nor maximize from it. */
+.has-window-controls :is(button, a, input, select, textarea, [role='button']):not(:is(.gallery-thumb, .pool-tile) *) {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
