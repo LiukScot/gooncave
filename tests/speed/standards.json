@@ -144,6 +144,14 @@
       "failedRequests": 0,
       "slowestRequestMs": 52
     },
+    "desktop/subscriptions": {
+      "firstContentMs": 219,
+      "lastThumbnailMs": 302,
+      "requests": 67,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 110
+    },
     "desktop/video": {
       "firstContentMs": 590,
       "actionMs": 5,
@@ -286,6 +294,14 @@
       "siteRequests": 0,
       "failedRequests": 0,
       "slowestRequestMs": 34
+    },
+    "iphone/subscriptions": {
+      "firstContentMs": 222,
+      "lastThumbnailMs": 273,
+      "requests": 57,
+      "siteRequests": 0,
+      "failedRequests": 0,
+      "slowestRequestMs": 64
     },
     "iphone/video": {
       "firstContentMs": 547,
