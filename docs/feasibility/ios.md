@@ -70,21 +70,26 @@ architecture/build/distribution families, not every commercial signing service.
 
 ## 1. What exists and where it runs
 
+The links below point to the repository as it was on the audit date. The Bun
+backend, Python tagger, Docker images and their release workflow were removed later;
+the Rust core in `core/` and the [weekly release workflow](../../.github/workflows/weekly-release.yml)
+replace them.
+
 | Area | Repository evidence | iOS implication |
 | --- | --- | --- |
-| React web UI | [Frontend dependencies](../../frontend/package.json), [Vite config](../../frontend/vite.config.ts) | Strong candidate for reuse inside WKWebView, Apple's embedded browser view. |
-| Home Screen support | [HTML metadata](../../frontend/index.html), [manifest](../../frontend/public/manifest.webmanifest) | Standalone display, icon, and viewport metadata already exist. |
+| React web UI | [Frontend dependencies](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/frontend/package.json), [Vite config](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/frontend/vite.config.ts) | Strong candidate for reuse inside WKWebView, Apple's embedded browser view. |
+| Home Screen support | [HTML metadata](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/frontend/index.html), [manifest](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/frontend/public/manifest.webmanifest) | Standalone display, icon, and viewport metadata already exist. |
 | Offline web runtime | No service-worker registration or implementation found in frontend source/public files | Home Screen installation is not an offline-library implementation. |
-| API routing | [api.ts](../../frontend/src/api.ts): build-time override, then `/api` in development or page origin in production | A packaged frontend needs explicit server selection or replacement local services. |
-| Login | [auth service](../../backend/src/services/auth.ts): HttpOnly, SameSite=Strict cookies; [server](../../backend/src/index.ts): configured credentialed CORS | A new app origin changes login and authenticated media behavior. |
-| Database | [DB client](../../backend/src/db/client.ts): `bun:sqlite`, Drizzle, on-disk database and WAL | SQLite data concepts are portable; the Bun driver is not an iOS database plugin. |
-| Host folders | [Library roots](../../backend/src/services/libraryRoot.ts), [scanner](../../backend/src/lib/scanner.ts), [Compose](../../docker-compose.yml) | Folder paths currently refer to the server's disk. |
-| Scheduled work | [worker.ts](../../backend/src/worker.ts): timers for sync, tags, folders, providers, subscriptions | Requires a server or a lifecycle-aware iOS job implementation. |
-| Media processing | [scanner](../../backend/src/lib/scanner.ts), [duplicates](../../backend/src/lib/duplicates.ts), [tagging](../../backend/src/services/tagging.ts) use Sharp and/or ffmpeg | Needs native replacements or a retained server. |
-| WD14 tagging | [Python requirements](../../tagger/requirements.txt), [Compose](../../docker-compose.yml) | Existing FastAPI/ONNX service is not bundled mobile inference. |
-| Provider integrations | [Engine registry](../../backend/src/lib/booruEngines/index.ts), [engine contract](../../backend/src/lib/booruEngines/types.ts) | Nine engines exist; their capabilities differ. |
-| Remote media | [Remote media service](../../backend/src/services/remoteMedia.ts), [route](../../backend/src/routes/remoteMedia.ts) | Some media depends on server proxy/cache behavior, headers, and authorization. |
-| Release automation | [Release workflow](../../.github/workflows/release.yml) | Publishes Docker images on Linux; no IPA pipeline exists. |
+| API routing | [api.ts](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/frontend/src/api.ts): build-time override, then `/api` in development or page origin in production | A packaged frontend needs explicit server selection or replacement local services. |
+| Login | [auth service](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/services/auth.ts): HttpOnly, SameSite=Strict cookies; [server](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/index.ts): configured credentialed CORS | A new app origin changes login and authenticated media behavior. |
+| Database | [DB client](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/db/client.ts): `bun:sqlite`, Drizzle, on-disk database and WAL | SQLite data concepts are portable; the Bun driver is not an iOS database plugin. |
+| Host folders | [Library roots](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/services/libraryRoot.ts), [scanner](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/lib/scanner.ts), [Compose](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/docker-compose.yml) | Folder paths currently refer to the server's disk. |
+| Scheduled work | [worker.ts](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/worker.ts): timers for sync, tags, folders, providers, subscriptions | Requires a server or a lifecycle-aware iOS job implementation. |
+| Media processing | [scanner](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/lib/scanner.ts), [duplicates](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/lib/duplicates.ts), [tagging](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/services/tagging.ts) use Sharp and/or ffmpeg | Needs native replacements or a retained server. |
+| WD14 tagging | [Python requirements](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/tagger/requirements.txt), [Compose](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/docker-compose.yml) | Existing FastAPI/ONNX service is not bundled mobile inference. |
+| Provider integrations | [Engine registry](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/lib/booruEngines/index.ts), [engine contract](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/lib/booruEngines/types.ts) | Nine engines exist; their capabilities differ. |
+| Remote media | [Remote media service](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/services/remoteMedia.ts), [route](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/backend/src/routes/remoteMedia.ts) | Some media depends on server proxy/cache behavior, headers, and authorization. |
+| Release automation | [Release workflow](https://github.com/LiukScot/gooncave/blob/6e7f1c1f1b5f2429b1401e4af9430d76a7d51514/.github/workflows/release.yml) | Publishes Docker images on Linux; no IPA pipeline exists. |
 | Native project | No Capacitor/Tauri project, Xcode project, or Swift source found | Native packaging starts from a new target. |
 
 The [browser-local ADR](../../adr/0002-browser-local-web-architecture.md) was
