@@ -105,6 +105,54 @@ fn removed_favorites_keep_their_time_and_tell_a_return_from_a_leftover_link() {
 }
 
 #[test]
+fn files_downloaded_for_an_older_favorite_move_back_to_its_date() {
+    let position = MIGRATIONS
+        .iter()
+        .position(|(name, _)| name.starts_with("0044_"))
+        .unwrap();
+    let mut connection = Connection::open_in_memory().unwrap();
+    migrate(&mut connection, &MIGRATIONS[..position]).unwrap();
+    // late: downloaded long after its favorite; copy: the same content elsewhere; raised: added
+    // again on purpose; early: in the Library before it was favorited; plain: no favorite; odd: a
+    // favorite date in another form, which would sort wrongly and fail to sync.
+    connection.execute_batch("
+            INSERT INTO folders (id, path, type, created_at, updated_at, status) VALUES ('f', '/', 'LOCAL', '', '', 'ACTIVE');
+            INSERT INTO files (id, folder_id, location_type, path, size_bytes, mtime, sha256, media_type, gallery_at, raised_at, created_at, updated_at) VALUES
+              ('late', 'f', 'LOCAL', '/late.png', 1, '', 'a', 'IMAGE', '2026-11-19T00:00:00.000Z', NULL, '', ''),
+              ('copy', 'f', 'LOCAL', '/copy.png', 1, '', 'a', 'IMAGE', '2026-11-20T00:00:00.000Z', NULL, '', ''),
+              ('raised', 'f', 'LOCAL', '/raised.png', 1, '', 'b', 'IMAGE', '2026-11-19T00:00:00.000Z', '2026-11-19T00:00:00.000Z', '', ''),
+              ('early', 'f', 'LOCAL', '/early.png', 1, '', 'c', 'IMAGE', '2026-01-01T00:00:00.000Z', NULL, '', ''),
+              ('plain', 'f', 'LOCAL', '/plain.png', 1, '', 'd', 'IMAGE', '2026-11-19T00:00:00.000Z', NULL, '', ''),
+              ('odd', 'f', 'LOCAL', '/odd.png', 1, '', 'e', 'IMAGE', '2026-11-19T00:00:00.000Z', NULL, '', '');
+            INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at) VALUES
+              ('u', 'E621', '1', '/late.png', '2026-03-30T00:00:00.000Z', ''), ('u', 'DANBOORU', '1', '/late.png', '2026-05-01T00:00:00.000Z', ''),
+              ('u', 'E621', '2', '/raised.png', '2026-03-30T00:00:00.000Z', ''), ('u', 'E621', '3', '/early.png', '2026-03-30T00:00:00.000Z', ''),
+              ('u', 'E621', '4', '/odd.png', '2026-03-30 00:00:00', '');
+        ").unwrap();
+    migrate(&mut connection, MIGRATIONS).unwrap();
+    let dates: String = connection
+        .query_row(
+            "SELECT group_concat(id || ' ' || gallery_at, ', ') FROM (SELECT * FROM files ORDER BY id)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        dates,
+        [
+            "copy 2026-03-30",
+            "early 2026-01-01",
+            "late 2026-03-30",
+            "odd 2026-11-19",
+            "plain 2026-11-19",
+            "raised 2026-11-19"
+        ]
+        .map(|d| format!("{d}T00:00:00.000Z"))
+        .join(", ")
+    );
+}
+
+#[test]
 fn tags_from_far_fluffle_matches_are_removed_unless_a_trusted_match_backs_them() {
     let position = MIGRATIONS
         .iter()
