@@ -91,6 +91,7 @@ function LoadingFeed({
           />
           <span>{text?.label ?? 'Loading posts…'}</span>
           {text?.count && <span className="text-sm">{text.count}</span>}
+          {text?.slow && <span className="text-sm">{text.slow}</span>}
         </>
       ) : (
         <>

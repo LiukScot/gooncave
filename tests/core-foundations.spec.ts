@@ -69,8 +69,9 @@ test('while the first Subscriptions page waits, the bar moves until the sync cou
   }] } }));
   // The feed stays open while the core prepares the searches, then counts them.
   await page.route('**/explore/subscriptions?*', () => undefined);
+  const idle = { slowSites: [], slowConnection: false };
   let progress: { read: number | null; total: number | null; sites: string[] | null } = { read: null, total: null, sites: null };
-  await page.route('**/explore/subscriptions/progress', (route) => route.fulfill({ json: progress }));
+  await page.route('**/explore/subscriptions/progress', (route) => route.fulfill({ json: { ...progress, ...idle } }));
   try {
     await page.goto('/app/explore?feed=subscribed');
     const bar = page.getByRole('progressbar', { name: 'Reading your searches' });

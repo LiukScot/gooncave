@@ -311,8 +311,9 @@ pub(super) fn older_job(db: Database, t: Transport, site: Site, row: Row) -> Wor
 
 /// Runs `job` on each row, a few at a time per site. Returns the posts saved, by site index, and
 /// the first error of each site that failed. With `count`, each finished row counts in
-/// `subscription_progress`. A site whose searches took long is logged with its slowest one, so a
-/// report says which site held "Reading your searches" up.
+/// `subscription_progress`, which also hears of the sites slower than usual (see [`usual_times`]).
+/// A site whose searches took long is logged with its slowest one, so a report says which site
+/// held "Reading your searches" up.
 pub(super) async fn run(
     db: &Database,
     t: &Transport,
@@ -324,8 +325,9 @@ pub(super) async fn run(
     let mut queued = rows.into_iter().collect::<std::collections::VecDeque<_>>();
     let mut running = vec![0; sites.len()];
     let started = Instant::now();
-    // Searches read and the slowest one, by site index.
-    let mut timing = vec![(0usize, Duration::ZERO); sites.len()];
+    let usual = usual_times(db, sites).await;
+    // How long each search took, by site index.
+    let mut timing = vec![Vec::<Duration>::new(); sites.len()];
     let mut pending = tokio::task::JoinSet::new();
     let (mut saved, mut failed) = (Vec::new(), HashMap::new());
     loop {
@@ -352,16 +354,19 @@ pub(super) async fn run(
         match done {
             Ok((index, took, result)) => {
                 running[index] -= 1;
-                timing[index].0 += 1;
-                timing[index].1 = timing[index].1.max(took);
-                if count {
-                    if let Some((read, _, _)) = db
-                        .subscription_progress
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .as_mut()
-                    {
-                        *read += 1;
+                timing[index].push(took);
+                if let Some(progress) = db
+                    .subscription_progress
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .as_mut()
+                {
+                    if count {
+                        progress.read += 1;
+                    }
+                    if let Some(usual) = usual[index] {
+                        let slow = median(&timing[index]) > usual * SLOWER_THAN_USUAL;
+                        mark(progress, &sites[index].name, slow);
                     }
                 }
                 match result {
@@ -379,17 +384,107 @@ pub(super) async fn run(
     }
     let took = started.elapsed();
     if took >= SLOW_RUN {
-        for (site, (searches, slowest)) in sites.iter().zip(&timing).filter(|(_, (n, _))| *n > 0) {
+        for (site, times) in sites.iter().zip(&timing).filter(|(_, t)| !t.is_empty()) {
             eprintln!(
-                "[developer] Subscriptions read {searches} searches of {} in a run of {:.1} s; the slowest took {:.1} s.",
+                "[developer] Subscriptions read {} searches of {} in a run of {:.1} s; the slowest took {:.1} s, {}.",
+                times.len(),
                 site.name,
                 took.as_secs_f64(),
-                slowest.as_secs_f64()
+                times.iter().max().unwrap_or(&Duration::ZERO).as_secs_f64(),
+                match usual[sites.iter().position(|s| s.id == site.id).unwrap_or(0)] {
+                    Some(usual) => format!("half took under {:.1} s, usually {:.1} s", median(times).as_secs_f64(), usual.as_secs_f64()),
+                    None => format!("half took under {:.1} s", median(times).as_secs_f64()),
+                }
             );
         }
     }
+    learn_usual_times(db, sites, &usual, &timing).await;
     (saved, failed)
 }
 
 /// A run of searches this long is logged by site.
 const SLOW_RUN: Duration = Duration::from_secs(5);
+/// A site whose searches take this many times their usual time is slow.
+const SLOWER_THAN_USUAL: u32 = 2;
+/// How much one run moves a site's usual time: a fifth, so one slow run does not make slow usual.
+const USUAL_WEIGHT: u32 = 5;
+
+/// Adds `site` to the sites measured, and to the slow ones or out of them.
+fn mark(progress: &mut SyncProgress, site: &str, slow: bool) {
+    if !progress.measured.iter().any(|s| s == site) {
+        progress.measured.push(site.to_owned());
+    }
+    progress.slow.retain(|s| s != site);
+    if slow {
+        progress.slow.push(site.to_owned());
+    }
+}
+fn median(times: &[Duration]) -> Duration {
+    let mut sorted = times.to_vec();
+    sorted.sort();
+    sorted.get(sorted.len() / 2).copied().unwrap_or_default()
+}
+/// How long one search of each site usually takes on this device, by site index: the reference
+/// that tells a slow site or connection from a normal one. None for a site never measured, or
+/// when it cannot be read, which only costs the warning.
+async fn usual_times(db: &Database, sites: &[Site]) -> Vec<Option<Duration>> {
+    let ids = sites.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+    let read = db
+        .call(move |c| {
+            let mut s = c.prepare("SELECT usual_ms FROM subscription_sites WHERE site_id=?1")?;
+            ids.iter()
+                .map(|id| {
+                    Ok(s.query_row([id], |r| r.get::<_, Option<i64>>(0))
+                        .optional()?
+                        .flatten())
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .await;
+    match read {
+        Ok(times) => times
+            .into_iter()
+            .map(|ms| ms.map(|ms| Duration::from_millis(ms.max(0) as u64)))
+            .collect(),
+        Err(e) => {
+            eprintln!("[developer] The usual time of the subscription sites was not read: {e}");
+            vec![None; sites.len()]
+        }
+    }
+}
+/// Moves each site's usual time towards the middle time of its searches in this run.
+async fn learn_usual_times(
+    db: &Database,
+    sites: &[Site],
+    usual: &[Option<Duration>],
+    timing: &[Vec<Duration>],
+) {
+    let learned = sites
+        .iter()
+        .zip(usual)
+        .zip(timing)
+        .filter(|(_, times)| !times.is_empty())
+        .map(|((site, usual), times)| {
+            let now = median(times);
+            let next = usual.map_or(now, |u| (u * (USUAL_WEIGHT - 1) + now) / USUAL_WEIGHT);
+            (site.id.clone(), next.as_millis() as i64)
+        })
+        .collect::<Vec<_>>();
+    if learned.is_empty() {
+        return;
+    }
+    let saved = db
+        .call(move |c| {
+            for (site, ms) in &learned {
+                c.execute(
+                    "UPDATE subscription_sites SET usual_ms=?2 WHERE site_id=?1",
+                    params![site, ms],
+                )?;
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(e) = saved {
+        eprintln!("[developer] The usual time of the subscription sites was not saved: {e}");
+    }
+}

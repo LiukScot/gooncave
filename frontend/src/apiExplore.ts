@@ -90,7 +90,13 @@ export const apiExplore = {
   },
   subscriptionProgress: async () => {
     const res = await apiFetch(`${API_BASE}/explore/subscriptions/progress`);
-    return handle<{ read: number | null; total: number | null; sites: string[] | null }>(res);
+    return handle<{
+      read: number | null;
+      total: number | null;
+      sites: string[] | null;
+      slowSites: string[];
+      slowConnection: boolean;
+    }>(res);
   },
   readHistory: async (params: {
     siteIds: string[];

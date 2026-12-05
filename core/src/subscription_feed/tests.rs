@@ -393,14 +393,17 @@ async fn the_first_opening_reports_how_many_searches_it_has_read() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(seen, json!({"read": 0, "total": 1, "sites": ["Fixture"]}));
+    assert_eq!(
+        seen,
+        json!({"read": 0, "total": 1, "sites": ["Fixture"], "slowSites": [], "slowConnection": false})
+    );
     release.0.send(()).unwrap();
     holder.join().unwrap();
     let first = opening.await.unwrap().unwrap();
     assert_eq!(first["posts"].as_array().unwrap().len(), 1);
     assert_eq!(
         progress(State(db.clone())).await.0,
-        json!({"read": null, "total": null, "sites": null})
+        json!({"read": null, "total": null, "sites": null, "slowSites": [], "slowConnection": false})
     );
     task.abort();
 }
@@ -450,29 +453,21 @@ async fn eventually(done: impl Fn() -> bool) -> bool {
     done()
 }
 #[tokio::test]
-async fn an_opening_reading_older_posts_names_the_sites_and_syncs_only_after() {
-    // The opening's own sync reads the saved sites, which refuse this computer otherwise.
-    if !crate::booru_http::allows_local_sites(
-        "subscription_feed::tests::an_opening_reading_older_posts_names_the_sites_and_syncs_only_after",
-    ) {
-        return;
-    }
+async fn an_opening_reading_older_posts_names_the_sites() {
     let gate = Arc::new(tokio::sync::Notify::new());
     let (base, requests, task) = gated_booru(gate.clone()).await;
     let (_dir, db) = open();
     let site = setup(&db, "e621", &base).await;
     subscribe(&db, json!(["fox"])).await;
-    // Read here rather than by an opening, whose own sync would still be starting.
     assert!(sync_sites(&db, &t(), std::slice::from_ref(&site), false)
         .await
         .is_empty());
-    // Everything saved is read, and the search is due for a sync.
+    // Everything saved is read, and the search was just synced.
     db.call(|c| {
             for id in 61..=100 {
                 c.execute("INSERT INTO read_marks(scope,item_key,user_id,read_at) VALUES ('post',?1,?2,'2026-11-19')",
                     params![format!("fixture:{id}"), OWNER_ID])?;
             }
-            c.execute("UPDATE subscription_searches SET synced_at=0", [])?;
             Ok(())
         }).await.unwrap();
     let before = requests.lock().unwrap().len();
@@ -484,16 +479,52 @@ async fn an_opening_reading_older_posts_names_the_sites_and_syncs_only_after() {
     eventually(|| reported.lock().unwrap().is_some()).await;
     assert_eq!(
         progress(State(db.clone())).await.0,
-        json!({"read": 0, "total": 0, "sites": ["Fixture"]})
+        json!({"read": 0, "total": 0, "sites": ["Fixture"], "slowSites": [], "slowConnection": false})
     );
-    // A window for the sync's request, which must not come while the page reads.
-    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(requests.lock().unwrap()[before..], ["fox page=b61"]);
     gate.notify_one();
     let shown = opening.await.unwrap().unwrap();
     assert_eq!(shown["posts"].as_array().unwrap().len(), 40);
-    let synced = || requests.lock().unwrap()[before..].contains(&"fox page=1".to_owned());
-    assert!(eventually(synced).await, "the opening started no sync");
+    task.abort();
+}
+#[tokio::test]
+async fn an_unread_opening_shows_new_posts_before_reading_older_ones() {
+    let at = 1_800_000_000;
+    let posts: Posts = Arc::new(Mutex::new(
+        (1..=30).map(|id| (id, "fox", at + id as i64)).collect(),
+    ));
+    let (base, requests, task) = booru(posts.clone()).await;
+    let (_dir, db) = open();
+    let site = setup(&db, "e621", &base).await;
+    subscribe(&db, json!(["fox"])).await;
+    assert!(sync_sites(&db, &t(), std::slice::from_ref(&site), false)
+        .await
+        .is_empty());
+    // Everything saved is read; the site has new posts and the search is due for a sync.
+    db.call(|c| {
+            for id in 1..=30 {
+                c.execute("INSERT INTO read_marks(scope,item_key,user_id,read_at) VALUES ('post',?1,?2,'2026-11-19')",
+                    params![format!("fixture:{id}"), OWNER_ID])?;
+            }
+            c.execute("UPDATE subscription_searches SET synced_at=0", [])?;
+            Ok(())
+        }).await.unwrap();
+    posts
+        .lock()
+        .unwrap()
+        .extend((31..=35).map(|id| (id, "fox", at + id as i64)));
+    let before = requests.lock().unwrap().len();
+    let opened = page(&db, &t(), vec![site], options(None, 40, true))
+        .await
+        .unwrap();
+    let shown = opened["posts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["remoteId"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(shown, ids(31..=35));
+    assert_eq!(requests.lock().unwrap()[before], "fox page=1");
     task.abort();
 }
 #[tokio::test]
@@ -518,7 +549,7 @@ async fn an_opening_that_is_abandoned_no_longer_reports_progress() {
     let _ = opening.await;
     assert_eq!(
         progress(State(db.clone())).await.0,
-        json!({"read": null, "total": null, "sites": null})
+        json!({"read": null, "total": null, "sites": null, "slowSites": [], "slowConnection": false})
     );
     server.abort();
 }
@@ -847,4 +878,75 @@ async fn the_furaffinity_inbox_carries_on_from_the_last_post_read() {
         ]
     );
     task.abort();
+}
+
+#[tokio::test]
+async fn searches_slower_than_their_site_usually_is_are_reported_and_learned() {
+    let posts = Arc::new(Mutex::new(vec![(1, "fox", 1_800_000_000)]));
+    let (base, _, task) = booru(posts).await;
+    let (_dir, db) = open();
+    let site = setup(&db, "e621", &base).await;
+    subscribe(&db, json!(["fox"])).await;
+    let sites = vec![site];
+    let rows = prepare(&db, &t(), &sites).await.unwrap();
+    let usual = || {
+        db.call(|c| {
+            Ok(
+                c.query_row("SELECT usual_ms FROM subscription_sites", [], |r| {
+                    r.get::<_, Option<i64>>(0)
+                })?,
+            )
+        })
+    };
+    let set_usual = |ms: i64| {
+        db.call(move |c| {
+            c.execute("UPDATE subscription_sites SET usual_ms=?1", [ms])?;
+            Ok(())
+        })
+    };
+    let run_reported = || async {
+        *db.subscription_progress.lock().unwrap() = Some(SyncProgress::default());
+        run(&db, &t(), &sites, rows.clone(), sync_job, false).await;
+        db.subscription_progress.lock().unwrap().take().unwrap()
+    };
+    assert_eq!(usual().await.unwrap(), None);
+    let first = run_reported().await;
+    assert!(
+        first.measured.is_empty(),
+        "no usual time to compare with yet"
+    );
+    assert!(usual().await.unwrap().is_some(), "the first run sets it");
+    // A site that usually answers at once is slow now.
+    set_usual(0).await.unwrap();
+    let slow = run_reported().await;
+    assert_eq!(
+        (slow.measured, slow.slow),
+        (vec!["Fixture".to_owned()], vec!["Fixture".to_owned()])
+    );
+    // A run moves the usual time a fifth of the way, so one run does not make slow usual.
+    set_usual(100_000).await.unwrap();
+    let fast = run_reported().await;
+    assert!(fast.slow.is_empty());
+    let moved = usual().await.unwrap().unwrap();
+    assert!((80_000..100_000).contains(&moved), "{moved}");
+    task.abort();
+}
+#[tokio::test]
+async fn only_every_measured_site_being_slow_makes_the_connection_slow() {
+    let (_dir, db) = open();
+    let reported = |slow: &[&str]| {
+        *db.subscription_progress.lock().unwrap() = Some(SyncProgress {
+            measured: vec!["e621".into(), "Rule34".into()],
+            slow: slow.iter().map(|s| s.to_string()).collect(),
+            ..SyncProgress::default()
+        });
+        progress(State(db.clone()))
+    };
+    let one = reported(&["e621"]).await.0;
+    assert_eq!(
+        (one["slowSites"].clone(), one["slowConnection"].clone()),
+        (json!(["e621"]), json!(false))
+    );
+    let both = reported(&["e621", "Rule34"]).await.0;
+    assert_eq!(both["slowConnection"], true);
 }

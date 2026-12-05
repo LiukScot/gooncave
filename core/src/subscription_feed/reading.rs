@@ -22,9 +22,9 @@ pub(super) async fn feed(
     let page = page(&db, &t, sites, q).await?;
     Ok(Json(page))
 }
-/// One feed page from the saved posts. The first page reads the searches never read before and,
-/// once it has its posts, starts a sync in the background; the posts it finds wait above (see
-/// [`new_posts`]).
+/// One feed page from the saved posts. The first page reads the searches never read before; when
+/// the saved posts do not fill it, it syncs before it reads older pages. Once it has its posts it
+/// starts a sync in the background; the posts it finds wait above (see [`new_posts`]).
 pub(super) async fn page(
     db: &Database,
     t: &Transport,
@@ -66,6 +66,8 @@ pub(super) async fn page(
     }
     let key = q.cursor.clone().unwrap_or_else(Key::top);
     let deadline = Instant::now() + READ_BUDGET;
+    // The opening syncs before it reads older pages: new posts come above them.
+    let mut synced = q.cursor.is_some();
     let (posts, floor) = loop {
         let ok = sites
             .iter()
@@ -85,7 +87,21 @@ pub(super) async fn page(
         let (posts, floor) = db
             .call(move |c| saved_page(c, &ids, &key, limit, unread))
             .await?;
-        if posts.len() >= q.limit || floor.is_none() || Instant::now() >= deadline {
+        if posts.len() >= q.limit {
+            break (posts, floor);
+        }
+        if !synced {
+            synced = true;
+            let _guard = db.subscription_feed.lock().await;
+            for (site, error) in sync_sites(db, t, &sites, false).await {
+                eprintln!(
+                    "[developer] The subscriptions of {} did not sync: {error}",
+                    sites[site].name
+                );
+            }
+            continue;
+        }
+        if floor.is_none() || Instant::now() >= deadline {
             break (posts, floor);
         }
         // Not a page yet: read the searches whose oldest saved post is the newest.
@@ -174,6 +190,8 @@ pub(super) async fn page(
 /// The searches the running sync has read and has to read, `read` and `total`, and the names of
 /// the sites it reads, `sites`; all null when no sync runs. A failed site's searches never count
 /// as read. `total` is 0 while a feed page reads older posts of `sites`, which it does not count.
+/// `slowSites` take over twice their usual time; `slowConnection` says every site measured does,
+/// two at least, so the network rather than one site is slow.
 pub(super) async fn progress(State(db): State<Database>) -> Json<Value> {
     let progress = db
         .subscription_progress
@@ -181,8 +199,16 @@ pub(super) async fn progress(State(db): State<Database>) -> Json<Value> {
         .unwrap_or_else(|p| p.into_inner())
         .clone();
     Json(match progress {
-        Some((read, total, sites)) => json!({"read": read, "total": total, "sites": sites}),
-        None => json!({"read": null, "total": null, "sites": null}),
+        Some(p) => json!({
+            "read": p.read,
+            "total": p.total,
+            "sites": p.sites,
+            "slowSites": p.slow,
+            "slowConnection": p.measured.len() >= 2 && p.slow.len() == p.measured.len(),
+        }),
+        None => {
+            json!({"read": null, "total": null, "sites": null, "slowSites": [], "slowConnection": false})
+        }
     })
 }
 /// How many saved posts are newer than `after` (a feed's `newestAt`): what a sync found while

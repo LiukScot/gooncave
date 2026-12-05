@@ -5,23 +5,37 @@ import { api } from '@/api';
 /** How often a Subscriptions feed waiting for its first page asks how far the sync got. */
 export const PROGRESS_CHECK_MS = 500;
 
-export type SubscriptionProgress = { read: number; total: number; sites: string[] };
+export type SubscriptionProgress = {
+  read: number;
+  total: number;
+  sites: string[];
+  /** Sites taking over twice their usual time on this device. */
+  slowSites: string[];
+  /** Every site measured is slow, so the connection is. */
+  slowConnection: boolean;
+};
 
 const SITE_LIST = new Intl.ListFormat('en', { type: 'conjunction' });
 
 /**
  * What the waiting feed says: the sites the sync reads, and how many of its searches it read
  * when there is more than one, as one search goes from none read to done with nothing between.
- * A `total` of 0 is a feed page reading older posts of `sites`.
+ * A `total` of 0 is a feed page reading older posts of `sites`. `slow` says why it takes longer
+ * than usual: the connection, or the sites slower than they usually are.
  */
-export const syncProgressText = ({ read, total, sites }: SubscriptionProgress) => ({
+export const syncProgressText = ({ read, total, sites, slowSites, slowConnection }: SubscriptionProgress) => ({
   label:
     total === 0
       ? `Looking for older ${SITE_LIST.format(sites)} posts…`
       : sites.length
         ? `Loading ${SITE_LIST.format(sites)} posts…`
         : 'Reading your searches…',
-  count: total > 1 ? `${read} of ${total}` : null
+  count: total > 1 ? `${read} of ${total}` : null,
+  slow: slowConnection
+    ? 'Your connection is slower than usual.'
+    : slowSites.length
+      ? `${SITE_LIST.format(slowSites)} ${slowSites.length > 1 ? 'are' : 'is'} answering slower than usual.`
+      : null
 });
 
 /**
@@ -40,9 +54,13 @@ export function useSubscriptionProgress(active: boolean): SubscriptionProgress |
     const check = () => {
       api
         .subscriptionProgress()
-        .then(({ read, total, sites }) => {
+        .then(({ read, total, sites, slowSites, slowConnection }) => {
           if (stopped) return;
-          setProgress(read === null || total === null ? null : { read, total, sites: sites ?? [] });
+          setProgress(
+            read === null || total === null
+              ? null
+              : { read, total, sites: sites ?? [], slowSites, slowConnection }
+          );
         })
         .catch((error: unknown) => {
           if (stopped) return;

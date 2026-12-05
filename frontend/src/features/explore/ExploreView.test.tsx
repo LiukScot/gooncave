@@ -187,6 +187,28 @@ describe('an empty list', () => {
     expect(document.body.textContent).toContain(message);
   });
 
+  it('says the connection is slow while Subscriptions waits for its first posts', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+      String(url).endsWith('/explore/subscriptions/progress')
+        ? Response.json({ read: 2, total: 9, sites: ['e621', 'Rule34'], slowSites: ['e621', 'Rule34'], slowConnection: true })
+        : Response.json({ tags: [], artists: [], recentSearches: [] })
+    ));
+    await show({ sort: 'subscribed', loading: true });
+    await act(async () => { await vi.waitFor(() => expect(document.body.textContent).toContain('Your connection is slower than usual.')); });
+  });
+
+  it('says what a long Load more waits for, and that a site is slow', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+      String(url).endsWith('/explore/subscriptions/progress')
+        ? Response.json({ read: 0, total: 0, sites: ['e621'], slowSites: ['e621'], slowConnection: false })
+        : Response.json({ tags: [], artists: [], recentSearches: [] })
+    ));
+    await show({ sort: 'subscribed', loading: true, hasMore: true, readHidden: true });
+    await act(async () => { await vi.waitFor(() => expect(document.body.textContent).toContain(
+      'Looking for older e621 posts… e621 is answering slower than usual.'
+    )); });
+  });
+
   it('clears every filter that can hide posts', async () => {
     const enableAllSites = vi.fn();
     const toggleUnreadOnly = vi.fn();

@@ -5,7 +5,7 @@
 use crate::{
     booru_http::Transport,
     boorus::{self, Site},
-    db::{Database, OWNER_ID},
+    db::{Database, SyncProgress, OWNER_ID},
     explore, subscription_store as store,
     subscriptions::{self as subs, Position},
     Error, Result,
@@ -170,7 +170,11 @@ async fn sync_sites(
     }
     *db.subscription_progress
         .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some((0, rows.len(), site_names(sites, &rows)));
+        .unwrap_or_else(|p| p.into_inner()) = Some(SyncProgress {
+        total: rows.len(),
+        sites: site_names(sites, &rows),
+        ..SyncProgress::default()
+    });
     let reported = Reported(db);
     let (saved, failed) = run(db, t, sites, rows, sync_job, true).await;
     drop(reported);
@@ -197,7 +201,10 @@ fn report_older(db: &Database, sites: Vec<String>) -> Option<Reported<'_>> {
     if progress.is_some() {
         return None;
     }
-    *progress = Some((0, 0, sites));
+    *progress = Some(SyncProgress {
+        sites,
+        ..SyncProgress::default()
+    });
     Some(Reported(db))
 }
 /// Ends the reported progress with its sync, also when the request running it is dropped.

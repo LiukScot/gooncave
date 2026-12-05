@@ -59,7 +59,7 @@ test('Load more in Subscriptions reads on past pages of read posts and says what
     const posts = cursor === 0 ? [post('1')] : cursor === 8 ? [post('2')] : [];
     await route.fulfill({ json: { posts, hasMore: true, nextCursor: String(cursor + 1), newestAt: null, siteErrors: [] } });
   });
-  await page.route('**/explore/subscriptions/progress', (route) => route.fulfill({ json: { read: 0, total: 0, sites: ['Fixture'] } }));
+  await page.route('**/explore/subscriptions/progress', (route) => route.fulfill({ json: { read: 0, total: 0, sites: ['Fixture'], slowSites: [], slowConnection: false } }));
   try {
     await page.goto('/app/explore?feed=subscribed');
     const cards = page.locator('[data-test-id="explore-card"]');

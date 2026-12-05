@@ -17,8 +17,17 @@ include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
 
 pub const OWNER_ID: &str = "device-owner";
 
-/// Searches read and to read by the running Subscriptions feed sync, and the names of its sites.
-pub(crate) type SyncProgress = (usize, usize, Vec<String>);
+/// Searches read (`read`) and to read (`total`) by the running Subscriptions feed sync, and the
+/// names of its sites; a `total` of 0 is a feed page reading older posts. `measured` names the
+/// sites whose searches could be compared with their usual time, `slow` those over twice as long.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SyncProgress {
+    pub(crate) read: usize,
+    pub(crate) total: usize,
+    pub(crate) sites: Vec<String>,
+    pub(crate) measured: Vec<String>,
+    pub(crate) slow: Vec<String>,
+}
 
 #[derive(Clone)]
 pub struct Database {

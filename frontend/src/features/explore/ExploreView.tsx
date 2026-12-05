@@ -34,7 +34,9 @@ export function ExploreView({
     ctl.sort === 'subscribed' && ctl.posts.length === 0 && (ctl.loading || ctl.sitesLoading);
   // Load more also waits while the core reads older posts, which the progress names.
   const syncProgress = useSubscriptionProgress(ctl.sort === 'subscribed' && (ctl.loading || ctl.sitesLoading));
-  const olderStatus = syncProgress?.total === 0 ? syncProgressText(syncProgress).label : null;
+  const progressText = syncProgress ? syncProgressText(syncProgress) : null;
+  const olderStatus =
+    [syncProgress?.total === 0 ? progressText?.label : null, progressText?.slow].filter(Boolean).join(' ') || null;
   const { maxGridColumns } = useExtraSettings();
   const online = useOnline();
   useSiteErrorToasts(ctl.siteErrors, ctl.retrySearch, online);
