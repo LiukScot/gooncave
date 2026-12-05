@@ -252,6 +252,7 @@ export function ExploreDetailPanel({
   );
   const actions = (
     <PostMoreMenu
+      item={postKey}
       menuOnly={mediaFullscreen}
       favorite={favoriteButton}
       shareTitle={shareTitle}

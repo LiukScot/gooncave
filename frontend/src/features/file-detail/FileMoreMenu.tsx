@@ -103,7 +103,7 @@ export function FileMoreMenu({
       {quick === 'share' ? (
         <OverlayButton icon={Share2} label="Share" title={shareTitle} onClick={onShare} />
       ) : null}
-      <MoreActionsPanel open={open} setOpen={setOpen} title="Actions for this file" busy={update.isPending}>
+      <MoreActionsPanel item={file.id} open={open} setOpen={setOpen} title="Actions for this file" busy={update.isPending}>
         {quick === 'vote' || !vote ? null : <ClosesPanel close={() => setOpen(false)}>{vote}</ClosesPanel>}
         {keepsEverything || quick === 'keep' ? null : (
           <button
