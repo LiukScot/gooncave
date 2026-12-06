@@ -248,15 +248,19 @@ impl Core {
             return eprintln!("[developer] Cannot load the window again: {error}");
         }
         let finished = page.wait_for(|page| *page == Page::Loaded);
-        match tokio::time::timeout(PAGE_LOAD_LIMIT, finished).await {
-            Ok(Ok(_)) => eprintln!(
+        let finished = tokio::time::timeout(PAGE_LOAD_LIMIT, finished)
+            .await
+            .is_ok_and(|seen| seen.is_ok());
+        if finished {
+            eprintln!(
                 "[developer] The window loaded again in {} ms.",
                 asked.elapsed().as_millis()
-            ),
-            _ => eprintln!(
+            );
+        } else {
+            eprintln!(
                 "[developer] The window loaded again did not finish within {} s.",
                 PAGE_LOAD_LIMIT.as_secs()
-            ),
+            );
         }
     }
 
