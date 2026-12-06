@@ -113,17 +113,17 @@ the same size, can also match within the wider site-preview tolerance.
 
 The scan reads each file from disk, so it leaves out files whose original is
 not on the device. On a device that does not keep every file (the iPhone by
-default) Settings → Matching images says so; the chosen option still applies
-to the whole library, a device that keeps every file finds the copies, and its
-result reaches the others by sync.
+default) Settings → Matching images links to **Keep every file** in Backup &
+sync; the chosen option still applies to the whole library, a device that keeps
+every file finds the copies, and its result reaches the others by sync.
 
-On that page, **Match pictures not on this device** (`duplicates.thumbnails`,
-after a warning) lets the scan read the thumbnail of a picture whose original
+On that page, **Match by thumbnail** (`duplicates.thumbnails`, after a
+warning) lets the scan read the thumbnail of a picture whose original
 is not on the device. A thumbnail signature is cached apart from the
 original's, and a pair with a thumbnail matches only within the site-preview
 tolerance. Videos stay out: one frame cannot tell two clips apart. The library
-stacks these copies, but the policy leaves their group unchanged and lists it
-under images to check, because a thumbnail is not sure enough to delete a
+stacks these copies, but the policy leaves their group unchanged and counts it
+in the run's `needsAttention`, because a thumbnail is not sure enough to delete a
 file or a favorite for.
 
 A confirmed policy keeps the largest file of each group, points the kept

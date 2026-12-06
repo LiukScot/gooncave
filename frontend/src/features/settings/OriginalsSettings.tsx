@@ -1,4 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useLocation } from '@tanstack/react-router';
+import { useEffect } from 'react';
 
 import { api } from '@/api';
 import type { KeepPreview, Originals } from '@/api';
@@ -9,6 +11,8 @@ import { useErrorToast } from '@/lib/useErrorToast';
 
 
 const KEY = queryKeys.originals;
+/** The hash other pages link with to bring Keep every file into view. */
+const KEEP_ALL_ID = 'originals-keep-all';
 
 const files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`;
 
@@ -35,6 +39,13 @@ export function OriginalsSettings() {
     onSuccess: (value) => client.setQueryData(KEY, value)
   });
   const preview = useMutation({ mutationFn: api.previewKeepAll });
+  const asked = useLocation({ select: (location) => location.hash }) === KEEP_ALL_ID && originals.isSuccess;
+  useEffect(() => {
+    if (!asked) return;
+    const box = document.getElementById(KEEP_ALL_ID);
+    box?.scrollIntoView({ block: 'center' });
+    box?.focus({ preventScroll: true });
+  }, [asked]);
   const movingError = originals.data?.status.error;
   useErrorToast(movingError && `Moving files stopped: ${movingError} GoonCave tries again every minute.`);
   useErrorToast(update.error ?? preview.error);
@@ -92,9 +103,9 @@ export function OriginalsSettings() {
           onChange={() => update.mutate({ upload: !value.upload })} />
       </div>
 
-      <div className="list-group-item flex items-center gap-3">
+      <div className={`list-group-item flex items-center gap-3${asked ? ' settings-row-asked' : ''}`}>
         <span className="flex-1 min-w-0">
-          <label className="block font-medium" htmlFor="originals-keep-all">Keep every file on this device</label>
+          <label className="block font-medium" htmlFor={KEEP_ALL_ID}>Keep every file on this device</label>
           <span className="block text-muted-foreground text-xs">
             The gallery always shows your whole library. Off: booru favorites leave this device, and other
             files leave once the folder has a copy; each downloads again when you open it. Keep single files
@@ -102,7 +113,7 @@ export function OriginalsSettings() {
             {value.keepAll === value.defaultKeepAll ? null : ` Default here: ${value.defaultKeepAll ? 'on' : 'off'}.`}
           </span>
         </span>
-        <input className="form-check-input shrink-0" type="checkbox" id="originals-keep-all" name="originals-keep-all"
+        <input className="form-check-input shrink-0" type="checkbox" id={KEEP_ALL_ID} name={KEEP_ALL_ID}
           checked={value.keepAll} disabled={update.isPending || preview.isPending}
           onChange={toggleKeepAll} />
       </div>

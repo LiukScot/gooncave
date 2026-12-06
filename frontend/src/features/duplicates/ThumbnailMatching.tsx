@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ImageDown } from 'lucide-react';
+import { Link } from '@tanstack/react-router';
 
 import { api } from '@/api';
 import { useConfirm } from '@/components/confirm-dialog';
@@ -8,9 +8,10 @@ import { useErrorToast } from '@/lib/useErrorToast';
 
 /**
  * Matching reads each original, so a picture whose original is not on this device is left out.
- * This says so, and lets the person match those pictures through their thumbnails after a warning.
+ * This lets the person match those pictures through their thumbnails after a warning, and, on a
+ * device that frees files, points to keeping every file instead.
  */
-export function ThumbnailMatching() {
+export function ThumbnailMatching({ freesFiles }: { freesFiles: boolean }) {
   const client = useQueryClient();
   const confirm = useConfirm();
   const setting = useQuery({ queryKey: queryKeys.duplicates.thumbnails(), queryFn: api.getDuplicateThumbnails });
@@ -34,26 +35,33 @@ export function ThumbnailMatching() {
   };
 
   return (
-    <div className="list-group mb-4">
-      <div className="list-group-item flex items-center gap-3">
-        <ImageDown className="size-5 text-muted-foreground shrink-0" aria-hidden="true" />
-        <span className="flex-1 min-w-0">
-          <label className="block font-medium" htmlFor="duplicates-thumbnails">Match pictures not on this device</label>
-          <span className="block text-muted-foreground text-xs">
-            Compares their thumbnails instead of the originals. Videos are still left out.
+    <div className="duplicate-thumbnails">
+      <div className="list-group">
+        <div className="list-group-item flex items-center gap-3">
+          <label className="flex-1 min-w-0" htmlFor="duplicates-thumbnails">Match by thumbnail</label>
+          <span className="form-check form-switch m-0">
+            <input className="form-check-input" type="checkbox" role="switch" id="duplicates-thumbnails" name="duplicates-thumbnails"
+              aria-describedby="duplicates-thumbnails-note" checked={enabled} disabled={!setting.data || update.isPending}
+              onChange={() => void toggle()} />
           </span>
-          {setting.isError ? (
-            <span className="block text-destructive text-xs" role="alert">
-              This setting could not be loaded: {setting.error.message}{' '}
-              <button className="btn btn-link btn-sm p-0 align-baseline" type="button" disabled={setting.isFetching}
-                onClick={() => void setting.refetch()}>Load it again</button>
-            </span>
-          ) : null}
-        </span>
-        <input className="form-check-input shrink-0" type="checkbox" id="duplicates-thumbnails" name="duplicates-thumbnails"
-          checked={enabled} disabled={!setting.data || update.isPending}
-          onChange={() => void toggle()} />
+        </div>
       </div>
+      <p id="duplicates-thumbnails-note" className="duplicate-note">
+        Thumbnails let this device match pictures it doesn't keep, but similar pictures can be taken for copies.
+        {freesFiles ? (
+          <>
+            {' '}
+            <Link to="/app/settings/sync" hash="originals-keep-all">Keep every file ›</Link>
+          </>
+        ) : null}
+      </p>
+      {setting.isError ? (
+        <p className="text-destructive text-sm" role="alert">
+          This setting could not be loaded: {setting.error.message}{' '}
+          <button className="btn btn-link btn-sm p-0 align-baseline" type="button" disabled={setting.isFetching}
+            onClick={() => void setting.refetch()}>Load it again</button>
+        </p>
+      ) : null}
     </div>
   );
 }

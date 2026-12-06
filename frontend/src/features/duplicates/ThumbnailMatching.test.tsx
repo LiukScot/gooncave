@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -14,6 +14,9 @@ const confirm = vi.hoisted(() => vi.fn());
 vi.mock('@/api', () => ({ api }));
 vi.mock('@/components/confirm-dialog', () => ({ useConfirm: () => confirm }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({ hash, children }: { hash: string; children: ReactNode }) => <a href={`/app/settings/sync#${hash}`}>{children}</a>
+}));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -30,14 +33,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const render = async () => {
+const render = async (freesFiles = false) => {
   const host = document.body.appendChild(document.createElement('div'));
   root = createRoot(host);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  await act(async () => root?.render(<QueryClientProvider client={client}><ThumbnailMatching /></QueryClientProvider>));
+  await act(async () => root?.render(<QueryClientProvider client={client}><ThumbnailMatching freesFiles={freesFiles} /></QueryClientProvider>));
   const box = host.querySelector<HTMLInputElement>('#duplicates-thumbnails')!;
   await act(async () => vi.waitFor(() => expect(box.disabled).toBe(false)));
-  return { box, client };
+  return { box, client, host };
 };
 
 it('turns thumbnail matching on only after the warning is accepted', async () => {
@@ -70,10 +73,21 @@ it('says when the setting could not be loaded and loads it again on request', as
   const host = document.body.appendChild(document.createElement('div'));
   root = createRoot(host);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  await act(async () => root?.render(<QueryClientProvider client={client}><ThumbnailMatching /></QueryClientProvider>));
+  await act(async () => root?.render(<QueryClientProvider client={client}><ThumbnailMatching freesFiles={false} /></QueryClientProvider>));
   await act(async () => vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('offline')));
 
   await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Load it again')?.click());
   await act(async () => vi.waitFor(() => expect(host.querySelector('[role="alert"]')).toBeNull()));
   expect(api.getDuplicateThumbnails).toHaveBeenCalledTimes(2);
+});
+
+it('warns about similar pictures and links to Keep every file only on a device that frees files', async () => {
+  api.getDuplicateThumbnails.mockResolvedValue({ enabled: false });
+  const kept = await render();
+  expect(kept.host.textContent).toContain('similar pictures can be taken for copies');
+  expect(kept.host.querySelector('a')).toBeNull();
+  act(() => root?.unmount());
+
+  const freed = await render(true);
+  expect(freed.host.querySelector('a')?.getAttribute('href')).toBe('/app/settings/sync#originals-keep-all');
 });

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Link, Outlet, useRouter, useSearch } from '@tanstack/react-router';
+import { Outlet, useRouter, useSearch } from '@tanstack/react-router';
 import { Images } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 
@@ -177,17 +177,9 @@ export function SettingsDuplicatesRouteView() {
   const freesFiles = originals.data?.keepAll === false;
   return (
     <SettingsSubpage title="Matching images">
-      {freesFiles ? (
-        <div className="duplicate-blocked-notice" data-test-id="duplicates-need-every-file">
-          <p>Only files kept on this device are compared here. Keep every file, or match the other pictures through their thumbnails.</p>
-          <Link to="/app/settings/sync" className="btn btn-outline-light btn-sm">
-            Keep every file
-          </Link>
-        </div>
-      ) : null}
-      {/* Files from other devices also wait for download when every file is kept. */}
-      {authUser.capabilities?.sync === true ? <ThumbnailMatching /> : null}
       <DuplicatesView {...duplicatesCtl.viewProps} />
+      {/* Files from other devices also wait for download when every file is kept. */}
+      {authUser.capabilities?.sync === true ? <ThumbnailMatching freesFiles={freesFiles} /> : null}
     </SettingsSubpage>
   );
 }
