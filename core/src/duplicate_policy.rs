@@ -29,6 +29,7 @@ use std::{
 };
 
 mod apply;
+pub(crate) use apply::keep_oldest_place;
 mod plan;
 use {apply::*, plan::*};
 

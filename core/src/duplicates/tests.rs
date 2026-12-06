@@ -356,3 +356,37 @@ async fn a_picture_known_only_from_sync_matches_through_its_thumbnail_once_allow
     assert_eq!(ids.len(), 2, "{result}");
     assert!(ids.contains(&"away") && !ids.contains(&"strip"), "{result}");
 }
+
+#[tokio::test]
+async fn a_copy_found_later_takes_the_date_of_the_oldest_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let dates = db
+        .call(|c| {
+            c.execute(&format!("INSERT INTO folders (id,user_id,path,type,status,created_at,updated_at) VALUES ('folder',?1,'/fixture','LOCAL','IDLE',{NOW},{NOW})"), [OWNER_ID])?;
+            for (id, at, raised) in [
+                ("old", "2026-01-01T00:00:00.000Z", None),
+                ("new", "2026-12-06T09:45:00.000Z", None),
+                ("readded", "2026-12-06T10:00:00.000Z", Some("2026-12-06T10:00:00.000Z")),
+                ("other", "2026-12-06T11:00:00.000Z", None),
+            ] {
+                c.execute(&format!("INSERT INTO files (id,folder_id,location_type,path,size_bytes,mtime,sha256,media_type,width,height,gallery_at,raised_at,created_at,updated_at) VALUES (?1,'folder','LOCAL',?1,1,{NOW},?1,'IMAGE',10,10,?2,?3,{NOW},{NOW})"), params![id, at, raised])?;
+            }
+            let groups = [json!({"files": [{"id": "new"}, {"id": "old"}, {"id": "readded"}]})];
+            date_copies(c, &groups)?;
+            let mut s = c.prepare("SELECT id, gallery_at FROM files ORDER BY id")?;
+            let rows = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        dates,
+        [
+            ("new".into(), "2026-01-01T00:00:00.000Z".into()),
+            ("old".into(), "2026-01-01T00:00:00.000Z".into()),
+            ("other".into(), "2026-12-06T11:00:00.000Z".into()),
+            ("readded".into(), "2026-12-06T10:00:00.000Z".into()),
+        ]
+    );
+}
