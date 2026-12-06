@@ -324,12 +324,14 @@ pub(super) async fn run(
 ) -> (Vec<(usize, Value)>, HashMap<usize, String>) {
     let mut queued = rows.into_iter().collect::<std::collections::VecDeque<_>>();
     let mut running = vec![0; sites.len()];
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let usual = usual_times(db, sites).await;
     // How long each search took, by site index.
     let mut timing = vec![Vec::<Duration>::new(); sites.len()];
     let mut pending = tokio::task::JoinSet::new();
     let (mut saved, mut failed) = (Vec::new(), HashMap::new());
+    // The iPhone freezes the app in the background, and a search it froze took hours.
+    let mut frozen = false;
     loop {
         while pending.len() < subs::PARALLEL_SEARCHES {
             let Some(at) = queued
@@ -343,12 +345,25 @@ pub(super) async fn run(
             let index = row.site;
             let work = job(db.clone(), t.clone(), sites[index].clone(), row);
             pending.spawn(async move {
-                let began = Instant::now();
+                let began = tokio::time::Instant::now();
                 let result = work.await;
                 (index, began.elapsed(), result)
             });
         }
-        let Some(done) = pending.join_next().await else {
+        let done = loop {
+            let woke = tokio::time::Instant::now();
+            let done = tokio::select! {
+                done = pending.join_next() => Some(done),
+                () = tokio::time::sleep(AWAKE_TICK) => None,
+            };
+            if woke.elapsed() > FROZEN_AFTER {
+                frozen = true;
+            }
+            if let Some(done) = done {
+                break done;
+            }
+        };
+        let Some(done) = done else {
             break;
         };
         match done {
@@ -364,7 +379,9 @@ pub(super) async fn run(
                     if count {
                         progress.read += 1;
                     }
-                    if let Some(usual) = usual[index] {
+                    if frozen {
+                        progress.slow.clear();
+                    } else if let Some(usual) = usual[index] {
                         let slow = median(&timing[index]) > usual * SLOWER_THAN_USUAL;
                         mark(progress, &sites[index].name, slow);
                     }
@@ -386,10 +403,11 @@ pub(super) async fn run(
     if took >= SLOW_RUN {
         for (site, times) in sites.iter().zip(&timing).filter(|(_, t)| !t.is_empty()) {
             eprintln!(
-                "[developer] Subscriptions read {} searches of {} in a run of {:.1} s; the slowest took {:.1} s, {}.",
+                "[developer] Subscriptions read {} searches of {} in a run of {:.1} s{}; the slowest took {:.1} s, {}.",
                 times.len(),
                 site.name,
                 took.as_secs_f64(),
+                if frozen { " that the iPhone froze in the background" } else { "" },
                 times.iter().max().unwrap_or(&Duration::ZERO).as_secs_f64(),
                 match usual[sites.iter().position(|s| s.id == site.id).unwrap_or(0)] {
                     Some(usual) => format!("half took under {:.1} s, usually {:.1} s", median(times).as_secs_f64(), usual.as_secs_f64()),
@@ -398,10 +416,17 @@ pub(super) async fn run(
             );
         }
     }
-    learn_usual_times(db, sites, &usual, &timing).await;
+    if !frozen {
+        learn_usual_times(db, sites, &usual, &timing).await;
+    }
     (saved, failed)
 }
 
+/// A running run wakes at least this often.
+const AWAKE_TICK: Duration = Duration::from_secs(1);
+/// A wake this long after the last one means the process was not running: the times of the run
+/// measure the freeze, not the sites.
+const FROZEN_AFTER: Duration = Duration::from_secs(10);
 /// A run of searches this long is logged by site.
 const SLOW_RUN: Duration = Duration::from_secs(5);
 /// A site whose searches take this many times their usual time is slow.

@@ -931,6 +931,57 @@ async fn searches_slower_than_their_site_usually_is_are_reported_and_learned() {
     assert!((80_000..100_000).contains(&moved), "{moved}");
     task.abort();
 }
+static THAWED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static SEARCHING: tokio::sync::Notify = tokio::sync::Notify::const_new();
+fn frozen_job(_: Database, _: Transport, _: Site, _: Row) -> Work {
+    Box::pin(async {
+        SEARCHING.notify_one();
+        THAWED.notified().await;
+        Ok(Vec::new())
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_the_iphone_froze_neither_warns_nor_teaches_the_usual_time() {
+    let posts = Arc::new(Mutex::new(vec![(1, "fox", 1_800_000_000)]));
+    let (base, _, task) = booru(posts).await;
+    let (_dir, db) = open();
+    let site = setup(&db, "e621", &base).await;
+    subscribe(&db, json!(["fox"])).await;
+    let sites = vec![site];
+    let rows = prepare(&db, &t(), &sites).await.unwrap();
+    db.call(|c| {
+        c.execute("UPDATE subscription_sites SET usual_ms=1000", [])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    *db.subscription_progress.lock().unwrap() = Some(SyncProgress::default());
+    let running = tokio::spawn({
+        let (db, sites) = (db.clone(), sites.clone());
+        async move { run(&db, &t(), &sites, rows, frozen_job, false).await }
+    });
+    SEARCHING.notified().await;
+    // The app is frozen for a minute and a half, then thaws and the search ends.
+    tokio::time::advance(Duration::from_secs(90)).await;
+    THAWED.notify_one();
+    running.await.unwrap();
+    let progress = db.subscription_progress.lock().unwrap().take().unwrap();
+    assert!(progress.slow.is_empty(), "{progress:?}");
+    let usual = db
+        .call(|c| {
+            Ok(
+                c.query_row("SELECT usual_ms FROM subscription_sites", [], |r| {
+                    r.get::<_, i64>(0)
+                })?,
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(usual, 1000);
+    task.abort();
+}
+
 #[tokio::test]
 async fn only_every_measured_site_being_slow_makes_the_connection_slow() {
     let (_dir, db) = open();

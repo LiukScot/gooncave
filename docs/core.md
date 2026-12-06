@@ -666,7 +666,9 @@ synced in the last five minutes is skipped. A first page the saved posts do not
 fill waits for that sync before it reads older posts, so new posts come first.
 Each run moves a site's usual search time, kept on this device, a fifth of the
 way towards the middle time of its searches; the feed says a site, or the
-connection when every site is, answers slower than usual. The first sync of a search, after installing or after
+connection when every site is, answers slower than usual. A run the iPhone froze
+in the background measures the freeze, so it neither warns nor moves the usual
+time. The first sync of a search, after installing or after
 following it, reads one page. Adding a search keeps
 the posts saved before; removing one, or changing the site's address or engine,
 deletes the site's saved posts and reads it again from its newest posts, because
