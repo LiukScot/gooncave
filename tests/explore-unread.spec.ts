@@ -33,3 +33,43 @@ test('Unread only shows a full page, and the next one, when the newest posts of 
     for (const site of sites) await site.close();
   }
 });
+
+test('Load more in Subscriptions reads on past pages of read posts and says what it looks for', async ({ page }) => {
+  await page.request.put('/settings/subscriptions/tags', { data: { tags: ['fixture_artist'] } });
+  const post = (id: string) => ({
+    remoteId: id, siteId: 'fixture', siteName: 'Fixture', engine: 'moebooru',
+    previewUrl: '/favicon.png', sampleUrl: '/favicon.png', fileUrl: '/favicon.png',
+    width: 100, height: 100, score: null, rating: null, md5: null, createdAt: null,
+    tags: [{ tag: 'fixture_artist', category: 'artist' }], favCount: null, uploader: null,
+    fileExt: 'png', fileSize: null, favorited: false, voted: null,
+    sourceUrl: `https://fixture.invalid/post/show/${id}`, parentId: null, hasChildren: false, poolIds: []
+  });
+  await page.route('**/booru-sites', (route) => route.fulfill({ json: { sites: [{
+    id: 'fixture', name: 'Fixture', engine: 'moebooru', baseUrl: 'https://fixture.invalid',
+    enabled: true, username: null, hasApiKey: false, hasSessionCookie: false,
+    engineCredentialSchema: 'none', sortOrder: 0
+  }] } }));
+  // The first page has one post; the core then finds only read posts until page 8. The first
+  // load reads three pages, so Load more starts on page 3 and needs six.
+  let releaseLast: () => void = () => undefined;
+  const lastAsked = new Promise<void>((resolve) => { releaseLast = resolve; });
+  await page.route('**/explore/subscriptions?*', async (route) => {
+    const cursor = Number(new URL(route.request().url()).searchParams.get('cursor') ?? '0');
+    if (cursor === 8) await lastAsked;
+    const posts = cursor === 0 ? [post('1')] : cursor === 8 ? [post('2')] : [];
+    await route.fulfill({ json: { posts, hasMore: true, nextCursor: String(cursor + 1), newestAt: null, siteErrors: [] } });
+  });
+  await page.route('**/explore/subscriptions/progress', (route) => route.fulfill({ json: { read: 0, total: 0, sites: ['Fixture'], slowSites: [], slowConnection: false } }));
+  try {
+    await page.goto('/app/explore?feed=subscribed');
+    const cards = page.locator('[data-test-id="explore-card"]');
+    await expect(cards).toHaveCount(1);
+    await page.getByRole('button', { name: 'Load more' }).click();
+    await expect(page.getByText('Looking for older Fixture posts…')).toBeVisible();
+    releaseLast();
+    await expect(cards).toHaveCount(2);
+  } finally {
+    releaseLast();
+    await page.request.put('/settings/subscriptions/tags', { data: { tags: [] } });
+  }
+});

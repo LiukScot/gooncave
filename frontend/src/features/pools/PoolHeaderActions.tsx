@@ -13,7 +13,7 @@ import { type PoolOrigin, useExploreUiStore } from '@/stores/exploreUiStore';
 export function poolBack(origin: PoolOrigin | null) {
   switch (origin) {
     case 'gallery':
-      return { label: 'Back to gallery', to: '/app/gallery', search: { fileId: undefined, fs: undefined } } as const;
+      return { label: 'Back to library', to: '/app/gallery', search: { fileId: undefined, fs: undefined } } as const;
     case 'subscriptions':
       return { label: 'Back to subscriptions', to: '/app/settings/subscriptions', search: {} } as const;
     case 'subscribed':

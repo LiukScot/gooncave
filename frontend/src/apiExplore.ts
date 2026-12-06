@@ -88,12 +88,15 @@ export const apiExplore = {
     );
     return handle<{ count: number }>(res);
   },
-  subscriptionProgress: async (signal?: AbortSignal) => {
-    const res = await apiFetch(
-      `${API_BASE}/explore/subscriptions/progress`,
-      signal ? { signal } : undefined
-    );
-    return handle<{ read: number | null; total: number | null }>(res);
+  subscriptionProgress: async () => {
+    const res = await apiFetch(`${API_BASE}/explore/subscriptions/progress`);
+    return handle<{
+      read: number | null;
+      total: number | null;
+      sites: string[] | null;
+      slowSites: string[];
+      slowConnection: boolean;
+    }>(res);
   },
   readHistory: async (params: {
     siteIds: string[];

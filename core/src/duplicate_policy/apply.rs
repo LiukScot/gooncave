@@ -167,7 +167,7 @@ pub(super) async fn act(
 }
 
 /// Gives every row with `kept`'s content the earliest Gallery date among `kept` and `copies`.
-pub(super) fn keep_oldest_place(c: &Connection, kept: &str, copies: &[String]) -> Result<()> {
+pub(crate) fn keep_oldest_place(c: &Connection, kept: &str, copies: &[String]) -> Result<()> {
     let ids = json!([&[kept.to_owned()], copies].concat()).to_string();
     c.execute(
         "UPDATE files SET gallery_at = (SELECT MIN(gallery_at) FROM files WHERE id IN (SELECT value FROM json_each(?2)))

@@ -252,6 +252,7 @@ pub(crate) async fn save(
     )
     .await?;
     let no_thumbnail = scanned.thumb.is_none();
+    let sha = scanned.sha256.clone();
     let id = id.to_owned();
     let info = site_info(site, &post);
     let source = engines::post_url(site, &id)?;
@@ -267,6 +268,7 @@ pub(crate) async fn save(
         tx.execute(&format!("INSERT INTO favorite_items (user_id,provider,remote_id,file_path,source_url,file_url,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,{NOW},{NOW}) ON CONFLICT(user_id,provider,remote_id) DO UPDATE SET file_path=excluded.file_path,source_url=excluded.source_url,file_url=excluded.file_url,updated_at=excluded.updated_at"),params![OWNER_ID,provider,id,path,source,raw])?;
         tx.execute("UPDATE favorite_items SET site_info=?4 WHERE user_id=?1 AND provider=?2 AND remote_id=?3",params![OWNER_ID,provider,id,info])?;
         crate::files::save_relations(&tx,&file_id,&provider,&id,&post)?;
+        library::date_from_favorites(&tx,&sha)?;
         tx.commit()?;Ok(file_id)
     }).await?;
     if no_thumbnail {

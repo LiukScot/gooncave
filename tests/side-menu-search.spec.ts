@@ -476,7 +476,7 @@ test.describe('on a phone', () => {
     await expect(page.getByRole('dialog', { name: LENS })).toBeVisible();
   });
 
-  for (const [view, path] of [['Explore', '/app/explore'], ['Gallery', '/app/gallery']]) {
+  for (const [view, path] of [['Explore', '/app/explore'], ['Library', '/app/gallery']]) {
     test(`a ${view} tile holds a surface until its picture has arrived, then fades it in`, async ({ page }) => {
       await mockSites(page);
       const held: (() => Promise<void>)[] = [];
@@ -714,7 +714,7 @@ test.describe('on a phone', () => {
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(1000);
     await page.locator('[data-read-key="one:159"]').click();
     await page.locator('.file-detail-panel-current .file-tag-pill', { hasText: 'fixture_tag' }).locator('button').first().click();
-    await page.getByRole('button', { name: 'Search tag' }).click();
+    await page.getByRole('button', { name: 'Search in Explore' }).click();
 
     await expect(page.getByRole('heading', { name: 'Explore', exact: true })).toBeVisible();
     await expect(cards.first()).toBeVisible();
@@ -731,7 +731,7 @@ test.describe('on a phone', () => {
     await page.goto('/app/explore?feed=subscribed');
     await page.locator('[data-read-key="one:2"]').click();
     await page.locator('.file-detail-panel-current .file-tag-pill', { hasText: 'fixture_tag' }).locator('button').first().click();
-    await page.getByRole('button', { name: 'Search tag' }).click();
+    await page.getByRole('button', { name: 'Search in Explore' }).click();
     await expect(page.getByRole('heading', { name: 'Explore', exact: true })).toBeVisible();
     await expect(page).not.toHaveURL(/feed=/);
     await expect(page.getByRole('button', { name: 'fixture_tag', exact: true })).toBeVisible();
@@ -748,7 +748,7 @@ test.describe('on a phone', () => {
     await page.locator('.file-detail-panel-current .file-tag-pill', { hasText: 'fixture_tag' }).locator('button').first().click();
     await page.getByRole('button', { name: 'Copy fixture_tag' }).click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('fixture_tag');
-    await expect(page.getByRole('button', { name: 'Search tag' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Search in Explore' })).toBeVisible();
   });
 
   test('History has no filters, and says how to turn it on when it is off', async ({ page }) => {
@@ -869,14 +869,14 @@ test.describe('with a mouse', () => {
     const menu = page.getByRole('navigation', { name: 'Main menu' });
     await expect(menu).toBeVisible();
     await expect(page.getByRole('button', { name: 'Open menu' })).toBeHidden();
-    await expect(menu.getByRole('link', { name: 'Gallery' })).toHaveAttribute('aria-current', 'page');
+    await expect(menu.getByRole('link', { name: 'Library' })).toHaveAttribute('aria-current', 'page');
     const menuBox = await page.locator('.app-menu').boundingBox();
     expect(menuBox!.width).toBe(248);
-    const title = await page.getByRole('heading', { name: 'Gallery', exact: true }).boundingBox();
+    const title = await page.getByRole('heading', { name: 'Library', exact: true }).boundingBox();
     expect(title!.x).toBeGreaterThanOrEqual(248);
 
     // the lens wears the accent, like the open view in the menu
-    const accent = await menu.getByRole('link', { name: 'Gallery' }).evaluate((link) => getComputedStyle(link).backgroundColor);
+    const accent = await menu.getByRole('link', { name: 'Library' }).evaluate((link) => getComputedStyle(link).backgroundColor);
     await expect(page.getByRole('button', { name: LENS })).toHaveCSS('background-color', accent);
 
     await page.getByRole('button', { name: LENS }).click();

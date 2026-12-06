@@ -92,7 +92,7 @@ describe('useGalleryExploreBridge', () => {
     await act(async () => bridge?.goRelative(1));
 
     expect(bridge).toMatchObject({
-      backLabel: 'Back to gallery',
+      backLabel: 'Back to library',
       hasPrev: false,
       hasNext: true
     });

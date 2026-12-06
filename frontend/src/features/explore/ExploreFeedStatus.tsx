@@ -3,7 +3,7 @@ import { ArrowUp } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import type { ExploreController } from './useExploreController';
-import type { useSubscriptionProgress } from './useSubscriptionProgress';
+import { syncProgressText, type useSubscriptionProgress } from './useSubscriptionProgress';
 
 import { WavyProgress } from '@/components/WavyProgress';
 import { OfflineNotice } from '@/features/shell/OfflineNotice';
@@ -26,7 +26,7 @@ function EmptyFeedMessage({
     );
   }
   if (ctl.sort === 'history') {
-    return 'Posts you scroll past or open in Explore, and files you open in the Gallery, show up here, newest first.';
+    return 'Posts you scroll past or open in Explore, and files you open in the Library, show up here, newest first.';
   }
   if (ctl.sort === 'subscribed' && !ctl.hasSubscriptions) {
     return (
@@ -77,6 +77,7 @@ function LoadingFeed({
   firstSubscriptionsLoad: boolean;
   syncProgress: ReturnType<typeof useSubscriptionProgress>;
 }) {
+  const text = syncProgress ? syncProgressText(syncProgress) : null;
   return (
     <div className="explore-loading text-muted-foreground" role="status">
       {firstSubscriptionsLoad ? (
@@ -84,18 +85,13 @@ function LoadingFeed({
           {/* Until the sync counts searches (sites loading, searches being
               prepared, the watchlist syncing) how much is left is unknown. */}
           <WavyProgress
-            read={syncProgress?.read}
-            total={syncProgress?.total}
+            read={text?.count ? syncProgress?.read : undefined}
+            total={text?.count ? syncProgress?.total : undefined}
             label="Reading your searches"
           />
-          <span>
-            {syncProgress ? 'Reading your searches…' : 'Loading posts…'}
-          </span>
-          {syncProgress && (
-            <span className="text-sm">
-              {syncProgress.read} of {syncProgress.total}
-            </span>
-          )}
+          <span>{text?.label ?? 'Loading posts…'}</span>
+          {text?.count && <span className="text-sm">{text.count}</span>}
+          {text?.slow && <span className="text-sm">{text.slow}</span>}
         </>
       ) : (
         <>

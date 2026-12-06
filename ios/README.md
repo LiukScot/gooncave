@@ -111,7 +111,7 @@ iPad](https://developer.apple.com/documentation/uikit/uiactivityviewcontroller).
 After changing the iOS window, the share bridge, or the presentation sequence,
 check on a physical iPhone running iOS 26:
 
-1. Open an image in Gallery and choose **Sources → Share file**. One tap
+1. Open an image in Library and choose **Sources → Share file**. One tap
    opens the panel, with Sources still visible behind it and the right edge
    inside the window.
 2. Swipe upward inside the panel. It stays open and the actions at the bottom

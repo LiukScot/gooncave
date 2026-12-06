@@ -5,6 +5,7 @@ use crate::{
     booru_engines,
     booru_http::{self, Transport},
     boorus::{self, Site},
+    cache,
     db::{Database, OWNER_ID},
     duplicate_policy, duplicates, explore,
     media::{self, MediaKind},
@@ -27,12 +28,13 @@ const FINGERPRINT_PAGE_SIZE: usize = 500;
 /// pictures 19 or more.
 pub(crate) const MAX_HASH_DISTANCE: u32 = 8;
 pub(crate) const MAX_RATIO_DIFFERENCE: f64 = 0.03;
-const MAX_PIXEL_DIFFERENCE: f64 = 0.01;
+pub(crate) const MAX_PIXEL_DIFFERENCE: f64 = 0.01;
 /// A remote preview is a different encoding and scale, so this is looser than for two local
 /// copies, yet far below what an edit of the picture changes. Measured on e621 previews against
 /// a library file: the same post stays near 9/255 here, a retouched post near 73/255.
 const MAX_SAMPLE_DIFFERENCE: f64 = 24.0 / 255.0;
 pub(crate) const SIGNATURE_SIZE: u32 = 96;
+const HASH_LENGTH: usize = 16;
 const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
 pub(crate) const SKIPPED_EXTENSIONS: [&str; 5] = ["gif", "mp4", "webm", "m4v", "mov"];
 
@@ -239,6 +241,58 @@ pub(crate) async fn prepare(
     }
 }
 
+const LOOK_SAMPLES: usize = (SIGNATURE_SIZE * SIGNATURE_SIZE) as usize;
+
+/// [`prepare`], keeping the hash and samples in the cache: a post seen before is not downloaded
+/// again for every page or every time the feed opens. Only a complete reading is kept.
+pub(crate) async fn remembered(
+    db: &Database,
+    t: &Transport,
+    site: Option<&Site>,
+    post: Post,
+    raw: String,
+) -> Option<Remote> {
+    let key = site.map(|site| format!("look:{}:{raw}", site.id));
+    if let (Some(key), Some(width), Some(height)) = (&key, post.width, post.height) {
+        if let Some((hash, signature)) = kept_look(db, key).await {
+            return Some(Remote {
+                key: post.key,
+                width,
+                height,
+                hash,
+                signature: Some(signature),
+            });
+        }
+    }
+    let remote = prepare(t, site, post, raw).await?;
+    if let (Some(key), Some(signature)) = (&key, &remote.signature) {
+        if remote.hash.len() == HASH_LENGTH && signature.len() == LOOK_SAMPLES {
+            let bytes = [remote.hash.as_bytes(), signature].concat();
+            if let Err(error) =
+                cache::put(db, key, "look", "application/octet-stream", &bytes).await
+            {
+                eprintln!("[developer] Cannot keep a picture comparison: {error}");
+            }
+        }
+    }
+    Some(remote)
+}
+
+async fn kept_look(db: &Database, key: &str) -> Option<(String, Vec<u8>)> {
+    let entry = cache::get(db, key)
+        .await
+        .map_err(|error| eprintln!("[developer] Cannot read a kept picture comparison: {error}"))
+        .ok()??;
+    if entry.bytes.len() != HASH_LENGTH + LOOK_SAMPLES {
+        return None;
+    }
+    let (hash, signature) = entry.bytes.split_at(HASH_LENGTH);
+    Some((
+        std::str::from_utf8(hash).ok()?.to_owned(),
+        signature.to_vec(),
+    ))
+}
+
 async fn signature(path: &Path) -> Option<Vec<u8>> {
     media::signature_frame(path, MediaKind::Image, SIGNATURE_SIZE, None)
         .await
@@ -433,7 +487,7 @@ async fn prepared(db: &Database, t: &Transport, posts: Vec<Post>) -> Result<Vec<
         }
     }
     Ok(stream::iter(verified)
-        .map(|(post, site, raw)| prepare(t, sites[&site].as_ref(), post, raw))
+        .map(|(post, site, raw)| remembered(db, t, sites[&site].as_ref(), post, raw))
         .buffered(MATCH_CONCURRENCY)
         .filter_map(|remote| async { remote })
         .collect()

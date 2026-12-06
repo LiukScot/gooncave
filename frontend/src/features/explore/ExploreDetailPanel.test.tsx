@@ -510,7 +510,7 @@ it('swipes to the previous post when only the gallery bridge knows it', async ()
           voted={null}
           voteBusy={false}
           favoriteBusy={false}
-          backLabel="Back to gallery"
+          backLabel="Back to library"
           hasPrev
           hasNext
           onGoRelative={onGoRelative}
@@ -542,6 +542,8 @@ it('swipes to the previous post when only the gallery bridge knows it', async ()
   await waitFor(() => onGoRelative.mock.calls.length > 0);
 
   expect(onGoRelative).toHaveBeenCalledWith(-1);
+  // The next post is not loaded yet, so its slot says so instead of staying blank.
+  expect(container.querySelector('.file-detail-panel-next [role="status"]')?.textContent).toContain('Loading more posts');
 });
 
 const renderWithKeys = async (permissions: { canVote: boolean; canFavorite: boolean }) => {

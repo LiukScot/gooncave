@@ -6,8 +6,7 @@ pub(super) fn gel_auth(site: &Site, url: &mut Url) {
     url.query_pairs_mut()
         .append_pair("page", "dapi")
         .append_pair("s", "post")
-        .append_pair("q", "index")
-        .append_pair("json", "1");
+        .append_pair("q", "index");
     if let Some(key) = &site.key {
         url.query_pairs_mut().append_pair("api_key", key);
     }
@@ -57,25 +56,134 @@ pub(crate) async fn danbooru_tags_with_posts(
     }
     Ok(found)
 }
-/// Rule34 answers an empty body when a search has no results, and sometimes by mistake:
-/// one retry, then no results.
+/// Asks for XML: Rule34's JSON lacks `created_at`, so its posts would carry the date of their
+/// last edit. Rule34 answers an empty body when a search has no results, and sometimes by
+/// mistake: one retry, then no results.
 pub(super) async fn gel_search(t: &Transport, site: &Site, url: Url) -> Result<Value> {
     for attempt in 1..=2 {
         let text = t.text(url.clone(), headers(site, false)?).await?;
         if text.trim().is_empty() {
             continue;
         }
-        match serde_json::from_str(&text) {
+        let parsed = if text.trim_start().starts_with('<') {
+            xml_posts(&text)
+        } else {
+            serde_json::from_str(&text).map_err(|_| booru_http::remote(UNEXPECTED_POSTS))
+        };
+        match parsed {
             Ok(v) => return Ok(v),
             Err(_) if attempt == 1 => {}
-            Err(_) => {
-                return Err(booru_http::remote(
-                    "The site returned an unexpected response. Check its engine in Accounts.",
-                ))
-            }
+            Err(e) => return Err(e),
         }
     }
     Ok(json!([]))
+}
+const UNEXPECTED_POSTS: &str =
+    "The site returned an unexpected response. Check its engine in Accounts.";
+/// A post list as XML (Gelbooru, Shimmie), in the `{"post": [...]}` shape of Gelbooru's JSON.
+/// Rule34 and Shimmie put each field in an attribute of `<post>`, Gelbooru in a child element.
+/// A `<response>` refusal fails with the site's reason.
+pub(super) fn xml_posts(xml: &str) -> Result<Value> {
+    use quick_xml::{events::Event, Reader};
+    let malformed = || booru_http::remote(UNEXPECTED_POSTS);
+    let mut reader = Reader::from_str(xml);
+    let mut posts = Vec::new();
+    let mut root = false;
+    let mut post: Option<serde_json::Map<String, Value>> = None;
+    let mut field: Option<String> = None;
+    let mut refusal: Option<String> = None;
+    loop {
+        match reader.read_event().map_err(|_| malformed())? {
+            Event::Start(e) if post.is_some() => {
+                field = Some(e.name().as_ref().to_owned());
+            }
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "posts" => root = true,
+            // Gelbooru refuses with `<response reason="…"/>`, Rule34 with `<error>…</error>`.
+            Event::Start(e) | Event::Empty(e) if !root && e.name().as_ref() == "response" => {
+                refusal =
+                    gel_attributes(&e).and_then(|a| a.get("reason")?.as_str().map(str::to_owned));
+            }
+            Event::Start(e) if !root && e.name().as_ref() == "error" => {
+                refusal = Some(String::new())
+            }
+            Event::Text(text) if !root && refusal.is_some() => {
+                refusal
+                    .get_or_insert_default()
+                    .push_str(&text.xml10_content());
+            }
+            Event::Start(e) if e.name().as_ref() == "post" => {
+                post = Some(gel_attributes(&e).ok_or_else(malformed)?);
+            }
+            Event::Empty(e) if e.name().as_ref() == "post" => {
+                posts.push(Value::Object(gel_attributes(&e).ok_or_else(malformed)?));
+            }
+            // Entities arrive as events of their own, between the pieces of text around them.
+            Event::Text(text) => gel_append(&mut post, &field, &text.xml10_content()),
+            Event::CData(text) => gel_append(&mut post, &field, &text.xml10_content()),
+            Event::GeneralRef(e) => {
+                let name = e.xml10_content();
+                let resolved = match e.resolve_char_ref().map_err(|_| malformed())? {
+                    Some(c) => c.to_string(),
+                    None => quick_xml::escape::resolve_predefined_entity(&name)
+                        .ok_or_else(malformed)?
+                        .to_owned(),
+                };
+                gel_append(&mut post, &field, &resolved);
+            }
+            Event::End(e) if e.name().as_ref() == "post" => {
+                posts.extend(post.take().map(Value::Object));
+                field = None;
+            }
+            Event::End(_) => field = None,
+            Event::Eof => break,
+            _ => {}
+        }
+        if posts.len() > 100 {
+            return Err(booru_http::remote(
+                "The site returned more posts than requested.",
+            ));
+        }
+    }
+    if !root {
+        return Err(
+            match refusal.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                Some(reason) => booru_http::remote(format!(
+                    "The site refused the search: {}",
+                    reason.chars().take(200).collect::<String>()
+                )),
+                None => malformed(),
+            },
+        );
+    }
+    Ok(json!({ "post": posts }))
+}
+fn gel_append(
+    post: &mut Option<serde_json::Map<String, Value>>,
+    field: &Option<String>,
+    text: &str,
+) {
+    if let (Some(p), Some(name)) = (post.as_mut(), field.as_ref()) {
+        let value = p.entry(name.clone()).or_insert_with(|| json!(""));
+        *value = json!(format!("{}{text}", value.as_str().unwrap_or_default()));
+    }
+}
+fn gel_attributes(e: &quick_xml::events::BytesStart) -> Option<serde_json::Map<String, Value>> {
+    let mut p = serde_json::Map::new();
+    for a in e.attributes() {
+        let a = a.ok()?;
+        let value = a
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .ok()?;
+        p.insert(a.key.as_ref().to_owned(), json!(value));
+    }
+    Some(p)
+}
+/// When the post was uploaded, in Unix seconds: `created_at`, or `change` on a list without it.
+fn gel_uploaded_at(p: &Value) -> Option<i64> {
+    let at = timestamp(fallback(&p["created_at"], &p["change"]));
+    OffsetDateTime::parse(at.as_str()?, &Rfc3339)
+        .ok()
+        .map(OffsetDateTime::unix_timestamp)
 }
 pub(super) async fn gel_window(t: &Transport, site: &Site, s: &Search) -> Result<Vec<String>> {
     let period = if s.sort == "hot" {
@@ -98,14 +206,11 @@ pub(super) async fn gel_window(t: &Transport, site: &Site, s: &Search) -> Result
         .as_i64()
         .or_else(|| newest["id"].as_str().and_then(|s| s.parse().ok()))
         .ok_or_else(|| booru_http::remote("The site's upload rate could not be measured."))?;
-    let newest_at = newest["change"]
-        .as_i64()
-        .or_else(|| newest["change"].as_str().and_then(|s| s.parse().ok()))
-        .ok_or_else(|| {
-            booru_http::remote(
-                "The site did not report upload times. Choose New or an all-time search.",
-            )
-        })?;
+    let newest_at = gel_uploaded_at(newest).ok_or_else(|| {
+        booru_http::remote(
+            "The site did not report upload times. Choose New or an all-time search.",
+        )
+    })?;
     url.query_pairs_mut()
         .append_pair("tags", &format!("id:<{}", newest_id - ID_RATE_SAMPLE_SPAN));
     let older = gel_search(t, site, url).await?;
@@ -116,10 +221,8 @@ pub(super) async fn gel_window(t: &Transport, site: &Site, s: &Search) -> Result
         .as_i64()
         .or_else(|| older["id"].as_str().and_then(|s| s.parse().ok()))
         .ok_or_else(|| booru_http::remote("Invalid upload rate sample."))?;
-    let older_at = older["change"]
-        .as_i64()
-        .or_else(|| older["change"].as_str().and_then(|s| s.parse().ok()))
-        .ok_or_else(|| booru_http::remote("Invalid upload rate sample."))?;
+    let older_at =
+        gel_uploaded_at(older).ok_or_else(|| booru_http::remote("Invalid upload rate sample."))?;
     if newest_id <= older_id || newest_at <= older_at {
         return Err(booru_http::remote(
             "The site's upload times cannot describe this period. Choose New or all time.",
@@ -374,45 +477,13 @@ pub(crate) async fn search(t: &Transport, site: &Site, s: &Search) -> Result<Vec
         .collect()
 }
 pub(super) fn shimmie(site: &Site, xml: &str) -> Result<Vec<Value>> {
-    use quick_xml::{events::Event, Reader};
-    let mut reader = Reader::from_str(xml);
-    let mut posts = Vec::new();
-    let mut root = false;
-    loop {
-        match reader
-            .read_event()
-            .map_err(|_| booru_http::remote("Shimmie returned malformed XML."))?
-        {
-            Event::Start(e) | Event::Empty(e) => {
-                if e.name().as_ref() == "posts" {
-                    root = true;
-                }
-                if e.name().as_ref() == "post" {
-                    let mut p = serde_json::Map::new();
-                    for a in e.attributes() {
-                        let a = a.map_err(|_| {
-                            booru_http::remote("Shimmie returned malformed attributes.")
-                        })?;
-                        let key = a.key.as_ref();
-                        let value = a
-                            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                            .map_err(|_| booru_http::remote("Invalid Shimmie attribute."))?;
-                        p.insert(key.into(), json!(value));
-                    }
-                    posts.push(normalize(site, &Value::Object(p))?);
-                    if posts.len() > 100 {
-                        return Err(booru_http::remote("Shimmie returned too many posts."));
-                    }
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    if !root {
-        return Err(booru_http::remote("Shimmie returned an unexpected page."));
-    }
-    Ok(posts)
+    let posts = xml_posts(xml)?;
+    posts["post"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| normalize(site, p))
+        .collect()
 }
 pub(super) type PostRead = Arc<tokio::sync::OnceCell<Result<Option<Value>>>>;
 pub(super) type PostReadKey = (String, String, String);

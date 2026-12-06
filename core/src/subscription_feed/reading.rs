@@ -22,7 +22,8 @@ pub(super) async fn feed(
     let page = page(&db, &t, sites, q).await?;
     Ok(Json(page))
 }
-/// One feed page from the saved posts. The first page reads the searches never read before and
+/// One feed page from the saved posts. The first page reads the searches never read before; when
+/// the saved posts do not fill it, it syncs before it reads older pages. Once it has its posts it
 /// starts a sync in the background; the posts it finds wait above (see [`new_posts`]).
 pub(super) async fn page(
     db: &Database,
@@ -33,15 +34,40 @@ pub(super) async fn page(
     let mut failed = HashMap::new();
     if q.cursor.is_none() {
         let pending = prepare(db, t, &sites).await?;
-        if pending.iter().any(|r| r.behind(&sites[r.site], now())) {
+        let behind = pending
+            .iter()
+            .filter(|r| r.behind(&sites[r.site], now()))
+            .collect::<Vec<_>>();
+        if !behind.is_empty() {
+            let mut waits = Vec::new();
+            for row in &behind {
+                let name = &sites[row.site].name;
+                if !waits.iter().any(|(n, _)| n == name) {
+                    let read = if row.unread() {
+                        "never read".to_owned()
+                    } else {
+                        format!("last read {} min ago", (now() - row.synced_at) / 60)
+                    };
+                    waits.push((name.clone(), read));
+                }
+            }
+            let waits = waits
+                .iter()
+                .map(|(name, read)| format!("{name} ({read})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!(
+                "[developer] Opening Subscriptions waits for {} searches of {waits}.",
+                behind.len()
+            );
             let _guard = db.subscription_feed.lock().await;
             failed = sync_sites(db, t, &sites, true).await;
         }
-        let (db, t) = (db.clone(), t.clone());
-        tokio::spawn(async move { sync(&db, &t, false).await });
     }
     let key = q.cursor.clone().unwrap_or_else(Key::top);
     let deadline = Instant::now() + READ_BUDGET;
+    // The opening syncs before it reads older pages: new posts come above them.
+    let mut synced = q.cursor.is_some();
     let (posts, floor) = loop {
         let ok = sites
             .iter()
@@ -61,7 +87,21 @@ pub(super) async fn page(
         let (posts, floor) = db
             .call(move |c| saved_page(c, &ids, &key, limit, unread))
             .await?;
-        if posts.len() >= q.limit || floor.is_none() || Instant::now() >= deadline {
+        if posts.len() >= q.limit {
+            break (posts, floor);
+        }
+        if !synced {
+            synced = true;
+            let _guard = db.subscription_feed.lock().await;
+            for (site, error) in sync_sites(db, t, &sites, false).await {
+                eprintln!(
+                    "[developer] The subscriptions of {} did not sync: {error}",
+                    sites[site].name
+                );
+            }
+            continue;
+        }
+        if floor.is_none() || Instant::now() >= deadline {
             break (posts, floor);
         }
         // Not a page yet: read the searches whose oldest saved post is the newest.
@@ -78,10 +118,17 @@ pub(super) async fn page(
             })
             .take(subs::PARALLEL_SEARCHES)
             .collect::<Vec<_>>();
+        let reported = report_older(db, site_names(&sites, &batch));
         let (saved, errors) = run(db, t, &sites, batch, older_job, false).await;
+        drop(reported);
         hits(db, &sites, &saved).await;
         failed.extend(errors);
     };
+    if q.cursor.is_none() {
+        // After the page's own reading: the sync would compete with it for the same sites.
+        let (db, t) = (db.clone(), t.clone());
+        tokio::spawn(async move { sync(&db, &t, false).await });
+    }
     let has_more = posts.len() > q.limit || floor.is_some();
     let posts = posts.into_iter().take(q.limit).collect::<Vec<_>>();
     let next = posts.last().map(|(k, _)| k.clone()).unwrap_or(key);
@@ -140,16 +187,28 @@ pub(super) async fn page(
         "siteErrors": errors,
     }))
 }
-/// The searches the running sync has read and has to read: `read` and `total`, both null when
-/// no sync runs. A failed site's searches never count as read.
+/// The searches the running sync has read and has to read, `read` and `total`, and the names of
+/// the sites it reads, `sites`; all null when no sync runs. A failed site's searches never count
+/// as read. `total` is 0 while a feed page reads older posts of `sites`, which it does not count.
+/// `slowSites` take over twice their usual time; `slowConnection` says every site measured does,
+/// two at least, so the network rather than one site is slow.
 pub(super) async fn progress(State(db): State<Database>) -> Json<Value> {
-    let progress = *db
+    let progress = db
         .subscription_progress
         .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
     Json(match progress {
-        Some((read, total)) => json!({"read": read, "total": total}),
-        None => json!({"read": null, "total": null}),
+        Some(p) => json!({
+            "read": p.read,
+            "total": p.total,
+            "sites": p.sites,
+            "slowSites": p.slow,
+            "slowConnection": p.measured.len() >= 2 && p.slow.len() == p.measured.len(),
+        }),
+        None => {
+            json!({"read": null, "total": null, "sites": null, "slowSites": [], "slowConnection": false})
+        }
     })
 }
 /// How many saved posts are newer than `after` (a feed's `newestAt`): what a sync found while

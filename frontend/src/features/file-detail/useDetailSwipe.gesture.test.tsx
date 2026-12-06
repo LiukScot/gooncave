@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -113,5 +113,37 @@ it('does not move to the next item when the view closes mid-slide', () => {
   root = null;
   act(() => vi.runAllTimers());
   expect(onCommit).not.toHaveBeenCalled();
+  vi.useRealTimers();
+});
+
+it('rests on the next placeholder while its page loads, and slides back when nothing came', () => {
+  vi.useFakeTimers();
+  let finishWaiting: (() => void) | undefined;
+  function LoadingFrame() {
+    const [waiting, setWaiting] = useState(false);
+    finishWaiting = () => setWaiting(false);
+    const swipe = useDetailSwipe({
+      open: true,
+      itemKey: 'post',
+      canPrev: true,
+      canNext: true,
+      nextPending: true,
+      waiting,
+      onCommit: () => setWaiting(true)
+    });
+    return <div ref={swipe.frameRef} id="frame" data-offset={swipe.offset} onTouchStart={swipe.onTouchStart} onTouchEnd={swipe.onTouchEnd} />;
+  }
+  mount(<LoadingFrame />);
+  const frame = document.querySelector<HTMLElement>('#frame')!;
+  const restingOffset = () => Number(frame.dataset.offset);
+  touch(frame, 'touchstart', 300);
+  touch(frame, 'touchmove', 20);
+  touch(frame, 'touchend', 20);
+  act(() => vi.runAllTimers());
+  expect(restingOffset()).toBeLessThan(0);
+
+  act(() => finishWaiting?.());
+  act(() => vi.runAllTimers());
+  expect(restingOffset()).toBe(0);
   vi.useRealTimers();
 });

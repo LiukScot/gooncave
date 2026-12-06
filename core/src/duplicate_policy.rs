@@ -29,6 +29,7 @@ use std::{
 };
 
 mod apply;
+pub(crate) use apply::keep_oldest_place;
 mod plan;
 use {apply::*, plan::*};
 
@@ -66,6 +67,10 @@ pub(crate) fn routes() -> Router<Database> {
         .route("/duplicates/policy/confirm", post(confirm))
         .route("/duplicates/policy/status", get(status))
         .route("/duplicates/policy/retry", post(retry))
+        .route(
+            "/duplicates/thumbnails",
+            get(get_thumbnails).put(put_thumbnails),
+        )
         .route(
             "/duplicates/favorites/recheck",
             get(crate::favorite_links::status),
@@ -146,6 +151,35 @@ async fn put_settings(State(db): State<Database>, body: axum::body::Bytes) -> Re
     db.call(move |c| write_setting(c, SETTINGS_KEY, &saved))
         .await?;
     Ok(Json(current))
+}
+
+async fn get_thumbnails(State(db): State<Database>) -> Result<Json<Value>> {
+    let enabled = db.call(|c| duplicates::uses_thumbnails(c)).await?;
+    Ok(Json(json!({ "enabled": enabled })))
+}
+
+/// Lets scans read the thumbnail of a picture whose original is not on this device. The next
+/// scan sees a new library stamp, so the library stacks again.
+async fn put_thumbnails(
+    State(db): State<Database>,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>> {
+    let enabled = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|body| body["enabled"].as_bool())
+        .ok_or_else(|| {
+            Error::Invalid("Send {\"enabled\": true} or {\"enabled\": false}.".into())
+        })?;
+    db.call(move |c| {
+        write_setting(
+            c,
+            duplicates::THUMBNAILS_KEY,
+            &json!({ "enabled": enabled }),
+        )?;
+        request(c, "thumbnails-setting")
+    })
+    .await?;
+    Ok(Json(json!({ "enabled": enabled })))
 }
 
 /// Asks the worker for a run of the enabled policy; requests waiting for the worker merge.

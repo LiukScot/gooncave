@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Link, Outlet, useRouter, useSearch } from '@tanstack/react-router';
+import { Outlet, useRouter, useSearch } from '@tanstack/react-router';
 import { Images } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 
@@ -10,6 +10,7 @@ import { GALLERY_SCROLL_KEY, useWindowScrollScreen } from './windowScroll';
 
 import { api } from '@/api';
 import { DuplicatesView } from '@/features/duplicates/DuplicatesView';
+import { ThumbnailMatching } from '@/features/duplicates/ThumbnailMatching';
 import { forgetHistoryWithout } from '@/features/explore/exploreSnapshot';
 import { ExploreView } from '@/features/explore/ExploreView';
 import { FavoritesAccountsSettings } from '@/features/favorites-accounts/FavoritesAccountsSettings';
@@ -83,7 +84,7 @@ export function GalleryRouteView() {
             icon={<Images className="page-title-icon" aria-hidden="true" />}
             count={`${galleryCtl.galleryCountText} ${galleryCtl.galleryCountText === '1' ? 'item' : 'items'}`}
           >
-            Gallery
+            Library
           </PageTitle>
           <div className="row g-4">
             <GalleryView
@@ -172,19 +173,10 @@ export function SettingsDuplicatesRouteView() {
   const { authUser, duplicatesCtl } = useAppShellContext();
   const originals = useQuery({ queryKey: queryKeys.originals, queryFn: api.getOriginals });
   if (authUser.capabilities?.duplicates === false) return <FeatureUnavailable feature="Duplicate matching" />;
-  // The scan reads each file from disk, so files only in the cloud are compared elsewhere.
-  const freesFiles = originals.data?.keepAll === false;
   return (
     <SettingsSubpage title="Matching images">
-      {freesFiles ? (
-        <div className="duplicate-blocked-notice" data-test-id="duplicates-need-every-file">
-          <p>Only files kept on this device are compared here.</p>
-          <Link to="/app/settings/sync" className="btn btn-outline-light btn-sm">
-            Keep every file
-          </Link>
-        </div>
-      ) : null}
       <DuplicatesView {...duplicatesCtl.viewProps} />
+      {authUser.capabilities?.sync === true ? <ThumbnailMatching keepAll={originals.data?.keepAll} /> : null}
     </SettingsSubpage>
   );
 }

@@ -25,6 +25,7 @@ export function ExploreOpenPost({ ctl, post }: { ctl: ExploreController; post: E
       backLabel={ctl.backLabel}
       hasPrev={ctl.hasPrev}
       hasNext={ctl.hasNext}
+      waitingNext={ctl.waitingNext}
       onGoRelative={ctl.goRelative}
       onClose={ctl.closeDetail}
       onVote={(score) => void ctl.votePost(post, score)}

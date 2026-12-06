@@ -12,12 +12,15 @@ import { useAppearanceStore } from '@/stores/appearanceStore';
  * closes the panel, back to the post.
  */
 export function PostMoreMenu({
+  item,
   favorite,
   shareTitle,
   onShare,
   vote,
   menuOnly = false
 }: {
+  /** The post's site and ID, as `siteId:remoteId`. */
+  item: string;
   favorite: ReactNode;
   shareTitle: string;
   onShare: () => void;
@@ -69,7 +72,7 @@ export function PostMoreMenu({
       {quick === 'share' ? (
         <OverlayButton icon={Share2} label="Share" title={shareTitle} onClick={onShare} />
       ) : null}
-      <MoreActionsPanel open={open} setOpen={setOpen} title="Actions for this post">
+      <MoreActionsPanel item={item} open={open} setOpen={setOpen} title="Actions for this post">
         {quick === 'favorite' ? null : <ClosesPanel close={close}>{favorite}</ClosesPanel>}
         {quick === 'vote' ? null : voteButtons}
         {quick === 'share' ? null : (

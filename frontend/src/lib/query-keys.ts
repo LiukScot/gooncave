@@ -51,6 +51,7 @@ export const queryKeys = {
     all: ['duplicates'] as const,
     policyStatus: () => [...queryKeys.duplicates.all, 'policy-status'] as const,
     settings: () => [...queryKeys.duplicates.all, 'settings'] as const,
+    thumbnails: () => [...queryKeys.duplicates.all, 'thumbnails'] as const,
     libraryRepair: () => [...queryKeys.duplicates.all, 'library-repair'] as const
   },
   settings: {

@@ -1,4 +1,4 @@
-import { expect, test, waitForAnimations, type Page, waitForPaint } from './helpers';
+import { expect, openFirstTile, test, waitForAnimations, type Page, waitForPaint } from './helpers';
 
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 812 } });
 
@@ -26,7 +26,7 @@ async function swipeFromEdge(page: Page, distance: number) {
 
 async function openFirstFile(page: Page) {
   await page.goto('/app/gallery');
-  await page.locator('.gallery-thumb').first().click();
+  await openFirstTile(page);
   await expect(page).toHaveURL(/fileId=/);
   await waitForAnimations(page);
 }
@@ -150,7 +150,7 @@ test('a swipe back that takes the reader out of Settings finishes on release', a
   await swipeFromEdge(page, 220);
   await expect(page).toHaveURL(/\/app\/gallery/);
   await waitForAnimations(page);
-  await page.locator('.gallery-thumb').first().click();
+  await openFirstTile(page);
   await expect(page).toHaveURL(/fileId=/);
 });
 
@@ -396,7 +396,7 @@ test('a parent post favorited from its child still shows the favorite after leav
   await page.goBack();
   await expect(page).toHaveURL(/\/app\/explore(?!.*post=)/);
   await page.getByRole('button', { name: 'Open menu' }).click();
-  await page.getByRole('link', { name: 'Gallery' }).click();
+  await page.getByRole('link', { name: 'Library' }).click();
   await expect(page).toHaveURL(/\/app\/gallery/);
   await page.goBack();
   await expect(page).toHaveURL(/\/app\/explore/);

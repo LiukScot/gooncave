@@ -164,6 +164,35 @@ test('the window has no system title bar and its heading moves the window', asyn
   expect(await link.evaluate((element) => getComputedStyle(element.closest('.app-menu-body')!).userSelect)).toBe('none');
 });
 
+test('the heading still moves the window with the pictures scrolled under it', async () => {
+  const library = path.join(home, 'data', 'app.gooncave.desktop', 'library');
+  fs.mkdirSync(library, { recursive: true });
+  const picture = fs.readFileSync(path.resolve(__dirname, '..', '..', 'frontend', 'public', 'apple-touch-icon.png'));
+  // Bytes after the end of a PNG are ignored when it is drawn, and make each file a picture of its own.
+  for (let index = 0; index < 60; index += 1) {
+    fs.writeFileSync(path.join(library, `picture-${index}.png`), Buffer.concat([picture, Buffer.from(String(index))]));
+  }
+  await launch(CORE);
+  const page = await app.firstWindow();
+  await expect(page.locator('[data-test-id="file-card"]').nth(39)).toBeVisible({ timeout: 30_000 });
+  await page.mouse.move(400, 500);
+  await page.mouse.wheel(0, 600);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300);
+  const covered = await page.locator('.page-header').evaluate((heading) => {
+    const box = heading.getBoundingClientRect();
+    // Chromium resolves drag regions in document order: a later no-drag box takes the heading's place.
+    return [...document.querySelectorAll('*')]
+      .filter((other) => heading.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING && !heading.contains(other))
+      .filter((other) => getComputedStyle(other).getPropertyValue('-webkit-app-region') === 'no-drag')
+      .filter((other) => {
+        const r = other.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top;
+      })
+      .map((other) => other.getAttribute('aria-label') ?? other.className);
+  });
+  expect(covered).toEqual([]);
+});
+
 test('the window behind the page has the page colour, not white', async () => {
   await launch(CORE);
   const page = await app.firstWindow();

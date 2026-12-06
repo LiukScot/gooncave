@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TouchEventHandler } from 'react';
 
 type SwipeAxis = 'idle' | 'x' | 'y';
@@ -223,6 +223,8 @@ export function useDetailSwipe({
   itemKey,
   canPrev,
   canNext,
+  nextPending = false,
+  waiting = false,
   onCommit
 }: {
   open: boolean;
@@ -230,11 +232,17 @@ export function useDetailSwipe({
   itemKey: string | null;
   canPrev: boolean;
   canNext: boolean;
+  /** The next item is not loaded yet: a swipe to it stays on its placeholder until it arrives. */
+  nextPending?: boolean;
+  /** The step to the pending next item is still loading. */
+  waiting?: boolean;
   onCommit: (delta: -1 | 1) => void;
 }): DetailSwipe {
   const [offset, setOffset] = useState(0);
   const [transitioning, setTransitioning] = useState(false);
   const [locked, setLocked] = useState(false);
+  /** The track rests on the next item's placeholder while its page loads. */
+  const [held, setHeld] = useState(false);
 
   const frameRef = useRef<HTMLDivElement | null>(null);
   const { clear: clearTimer, after: afterSlide } = useSlideTimer();
@@ -252,10 +260,13 @@ export function useDetailSwipe({
     gestureRef.current = idleGesture();
     setLocked(false);
     setTransitioning(false);
+    setHeld(false);
     setOffset(0);
   }, [clearTimer, stopFollowingTouched]);
 
-  useEffect(() => {
+  // A layout effect: a held track still sits one stride over, and painting the new item there
+  // would flash the item after it.
+  useLayoutEffect(() => {
     reset();
   }, [reset, itemKey]);
 
@@ -276,16 +287,25 @@ export function useDetailSwipe({
   const commit = useCallback(
     (delta: -1 | 1) => {
       const stride = frameWidth(frameRef.current) + swipeGap(frameRef.current);
+      const holds = delta > 0 && nextPending;
       setTransitioning(true);
       setOffset(delta < 0 ? stride : -stride);
       afterSlide(() => {
         setTransitioning(false);
         onCommit(delta);
-        setOffset(0);
+        if (holds) setHeld(true);
+        else setOffset(0);
       });
     },
-    [afterSlide, onCommit]
+    [afterSlide, nextPending, onCommit]
   );
+
+  // The page came in empty or failed: slide back to the item still open.
+  useEffect(() => {
+    if (!held || waiting) return;
+    setHeld(false);
+    settle();
+  }, [held, settle, waiting]);
 
   const onTouchStart = useCallback<TouchEventHandler<HTMLDivElement>>(
     (event) => {
@@ -297,7 +317,7 @@ export function useDetailSwipe({
         setLocked(false);
         settle();
       }
-      if (transitioning || event.touches.length !== 1) return;
+      if (transitioning || held || event.touches.length !== 1) return;
       const target = event.target as HTMLElement | null;
       if (blocksDetailSwipeStart(target)) return;
       clearTimer();
@@ -311,7 +331,7 @@ export function useDetailSwipe({
         () => onTouchEndRef.current()
       );
     },
-    [clearTimer, settle, stopFollowingTouched, transitioning]
+    [clearTimer, held, settle, stopFollowingTouched, transitioning]
   );
 
   const onTouchMove = useCallback(

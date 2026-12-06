@@ -63,7 +63,7 @@ export function useGalleryExploreBridge({
       return;
     }
     setGalleryBridge({
-      backLabel: 'Back to gallery',
+      backLabel: 'Back to library',
       prevPreview: previewOf(galleryCtl.galleryFiles[currentIndex - 1]),
       nextPreview: previewOf(galleryCtl.galleryFiles[currentIndex + 1]),
       hasPrev: currentIndex > 0,

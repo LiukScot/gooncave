@@ -54,7 +54,7 @@ describe('collectSubscriptionPosts', () => {
     expect(result.newestAt).toBe(1_800_000_000);
   });
 
-  it('stops after three pages of read posts and leaves the rest to Show more', async () => {
+  it('reads past pages of read posts until it finds one to show', async () => {
     let page = 0;
 
     const result = await collectSubscriptionPosts({
@@ -64,20 +64,58 @@ describe('collectSubscriptionPosts', () => {
       fetchPage: async () => {
         page += 1;
         return {
-          posts: [post(`read-${page}`)],
+          posts: [post(page === 5 ? 'unread' : `read-${page}`)],
           hasMore: true,
           nextCursor: `page-${page + 1}`,
           newestAt: null,
           siteErrors: []
         };
       },
-      keep: () => false
+      keep: (entry) => entry.remoteId === 'unread'
+    });
+
+    expect(page).toBe(5);
+    expect(result.posts.map((entry) => entry.remoteId)).toEqual(['unread']);
+    expect(result.nextCursor).toBe('page-6');
+    expect(result.hasMore).toBe(true);
+  });
+
+  it('stops after three pages once it has a post and leaves the rest to Show more', async () => {
+    let page = 0;
+
+    const result = await collectSubscriptionPosts({
+      cursor: null,
+      target: 5,
+      signal: new AbortController().signal,
+      fetchPage: async () => {
+        page += 1;
+        return { posts: [post(`p${page}`)], hasMore: true, nextCursor: `page-${page + 1}`, newestAt: null, siteErrors: [] };
+      },
+      keep: () => true
     });
 
     expect(page).toBe(3);
-    expect(result.posts).toEqual([]);
+    expect(result.posts).toHaveLength(3);
     expect(result.nextCursor).toBe('page-4');
-    expect(result.hasMore).toBe(true);
+  });
+
+  it('stops reading empty pages once the feed is left', async () => {
+    const controller = new AbortController();
+    let page = 0;
+
+    await collectSubscriptionPosts({
+      cursor: null,
+      target: 2,
+      signal: controller.signal,
+      fetchPage: async () => {
+        page += 1;
+        if (page === 4) controller.abort();
+        return { posts: [], hasMore: true, nextCursor: `page-${page + 1}`, newestAt: null, siteErrors: [] };
+      },
+      keep: () => true
+    });
+
+    expect(page).toBe(4);
   });
 
   it('keeps the posts already read when a later page fails', async () => {

@@ -117,6 +117,8 @@ test.describe('phone detail actions', () => {
     await expect(rows[0]).toHaveText('Vote up');
     await expect(rows[1]).toHaveText('Vote down');
     await expect(rows[2]).toHaveText('Share');
+    // Measured while the menu still opens, the rows are mid-scale and their widths differ.
+    await page.waitForFunction(() => document.querySelector('.more-actions-menu')?.getAnimations().length === 0);
     const boxes = await Promise.all(rows.map(async (row) => (await row.boundingBox())!));
     for (const [above, below] of [[boxes[0], boxes[1]], [boxes[1], boxes[2]]]) {
       expect(above.y + above.height).toBeLessThanOrEqual(below.y + 1);
@@ -148,7 +150,7 @@ test.describe('phone detail actions', () => {
 
     await page.goto('/app/settings/appearance');
     await page.getByRole('radiogroup', { name: 'Open post in Explore' }).getByText('None', { exact: true }).click();
-    await page.getByRole('radiogroup', { name: 'Gallery', exact: true }).getByText('None', { exact: true }).click();
+    await page.getByRole('radiogroup', { name: 'Library', exact: true }).getByText('None', { exact: true }).click();
     await page.goto('/app/gallery');
     await expect(page.locator('.search-lens-action')).toHaveCount(0);
     await expect(page.locator('.search-lens')).toBeVisible();

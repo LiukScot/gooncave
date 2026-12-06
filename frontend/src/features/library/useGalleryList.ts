@@ -172,9 +172,9 @@ export function useGalleryList({
 
   /** Patch a file in the gallery list and in every kept list, no refetch */
   const updateFile = useCallback(
-    (fileId: string, update: Partial<FileItem>) => {
+    (fileId: string, update: Partial<FileItem> | ((file: FileItem) => Partial<FileItem>)) => {
       const patch = (file: FileItem) =>
-        file.id === fileId ? { ...file, ...update } : file;
+        file.id === fileId ? { ...file, ...(typeof update === 'function' ? update(file) : update) } : file;
       setGalleryList((list) => ({ ...list, files: list.files.map(patch) }));
       for (const [key, kept] of galleryCacheRef.current) {
         galleryCacheRef.current.set(key, { ...kept, files: kept.files.map(patch) });
