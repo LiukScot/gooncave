@@ -100,15 +100,18 @@ export const useExploreSequence = ({
     navigationGenerationRef.current += 1;
     setWaitingNext(false);
   }, [openKey, poolContext?.siteId, poolContext?.poolId]);
-  // A closed post is no longer the reader's place: opening it again is not a step.
+  /**
+   * The post the reader reached with Next or Prev, rather than opened from the grid. Only a reader
+   * stepping along is heading for the end: opening one of the last posts from the grid would
+   * otherwise load the next page as if Load more had been pressed.
+   */
+  const [steppedKey, setSteppedKey] = useState<string | null>(null);
   useEffect(() => {
-    if (!selectedPost) setAnchorKey(null);
+    if (!selectedPost) setSteppedKey(null);
   }, [selectedPost]);
   const prefetchedRef = useNextResultsPrefetch({
     active: Boolean(selectedPost),
-    // Only a reader who stepped here is heading for the end. Opening one of the last posts from
-    // the grid would otherwise load the next page as if Load more had been pressed.
-    wanted: loadEarly && openKey !== null && anchorKey === openKey && !poolContext && hasMore && !loading,
+    wanted: loadEarly && openKey !== null && steppedKey === openKey && !poolContext && hasMore && !loading,
     anchorIndex,
     navKeys,
     openKey,
@@ -135,6 +138,13 @@ export const useExploreSequence = ({
       onStep?.(post);
     },
     [onStep, setSelectedPost]
+  );
+  const stepAlong = useCallback(
+    (post: ExplorePost) => {
+      setSteppedKey(explorePostKey(post));
+      stepTo(post);
+    },
+    [stepTo]
   );
 
   const nextFailed = useCallback(() => {
@@ -176,7 +186,7 @@ export const useExploreSequence = ({
         void pending.then((loaded) => {
           if (generation !== navigationGenerationRef.current) return;
           const next = firstLoadedHead(stack([...posts, ...loaded]), loaded);
-          if (next) stepTo(next);
+          if (next) stepAlong(next);
           else nextFailed();
         });
         return;
@@ -186,7 +196,7 @@ export const useExploreSequence = ({
         (post) => explorePostKey(post) === targetKey
       );
       if (known) {
-        stepTo(known);
+        stepAlong(known);
         return;
       }
       if (!poolContext) return;
@@ -204,7 +214,7 @@ export const useExploreSequence = ({
             postIds,
             posts: [...knownPosts, post]
           });
-          stepTo(post);
+          stepAlong(post);
         })
         .catch((err: Error) => {
           if (generation !== navigationGenerationRef.current) return;
@@ -225,7 +235,7 @@ export const useExploreSequence = ({
       prefetchedRef,
       setPoolContext,
       stack,
-      stepTo
+      stepAlong
     ]
   );
 
@@ -242,12 +252,12 @@ export const useExploreSequence = ({
     }
     if (nextLoaded) {
       const next = knownPosts.find((post) => explorePostKey(post) === navKeys[anchorIndex + 1]);
-      if (next) stepTo(next);
+      if (next) stepAlong(next);
       else nextFailed();
       return;
     }
     if (!loading) nextFailed();
-  }, [anchorIndex, knownPosts, loading, navKeys, nextFailed, nextLoaded, stepTo, waitingNext]);
+  }, [anchorIndex, knownPosts, loading, navKeys, nextFailed, nextLoaded, stepAlong, waitingNext]);
 
   const neighbourAt = (index: number): ExplorePost | null =>
     knownPosts.find((post) => explorePostKey(post) === navKeys[index]) ?? null;

@@ -110,10 +110,11 @@ describe('useExploreSequence', () => {
   it('does not load the next page when one of the last posts is opened from the grid', async () => {
     const opened = post('1');
     const loadMore = vi.fn(async () => [post('2')]);
+    let sequence: ExploreSequence | null = null;
 
     function Harness() {
-      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(opened);
-      useExploreSequence({
+      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(null);
+      sequence = useExploreSequence({
         posts: [post('0'), opened],
         poolContext: null,
         setPoolContext: vi.fn(),
@@ -128,6 +129,8 @@ describe('useExploreSequence', () => {
 
     root = createRoot(document.createElement('div'));
     await act(async () => root?.render(<Harness />));
+    // The grid opens a post through the same move as the arrows.
+    await act(async () => sequence?.stepTo(opened));
     expect(loadMore).not.toHaveBeenCalled();
   });
 
