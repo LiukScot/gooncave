@@ -17,7 +17,13 @@ private let faceKey = "GoonCaveLockFaceID"
 private let waitUntilKey = "GoonCaveLockWaitUntil"
 /// Wrong codes allowed in a row before each further try waits.
 private let freeTries = 5
-private let waitSeconds: TimeInterval = 60
+/// The wait after each wrong code past the free ones, longer each time, then the last one each
+/// time, like the iPhone's own lock screen.
+private let waits: [TimeInterval] = [60, 5 * 60, 15 * 60, 60 * 60]
+
+private func wait(after failures: Int) -> TimeInterval {
+    failures < freeTries ? 0 : waits[min(failures - freeTries, waits.count - 1)]
+}
 /// The web page draws its lock screen once it is back on screen; until then the cover stays.
 private let uncoverDelay: TimeInterval = 0.35
 /// Turning the lock off or changing the code needs Face ID or the code this recently.
@@ -126,7 +132,7 @@ private func anyLock() -> Bool {
 /// a version that saved the iPhone's clock, the saved end is far ahead, and the wait starts over.
 private func remainingWait() -> Int {
     let until = UserDefaults.standard.double(forKey: waitUntilKey)
-    let left = min(until - steadyNow(), waitSeconds)
+    let left = min(until - steadyNow(), wait(after: UserDefaults.standard.integer(forKey: failuresKey)))
     return max(0, Int(left.rounded(.up)))
 }
 
@@ -301,7 +307,7 @@ public func appLock(_ request: UnsafePointer<CChar>, _ done: Done, _ context: Un
             let failures = UserDefaults.standard.integer(forKey: failuresKey) + 1
             UserDefaults.standard.set(failures, forKey: failuresKey)
             if failures >= freeTries {
-                UserDefaults.standard.set(steadyNow() + waitSeconds, forKey: waitUntilKey)
+                UserDefaults.standard.set(steadyNow() + wait(after: failures), forKey: waitUntilKey)
             }
             reply(done, context, ["ok": false, "wait": remainingWait()])
         case "clear":

@@ -177,7 +177,7 @@ verify that taps and scrolling work.
   lock while one is on needs Face ID or the code in the last two minutes. The
   Keychain keeps a salted hash of the code on this device only
   (`AppLock.swift`, `src-tauri/src/lock.rs`); after five wrong codes each try
-  waits a minute. An app updated from a single lock keeps Face ID on with its
+  waits longer: 1, 5 and 15 minutes, then an hour each time. An app updated from a single lock keeps Face ID on with its
   code. While the app is not active a plain cover hides it from the app
   switcher. Its own Face ID prompt does not bring the cover up. When the lock
   screen asks for Face ID on a return, it is already drawn, and the cover is

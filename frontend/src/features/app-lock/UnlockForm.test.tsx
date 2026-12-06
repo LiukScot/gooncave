@@ -114,14 +114,22 @@ describe('UnlockForm with the code on', () => {
     await render();
     await type('0000');
     await click('Unlock');
-    expect(message()).toBe('Too many wrong codes.');
+    expect(message()).toBe('Too many wrong codes. Try again in 2 s.');
     await type('1111');
     expect(button('Unlock').disabled).toBe(true);
     // Each second's timer starts after the previous one re-renders.
     await act(async () => vi.advanceTimersByTime(1000));
-    expect(message()).toBe('Too many wrong codes.');
+    expect(message()).toBe('Too many wrong codes. Try again in 1 s.');
     await act(async () => vi.advanceTimersByTime(1000));
     expect(button('Unlock').disabled).toBe(false);
+  });
+
+  it('says a long wait in minutes', async () => {
+    invoke.mockResolvedValueOnce({ ok: false, wait: 5 * 60 });
+    await render();
+    await type('0000');
+    await click('Unlock');
+    expect(message()).toBe('Too many wrong codes. Try again in 5 min.');
   });
 
   it('shows the error when the check fails', async () => {
