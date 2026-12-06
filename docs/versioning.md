@@ -124,6 +124,17 @@ each user installs again. To replace it, export the new public key with
 `gpg --export <fingerprint> > desktop/flatpak/gooncave-repo.gpg` in the same
 change that updates the secret.
 
+A copy first installed from a `.flatpak` file of 2.4.0 or earlier, which was
+not signed, keeps signature checks off on its `desktop-origin` remote even after
+a signed file is installed over it. A system-wide install then fails to update
+with `Can't pull from untrusted non-gpg verified remote`. `flatpak remotes -d`
+shows the remote with `no-gpg-verify`. Turn the checks back on with the
+repository key:
+
+```bash
+curl -fL https://raw.githubusercontent.com/LiukScot/gooncave/main/desktop/flatpak/gooncave-repo.gpg -o /tmp/gooncave-repo.gpg && flatpak remote-modify --gpg-verify --gpg-import=/tmp/gooncave-repo.gpg desktop-origin && flatpak update app.gooncave.desktop
+```
+
 To reject a draft, the owner deletes the draft and its `v<version>`
 tag together, so the next run does not skip those changes.
 
