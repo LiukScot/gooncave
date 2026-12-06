@@ -100,9 +100,15 @@ export const useExploreSequence = ({
     navigationGenerationRef.current += 1;
     setWaitingNext(false);
   }, [openKey, poolContext?.siteId, poolContext?.poolId]);
+  // A closed post is no longer the reader's place: opening it again is not a step.
+  useEffect(() => {
+    if (!selectedPost) setAnchorKey(null);
+  }, [selectedPost]);
   const prefetchedRef = useNextResultsPrefetch({
     active: Boolean(selectedPost),
-    wanted: loadEarly && !poolContext && hasMore && !loading,
+    // Only a reader who stepped here is heading for the end. Opening one of the last posts from
+    // the grid would otherwise load the next page as if Load more had been pressed.
+    wanted: loadEarly && openKey !== null && anchorKey === openKey && !poolContext && hasMore && !loading,
     anchorIndex,
     navKeys,
     openKey,

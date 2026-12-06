@@ -107,19 +107,46 @@ describe('useExploreSequence', () => {
     expect(selected).toBe(first);
   });
 
+  it('does not load the next page when one of the last posts is opened from the grid', async () => {
+    const opened = post('1');
+    const loadMore = vi.fn(async () => [post('2')]);
+
+    function Harness() {
+      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(opened);
+      useExploreSequence({
+        posts: [post('0'), opened],
+        poolContext: null,
+        setPoolContext: vi.fn(),
+        selectedPost,
+        setSelectedPost,
+        hasMore: true,
+        loading: false,
+        loadMore
+      });
+      return null;
+    }
+
+    root = createRoot(document.createElement('div'));
+    await act(async () => root?.render(<Harness />));
+    expect(loadMore).not.toHaveBeenCalled();
+  });
+
   it('does not keep loading pages while the reader stays on one post', async () => {
+    const opened = post('0');
     const first = post('1');
     const next = post('2');
     const loadMore = vi.fn(async () => [next]);
+    let sequence: ExploreSequence | null = null;
 
     function Harness() {
-      const [posts, setPosts] = useState([first]);
-      useExploreSequence({
+      const [posts, setPosts] = useState([opened, first]);
+      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(opened);
+      sequence = useExploreSequence({
         posts,
         poolContext: null,
         setPoolContext: vi.fn(),
-        selectedPost: first,
-        setSelectedPost: vi.fn(),
+        selectedPost,
+        setSelectedPost,
         hasMore: true,
         loading: false,
         loadMore: async () => {
@@ -133,10 +160,12 @@ describe('useExploreSequence', () => {
 
     root = createRoot(document.createElement('div'));
     await act(async () => root?.render(<Harness />));
+    await act(async () => sequence?.goRelative(1));
     expect(loadMore).toHaveBeenCalledTimes(1);
   });
 
   it('asks for the next results again when the read-ahead failed', async () => {
+    const opened = post('0');
     const first = post('1');
     const next = post('2');
     const loadMore = vi
@@ -147,14 +176,15 @@ describe('useExploreSequence', () => {
     let selected: ExplorePost | null = null;
 
     function Harness() {
-      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(first);
+      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(opened);
       selected = selectedPost;
-      sequence = useExploreSequence({ posts: [first], poolContext: null, setPoolContext: vi.fn(), selectedPost, setSelectedPost, hasMore: true, loading: false, loadMore });
+      sequence = useExploreSequence({ posts: [opened, first], poolContext: null, setPoolContext: vi.fn(), selectedPost, setSelectedPost, hasMore: true, loading: false, loadMore });
       return null;
     }
 
     root = createRoot(document.createElement('div'));
     await act(async () => root?.render(<Harness />));
+    await act(async () => sequence?.goRelative(1));
     expect(loadMore).toHaveBeenCalledTimes(1);
 
     await act(async () => sequence?.goRelative(1));
@@ -287,6 +317,7 @@ describe('useExploreSequence', () => {
   });
 
   it('starts loading at the edge and reuses that request when Next is pressed', async () => {
+    const opened = post('0');
     const first = post('1');
     const next = post('2');
     let finishLoad: ((posts: ExplorePost[]) => void) | undefined;
@@ -297,9 +328,9 @@ describe('useExploreSequence', () => {
     let selected: ExplorePost | null = null;
 
     function Harness() {
-      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(first);
+      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(opened);
       sequence = useExploreSequence({
-        posts: [first],
+        posts: [opened, first],
         poolContext: null,
         setPoolContext: vi.fn(),
         selectedPost,
@@ -314,6 +345,7 @@ describe('useExploreSequence', () => {
 
     root = createRoot(document.createElement('div'));
     await act(async () => root?.render(<Harness />));
+    await act(async () => sequence?.goRelative(1));
     expect(loadMore).toHaveBeenCalledTimes(1);
 
     act(() => sequence?.goRelative(1));
@@ -356,6 +388,7 @@ describe('useExploreSequence', () => {
   });
 
   it('retries on Next when the early load found no posts', async () => {
+    const opened = post('0');
     const first = post('1');
     const next = post('2');
     const loadMore = vi.fn()
@@ -365,9 +398,9 @@ describe('useExploreSequence', () => {
     let selected: ExplorePost | null = null;
 
     function Harness() {
-      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(first);
+      const [selectedPost, setSelectedPost] = useState<ExplorePost | null>(opened);
       sequence = useExploreSequence({
-        posts: [first],
+        posts: [opened, first],
         poolContext: null,
         setPoolContext: vi.fn(),
         selectedPost,
@@ -382,6 +415,7 @@ describe('useExploreSequence', () => {
 
     root = createRoot(document.createElement('div'));
     await act(async () => root?.render(<Harness />));
+    await act(async () => sequence?.goRelative(1));
     expect(loadMore).toHaveBeenCalledTimes(1);
 
     await act(async () => sequence?.goRelative(1));
