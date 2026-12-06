@@ -12,6 +12,8 @@ type Lock = {
   face: boolean;
   faceWorks: boolean;
   stateFails: boolean;
+  /** Seconds the iPhone says the app last spent in the background. */
+  away: number;
   biometricAsks: number;
   /** Frames that had the lock screen before the last Face ID request. */
   framesLocked: number;
@@ -50,6 +52,8 @@ const iphone = async (page: Page, start: { code?: string; face?: boolean; faceWo
             case 'faceOff':
               lock.face = args.action === 'faceOn';
               return { face: lock.face };
+            case 'away':
+              return { away: lock.away };
             case 'biometric':
               lock.biometricAsks += 1;
               lock.framesLocked = frames;
@@ -65,6 +69,7 @@ const iphone = async (page: Page, start: { code?: string; face?: boolean; faceWo
     face: start.face ?? false,
     faceWorks: start.faceWorks ?? false,
     stateFails: start.stateFails ?? false,
+    away: 0,
     biometricAsks: 0,
     framesLocked: 0
   });
@@ -83,13 +88,12 @@ const goAway = (page: Page, state: 'hidden' | 'visible') =>
     document.dispatchEvent(new Event('visibilitychange'));
   }, state);
 
-/** Another app for `minutes`, then back: the page's wall clock moves on by that much. */
+/** Another app for `minutes`, then back: the iPhone, not the page's clock, counts the time away. */
 const awayFor = async (page: Page, minutes: number) => {
   await goAway(page, 'hidden');
-  await page.evaluate((ms) => {
-    const now = Date.now.bind(Date);
-    Date.now = () => now() + ms;
-  }, minutes * 60_000);
+  await page.evaluate((seconds) => {
+    (window as unknown as { gooncaveLock: Lock }).gooncaveLock.away = seconds;
+  }, minutes * 60);
   await goAway(page, 'visible');
 };
 
@@ -119,6 +123,25 @@ test('the lock asks for Face ID at launch, takes only the right code, and locks 
   await awayFor(page, 5);
   await expect(lock).toBeVisible();
   await expect.poll(() => lockState(page).then((lock) => lock.biometricAsks)).toBe(2);
+});
+
+test('setting the clock back does not skip the lock after time away', async ({ page }) => {
+  await iphone(page, { code: '1234' });
+  await page.goto('/app/gallery');
+  const lock = page.getByRole('dialog', { name: 'GoonCave is locked' });
+  await enterCode(lock, '1234');
+  await lock.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(lock).toBeHidden();
+
+  // Away 6 minutes by the iPhone's count, while the page's clock went back an hour.
+  await goAway(page, 'hidden');
+  await page.evaluate(() => {
+    const now = Date.now.bind(Date);
+    Date.now = () => now() - 60 * 60_000;
+    (window as unknown as { gooncaveLock: Lock }).gooncaveLock.away = 6 * 60;
+  });
+  await goAway(page, 'visible');
+  await expect(lock).toBeVisible();
 });
 
 test('a return asks for Face ID only once the lock screen is drawn', async ({ page }) => {

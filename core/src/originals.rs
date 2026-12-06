@@ -371,9 +371,9 @@ fn forget_listing(db: &Database) {
         .unwrap_or_else(|p| p.into_inner()) = None;
 }
 
-/// any more leave the Gallery; their records wait until an original comes back.
 /// Records which originals the folder holds, so sync shares a file's records only once another
 /// device can open it. Rows of files missing here that neither the folder nor a booru can give
+/// any more leave the Gallery; their records wait until an original comes back.
 async fn note_folder(db: &Database, listing: &Listing) -> Result<()> {
     let listed: HashSet<String> = listing.media.keys().cloned().collect();
     let orphans = db

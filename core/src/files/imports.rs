@@ -224,7 +224,7 @@ pub(super) async fn upload(
             .await;
             drop(file);
             if let Err(error) = written {
-                let _ = tokio::fs::remove_file(&target).await;
+                discard(&target).await;
                 return Err(error);
             }
             let permit = processing
@@ -348,7 +348,7 @@ pub(crate) async fn import_sources(
                 .and(to.flush().await);
             if copied.is_err() {
                 drop(to);
-                let _ = tokio::fs::remove_file(&target).await;
+                discard(&target).await;
             }
             copied.map(|()| (created_name, target))
         }
@@ -425,11 +425,17 @@ pub(super) async fn import_upload(
     } else {
         "File content does not match its extension"
     };
+    discard(target).await;
+    Err(reason)
+}
+
+/// Removes a file written into the library that was not added to it. One left behind would be
+/// found by the next folder scan, so a failure is logged.
+pub(super) async fn discard(target: &FsPath) {
     if let Err(error) = tokio::fs::remove_file(target).await {
         eprintln!(
-            "Cannot remove rejected upload {}: {error}",
+            "Cannot remove {}, which was not added to the library: {error}",
             target.display()
         );
     }
-    Err(reason)
 }

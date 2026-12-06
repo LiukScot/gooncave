@@ -8,10 +8,13 @@ import { logDeveloper } from '@/lib/windowErrorLog';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** A wait in whole minutes, the shortest one being a minute: the alert then changes once a minute. */
+const waitText = (seconds: number) => `${Math.ceil(seconds / 60)} min`;
+
 /**
  * Face ID and the code keypad, each shown when its lock is on, to unlock the app or to change a
- * lock. It fills a `CodeSheet`. Face ID is asked at once when `askAtOnce` is set; after five wrong codes each try waits a
- * minute.
+ * lock. It fills a `CodeSheet`. Face ID is asked at once when `askAtOnce` is set; after five wrong codes each try waits
+ * longer, from a minute up to an hour (`AppLock.swift`).
  */
 export function UnlockForm({
   submitLabel,
@@ -95,7 +98,8 @@ export function UnlockForm({
       setCode('');
       if (answer.ok) return onUnlocked();
       setWait(answer.wait);
-      setError(answer.wait > 0 ? 'Too many wrong codes.' : 'Wrong code.');
+      // A wait says how long it lasts; it can run up to an hour.
+      setError(answer.wait > 0 ? null : 'Wrong code.');
     } catch (err) {
       setError(message(err));
     } finally {
@@ -116,8 +120,8 @@ export function UnlockForm({
 
   return (
     <>
-      <p className="app-lock-message" role={error ? 'alert' : undefined}>
-        {error ?? (wait > 0 ? `Try again in ${wait} s.` : codeLock ? 'Enter your code.' : null)}
+      <p className="app-lock-message" role={error || wait > 0 ? 'alert' : undefined}>
+        {error ?? (wait > 0 ? `Too many wrong codes. Try again in ${waitText(wait)}.` : codeLock ? 'Enter your code.' : null)}
       </p>
       {codeLock ? (
         <CodePad

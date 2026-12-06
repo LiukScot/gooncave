@@ -170,12 +170,14 @@ verify that taps and scrolling work.
   in Settings and one file is tried every minute until it fits.
 - Settings → Extra → Privacy has two locks, Face ID and Code, each on or off
   by itself; either one on locks the app at launch, also after iOS closed it, and
-  on a return after five minutes in the background. With both on, either unlocks. Face ID alone has no fallback:
+  on a return after five minutes in the background. The iPhone counts that time, and
+  every wait below, on a clock that Settings cannot change (`steadyNow`), so moving
+  the iPhone's clock skips neither. With both on, either unlocks. Face ID alone has no fallback:
   turning it on asks for Face ID once, so it works before it locks. Changing a
   lock while one is on needs Face ID or the code in the last two minutes. The
   Keychain keeps a salted hash of the code on this device only
   (`AppLock.swift`, `src-tauri/src/lock.rs`); after five wrong codes each try
-  waits a minute. An app updated from a single lock keeps Face ID on with its
+  waits longer: 1, 5 and 15 minutes, then an hour each time. An app updated from a single lock keeps Face ID on with its
   code. While the app is not active a plain cover hides it from the app
   switcher. Its own Face ID prompt does not bring the cover up. When the lock
   screen asks for Face ID on a return, it is already drawn, and the cover is

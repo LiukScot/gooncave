@@ -162,6 +162,17 @@ async fn waiting_records_are_counted_by_what_they_wait_for() {
     );
 }
 
+#[tokio::test]
+async fn a_file_not_added_to_the_library_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = dir.path().join("half.jpg");
+    std::fs::write(&left, "half an upload").unwrap();
+    discard(&left).await;
+    assert!(!left.exists());
+    // Already gone: only logged.
+    discard(&left).await;
+}
+
 #[test]
 fn upload_names_cannot_leave_the_folder() {
     assert_eq!(
