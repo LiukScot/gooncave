@@ -28,7 +28,7 @@ const FINGERPRINT_PAGE_SIZE: usize = 500;
 /// pictures 19 or more.
 pub(crate) const MAX_HASH_DISTANCE: u32 = 8;
 pub(crate) const MAX_RATIO_DIFFERENCE: f64 = 0.03;
-const MAX_PIXEL_DIFFERENCE: f64 = 0.01;
+pub(crate) const MAX_PIXEL_DIFFERENCE: f64 = 0.01;
 /// A remote preview is a different encoding and scale, so this is looser than for two local
 /// copies, yet far below what an edit of the picture changes. Measured on e621 previews against
 /// a library file: the same post stays near 9/255 here, a retouched post near 73/255.

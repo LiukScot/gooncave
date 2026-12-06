@@ -390,3 +390,36 @@ async fn a_copy_found_later_takes_the_date_of_the_oldest_copy() {
         ]
     );
 }
+
+#[test]
+fn a_png_and_a_jpeg_of_one_picture_at_one_size_are_copies_and_a_retouch_is_not() {
+    let candidate = |id: &str| Candidate {
+        id: id.into(),
+        folder: "folder".into(),
+        sha256: id.into(),
+        kind: MediaKind::Image,
+        size: 1,
+        path: format!("/fixture/{id}"),
+        duration_ms: None,
+        width: 1000,
+        height: 1000,
+        phash: None,
+        thumbnail: None,
+        summary: json!({"id": id}),
+    };
+    let threshold = Options::default().pixel_threshold;
+    let png = Signature::Image((0..9216).map(|i| (i % 200) as u8).collect());
+    // A JPEG of it, measured on two library pictures: mean 0.0008, no sample over 3 levels off.
+    let jpeg = Signature::Image(
+        (0..9216)
+            .map(|i| (i % 200) as u8 + if i % 4 == 0 { 1 } else { 0 })
+            .collect(),
+    );
+    let (a, b) = (candidate("png"), candidate("jpeg"));
+    assert!(compare(&png, &jpeg) > threshold);
+    assert!(same_file_picture((&a, &png), (&b, &jpeg), threshold));
+    let mut retouched: Vec<u8> = (0..9216).map(|i| (i % 200) as u8).collect();
+    retouched[500] += 40;
+    let retouched = Signature::Image(retouched);
+    assert!(!same_file_picture((&a, &png), (&b, &retouched), threshold));
+}

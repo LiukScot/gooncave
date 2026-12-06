@@ -1,6 +1,7 @@
 //! Finds visual copies: files of one media type and shape whose downscaled grayscale pixels
-//! differ by at most `pixelThreshold`, or, at different sizes, as little as a site's preview
-//! differs from its file. The gallery stacks each group into one tile, and the
+//! differ as little as two encodings of one picture do (at least `pixelThreshold` on average, with
+//! no single sample far off), or, at different sizes, as little as a site's preview differs from
+//! its file. The gallery stacks each group into one tile, and the
 //! duplicate policy (`duplicate_policy`) resolves the groups.
 
 use crate::{

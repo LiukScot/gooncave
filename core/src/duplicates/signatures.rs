@@ -481,7 +481,9 @@ pub(super) fn same_file_picture(
     // A thumbnail differs from its original as much as a site's preview does.
     let thumbnail = a.thumbnail.is_some() || b.thumbnail.is_some();
     if (a.width, a.height) == (b.width, b.height) && !thumbnail {
-        same_picture(left, right, threshold)
+        // Two encodings of one picture (a PNG and a JPEG) differ on average as much as two sizes
+        // do; a retouch still moves single samples past `MAX_SAMPLE_DIFFERENCE`.
+        same_picture(left, right, threshold.max(gallery_matches::MAX_PIXEL_DIFFERENCE))
             // Two encodings of one clip at one size differ as much as two sizes do.
             || (matches!(left, Signature::Video(_)) && same_rescaled_picture(left, right))
     } else {
