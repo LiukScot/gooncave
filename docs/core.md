@@ -119,7 +119,8 @@ every file finds the copies, and its result reaches the others by sync.
 
 On that page, **Match by thumbnail** (`duplicates.thumbnails`, after a
 warning) lets the scan read the thumbnail of a picture whose original
-is not on the device. A thumbnail signature is cached apart from the
+is not on the device. A device that keeps every file compares the originals,
+so there the switch is greyed out with the reason and a link to Backup & sync. A thumbnail signature is cached apart from the
 original's, and a pair with a thumbnail matches only within the site-preview
 tolerance. Videos stay out: one frame cannot tell two clips apart. The library
 stacks these copies, but the policy leaves their group unchanged and counts it

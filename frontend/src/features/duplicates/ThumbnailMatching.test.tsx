@@ -33,11 +33,11 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const render = async (freesFiles = false) => {
+const render = async (keepAll: boolean | undefined) => {
   const host = document.body.appendChild(document.createElement('div'));
   root = createRoot(host);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  await act(async () => root?.render(<QueryClientProvider client={client}><ThumbnailMatching freesFiles={freesFiles} /></QueryClientProvider>));
+  await act(async () => root?.render(<QueryClientProvider client={client}><ThumbnailMatching keepAll={keepAll} /></QueryClientProvider>));
   const box = host.querySelector<HTMLInputElement>('#duplicates-thumbnails')!;
   await act(async () => vi.waitFor(() => expect(box.disabled).toBe(false)));
   return { box, client, host };
@@ -46,7 +46,7 @@ const render = async (freesFiles = false) => {
 it('turns thumbnail matching on only after the warning is accepted', async () => {
   api.getDuplicateThumbnails.mockResolvedValue({ enabled: false });
   confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-  const { box, client } = await render();
+  const { box, client } = await render(false);
   client.setQueryData(queryKeys.duplicates.policyStatus(), { queued: false });
 
   await act(async () => box.click());
@@ -62,7 +62,7 @@ it('turns thumbnail matching on only after the warning is accepted', async () =>
 
 it('turns it off without asking', async () => {
   api.getDuplicateThumbnails.mockResolvedValue({ enabled: true });
-  const { box } = await render();
+  const { box } = await render(false);
   await act(async () => box.click());
   expect(confirm).not.toHaveBeenCalled();
   expect(api.updateDuplicateThumbnails).toHaveBeenCalledWith(false, expect.anything());
@@ -73,7 +73,7 @@ it('says when the setting could not be loaded and loads it again on request', as
   const host = document.body.appendChild(document.createElement('div'));
   root = createRoot(host);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  await act(async () => root?.render(<QueryClientProvider client={client}><ThumbnailMatching freesFiles={false} /></QueryClientProvider>));
+  await act(async () => root?.render(<QueryClientProvider client={client}><ThumbnailMatching keepAll={false} /></QueryClientProvider>));
   await act(async () => vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('offline')));
 
   await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Load it again')?.click());
@@ -81,13 +81,28 @@ it('says when the setting could not be loaded and loads it again on request', as
   expect(api.getDuplicateThumbnails).toHaveBeenCalledTimes(2);
 });
 
-it('warns about similar pictures and links to Keep every file only on a device that frees files', async () => {
+it('warns about similar pictures and links to Keep every file on a device that frees files', async () => {
   api.getDuplicateThumbnails.mockResolvedValue({ enabled: false });
-  const kept = await render();
-  expect(kept.host.textContent).toContain('similar pictures can be taken for copies');
-  expect(kept.host.querySelector('a')).toBeNull();
+  const freed = await render(false);
+  expect(freed.host.textContent).toContain('similar pictures can be taken for copies');
+  expect(freed.host.querySelector('a')?.textContent).toBe('Keep every file ›');
+  expect(freed.host.querySelector('a')?.getAttribute('href')).toBe('/app/settings/sync#originals-keep-all');
   act(() => root?.unmount());
 
-  const freed = await render(true);
-  expect(freed.host.querySelector('a')?.getAttribute('href')).toBe('/app/settings/sync#originals-keep-all');
+  // Until Keep every file is read, the page claims neither.
+  const unknown = await render(undefined);
+  expect(unknown.host.querySelector('a')).toBeNull();
+});
+
+it('is off limits on a device that keeps every file, and says why', async () => {
+  api.getDuplicateThumbnails.mockResolvedValue({ enabled: false });
+  const host = document.body.appendChild(document.createElement('div'));
+  root = createRoot(host);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await act(async () => root?.render(<QueryClientProvider client={client}><ThumbnailMatching keepAll /></QueryClientProvider>));
+  await act(async () => vi.waitFor(() => expect(api.getDuplicateThumbnails).toHaveBeenCalled()));
+
+  expect(host.querySelector<HTMLInputElement>('#duplicates-thumbnails')?.disabled).toBe(true);
+  expect(host.textContent).toContain('This device keeps every file, so it compares the originals instead.');
+  expect(host.querySelector('a')?.textContent).toBe('Change in Backup & sync ›');
 });

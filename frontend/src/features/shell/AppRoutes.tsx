@@ -173,13 +173,10 @@ export function SettingsDuplicatesRouteView() {
   const { authUser, duplicatesCtl } = useAppShellContext();
   const originals = useQuery({ queryKey: queryKeys.originals, queryFn: api.getOriginals });
   if (authUser.capabilities?.duplicates === false) return <FeatureUnavailable feature="Duplicate matching" />;
-  // The scan reads each file from disk, so files only in the cloud are compared elsewhere.
-  const freesFiles = originals.data?.keepAll === false;
   return (
     <SettingsSubpage title="Matching images">
       <DuplicatesView {...duplicatesCtl.viewProps} />
-      {/* Files from other devices also wait for download when every file is kept. */}
-      {authUser.capabilities?.sync === true ? <ThumbnailMatching freesFiles={freesFiles} /> : null}
+      {authUser.capabilities?.sync === true ? <ThumbnailMatching keepAll={originals.data?.keepAll} /> : null}
     </SettingsSubpage>
   );
 }
