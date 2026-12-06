@@ -27,7 +27,10 @@ beforeEach(() => {
   logDeveloper.mockReset();
 });
 
+let uninstall = () => {};
+
 afterEach(() => {
+  uninstall();
   vi.useRealTimers();
 });
 
@@ -59,7 +62,7 @@ describe('installAppLock', () => {
   it('locks at launch when the iPhone says a lock is on', async () => {
     invoke.mockResolvedValueOnce({ code: false, face: true, biometry: 'faceID', wait: 0 });
     const { installAppLock, useAppLockStore } = await load();
-    installAppLock();
+    uninstall = installAppLock();
     await vi.waitFor(() => expect(useAppLockStore.getState().known).toBe(true));
     expect(useAppLockStore.getState()).toMatchObject({ locked: true, face: true, biometry: 'faceID' });
     expect(invoke).toHaveBeenCalledWith('app_lock', { action: 'state', code: undefined });
@@ -69,7 +72,7 @@ describe('installAppLock', () => {
     localStorage.setItem('gooncave.appLock', '1');
     invoke.mockRejectedValueOnce(new Error('keychain unavailable'));
     const { installAppLock, useAppLockStore } = await load();
-    installAppLock();
+    uninstall = installAppLock();
     // Checked once the failure was handled, so a handler that opened the app would be caught.
     await vi.waitFor(() => expect(logDeveloper).toHaveBeenCalledOnce());
     expect(useAppLockStore.getState().locked).toBe(true);
@@ -79,35 +82,73 @@ describe('installAppLock', () => {
     localStorage.setItem('gooncave.appLock', '1');
     invoke.mockResolvedValueOnce({ code: 'yes' });
     const { installAppLock, useAppLockStore } = await load();
-    installAppLock();
+    uninstall = installAppLock();
     // Checked once the failure was handled, so a handler that opened the app would be caught.
     await vi.waitFor(() => expect(logDeveloper).toHaveBeenCalledOnce());
     expect(useAppLockStore.getState()).toMatchObject({ locked: true, known: false });
   });
 
-  it('locks again only after the app was away long enough', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
+  it('locks again only after the iPhone says the app was away long enough', async () => {
     invoke.mockResolvedValueOnce({ code: true, face: false, biometry: 'none', wait: 0 });
     const { installAppLock, useAppLockStore, LOCK_AFTER_MS } = await load();
-    installAppLock();
+    uninstall = installAppLock();
     await vi.waitFor(() => expect(useAppLockStore.getState().known).toBe(true));
     useAppLockStore.getState().setLocked(false);
 
-    setVisibility('hidden');
-    vi.advanceTimersByTime(LOCK_AFTER_MS - 1000);
+    invoke.mockResolvedValueOnce({ away: LOCK_AFTER_MS / 1000 - 1 });
     setVisibility('visible');
+    await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('app_lock', { action: 'away', code: undefined }));
+    await Promise.resolve();
     expect(useAppLockStore.getState().locked).toBe(false);
 
-    setVisibility('hidden');
-    vi.advanceTimersByTime(LOCK_AFTER_MS);
+    invoke.mockResolvedValueOnce({ away: LOCK_AFTER_MS / 1000 });
     setVisibility('visible');
-    expect(useAppLockStore.getState().locked).toBe(true);
+    await vi.waitFor(() => expect(useAppLockStore.getState().locked).toBe(true));
+  });
+
+  it('ignores the page clock, which follows the one the person can set', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    invoke.mockResolvedValueOnce({ code: true, face: false, biometry: 'none', wait: 0 });
+    const { installAppLock, useAppLockStore, LOCK_AFTER_MS } = await load();
+    uninstall = installAppLock();
+    await vi.waitFor(() => expect(useAppLockStore.getState().known).toBe(true));
+    useAppLockStore.getState().setLocked(false);
+
+    // Away for an hour, with the clock set back by an hour meanwhile.
+    setVisibility('hidden');
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    invoke.mockResolvedValueOnce({ away: 60 * 60 });
+    setVisibility('visible');
+    await vi.waitFor(() => expect(useAppLockStore.getState().locked).toBe(true));
+    expect(LOCK_AFTER_MS).toBeLessThan(60 * 60_000);
+  });
+
+  it('locks when the iPhone cannot tell how long the app was away', async () => {
+    invoke.mockResolvedValueOnce({ code: false, face: true, biometry: 'faceID', wait: 0 });
+    const { installAppLock, useAppLockStore } = await load();
+    uninstall = installAppLock();
+    await vi.waitFor(() => expect(useAppLockStore.getState().known).toBe(true));
+    useAppLockStore.getState().setLocked(false);
+
+    invoke.mockRejectedValueOnce(new Error('no answer'));
+    setVisibility('visible');
+    await vi.waitFor(() => expect(useAppLockStore.getState().locked).toBe(true));
+    expect(logDeveloper).toHaveBeenCalledOnce();
+  });
+
+  it('asks nothing on a return while no lock is on', async () => {
+    invoke.mockResolvedValueOnce({ code: false, face: false, biometry: 'faceID', wait: 0 });
+    const { installAppLock, useAppLockStore } = await load();
+    uninstall = installAppLock();
+    await vi.waitFor(() => expect(useAppLockStore.getState().known).toBe(true));
+    setVisibility('visible');
+    expect(invoke).toHaveBeenCalledOnce();
   });
 
   it('does nothing outside the iPhone app', async () => {
     Object.defineProperty(navigator, 'userAgent', { configurable: true, get: () => 'Mozilla/5.0 (X11; Linux x86_64)' });
     const { installAppLock } = await load();
-    installAppLock();
+    uninstall = installAppLock();
     expect(invoke).not.toHaveBeenCalled();
   });
 });

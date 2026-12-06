@@ -5,8 +5,9 @@
 
 use serde_json::{json, Value};
 
-const ACTIONS: [&str; 7] = [
+const ACTIONS: [&str; 8] = [
     "state",
+    "away",
     "set",
     "check",
     "clear",
@@ -75,6 +76,8 @@ mod tests {
         assert!(request("set", Some("1234567890123")).is_err());
         assert!(request("clear", Some("1234")).is_err());
         assert_eq!(request("faceOn", None).unwrap(), r#"{"action":"faceOn"}"#);
+        assert_eq!(request("away", None).unwrap(), r#"{"action":"away"}"#);
+        assert!(request("away", Some("1234")).is_err());
         assert!(request("faceOff", Some("1234")).is_err());
         assert!(request("export", None).is_err());
     }

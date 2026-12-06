@@ -36,6 +36,13 @@ private func recentlyUnlocked() -> Bool {
     unlockedAt.map { Date().timeIntervalSince($0) < unlockValidity } ?? false
 }
 
+/// Seconds on a clock the person cannot set: the iPhone's clock in Settings would let anyone
+/// holding the unlocked phone skip a wait or the lock after time away. It goes on while the phone
+/// sleeps and restarts at boot, which needs the iPhone's own passcode.
+private func steadyNow() -> TimeInterval {
+    TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000
+}
+
 private func faceRecentlyWorked() -> Bool {
     faceWorkedAt.map { Date().timeIntervalSince($0) < unlockValidity } ?? false
 }
@@ -115,9 +122,12 @@ private func anyLock() -> Bool {
     faceLock() || readStored() != nil
 }
 
+/// The wait set after the last wrong code. Never longer than that wait: after a reboot, or from
+/// a version that saved the iPhone's clock, the saved end is far ahead, and the wait starts over.
 private func remainingWait() -> Int {
     let until = UserDefaults.standard.double(forKey: waitUntilKey)
-    return max(0, Int((until - Date().timeIntervalSince1970).rounded(.up)))
+    let left = min(until - steadyNow(), waitSeconds)
+    return max(0, Int(left.rounded(.up)))
 }
 
 /// The name the person knows, also while Face ID cannot be used.
@@ -145,6 +155,9 @@ private final class Cover {
     private var view: UIView?
     private var away = false
     private var returnedAt: Date?
+    /// When the app last went to the background and came back, on `steadyNow`.
+    private var leftAt: TimeInterval?
+    private var backAt: TimeInterval?
 
     private init() {
         let center = NotificationCenter.default
@@ -154,11 +167,13 @@ private final class Cover {
         // Leaving for the Home Screen during the prompt: the app switcher must still see nothing.
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             Cover.shared.away = true
+            Cover.shared.leftAt = steadyNow()
             Cover.shared.show()
         }
         center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
             Cover.shared.away = false
             Cover.shared.returnedAt = Date()
+            Cover.shared.backAt = steadyNow()
         }
         center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + uncoverDelay) { Cover.shared.hide() }
@@ -202,6 +217,13 @@ private final class Cover {
         return "asked \(since), app \(state), cover \(!covered ? "absent" : away ? "kept" : "removed")"
     }
 
+    /// Seconds the app spent in the background the last time, up to now while it still is.
+    func awaySeconds() -> Int {
+        guard let leftAt else { return 0 }
+        let end = backAt.flatMap { $0 >= leftAt ? $0 : nil } ?? steadyNow()
+        return max(0, Int(end - leftAt))
+    }
+
     private func remove() {
         view?.removeFromSuperview()
         view = nil
@@ -217,6 +239,7 @@ private final class Cover {
 /// - `faceOn`, `faceOff`: `{"face"}`
 /// - `biometric`: `{"ok", "trace"}`, with `"fallback": true` when the person chose the code;
 ///   `trace` goes to the log
+/// - `away`: `{"away"}`, the seconds the app last spent in the background
 /// Changing a lock while one is on needs Face ID or the code in the last two minutes.
 /// Any of them may answer `{"error"}`.
 @_cdecl("gooncave_lock")
@@ -225,6 +248,10 @@ public func appLock(_ request: UnsafePointer<CChar>, _ done: Done, _ context: Un
     let code = fields["code"] as? String ?? ""
     DispatchQueue.main.async {
         _ = Cover.shared
+        // Needs no Keychain: the page asks it on every return, also while the phone is locked.
+        if fields["action"] as? String == "away" {
+            return reply(done, context, ["away": Cover.shared.awaySeconds()])
+        }
         // No lock may read as off, or be changed, because its code cannot be read.
         guard !keychainLocked() else {
             return reply(done, context, ["error": "The iPhone cannot read the code now. Unlock the iPhone, then try again."])
@@ -274,7 +301,7 @@ public func appLock(_ request: UnsafePointer<CChar>, _ done: Done, _ context: Un
             let failures = UserDefaults.standard.integer(forKey: failuresKey) + 1
             UserDefaults.standard.set(failures, forKey: failuresKey)
             if failures >= freeTries {
-                UserDefaults.standard.set(Date().timeIntervalSince1970 + waitSeconds, forKey: waitUntilKey)
+                UserDefaults.standard.set(steadyNow() + waitSeconds, forKey: waitUntilKey)
             }
             reply(done, context, ["ok": false, "wait": remainingWait()])
         case "clear":

@@ -14,6 +14,7 @@ const stateSchema = z.object({
   wait: z.number().int().min(0)
 });
 const checkSchema = z.object({ ok: z.boolean(), wait: z.number().int().min(0) });
+const awaySchema = z.object({ away: z.number().int().min(0) });
 const biometricSchema = z.object({ ok: z.boolean(), fallback: z.boolean().optional(), trace: z.string().optional() });
 
 /** Lets the first frame at launch be locked already, before the iPhone answers. */
@@ -40,7 +41,9 @@ export const lockApi = {
   setFace: async (on: boolean) => {
     await call(on ? 'faceOn' : 'faceOff');
   },
-  biometric: async () => biometricSchema.parse(await call('biometric'))
+  biometric: async () => biometricSchema.parse(await call('biometric')),
+  /** Seconds the app last spent in the background, on a clock the person cannot set. */
+  away: async () => awaySchema.parse(await call('away')).away
 };
 
 const hinted = (): boolean => lockAvailable() && localStorage.getItem(HINT_KEY) === '1';
@@ -87,9 +90,11 @@ export const LOCK_AFTER_MS = 5 * 60_000;
 /**
  * Locks at launch, which includes iOS having closed the app, and on a return after
  * `LOCK_AFTER_MS` away. While the app is away the iPhone's cover hides it in the app switcher.
+ * The iPhone measures the time away: the page's clock follows the one the person can set.
+ * Returns what removes the listener.
  */
-export const installAppLock = () => {
-  if (!lockAvailable()) return;
+export const installAppLock = (): (() => void) => {
+  if (!lockAvailable()) return () => {};
   const store = useAppLockStore.getState();
   const readLocks = () => {
     lockApi
@@ -107,17 +112,22 @@ export const installAppLock = () => {
       });
   };
   readLocks();
-  let hiddenAt: number | null = null;
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') {
-      // Wall time: the page's own clock stops while iOS suspends it.
-      hiddenAt = Date.now();
-      return;
-    }
+  const returned = () => {
+    if (document.visibilityState === 'hidden') return;
     // iOS can launch the app while the phone is locked, when the Keychain does not answer.
     if (!useAppLockStore.getState().known) readLocks();
-    const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
-    hiddenAt = null;
-    if (away >= LOCK_AFTER_MS && useAppLockStore.getState().enabled) useAppLockStore.getState().setLocked(true);
-  });
+    if (!useAppLockStore.getState().enabled) return;
+    lockApi
+      .away()
+      .then((seconds) => {
+        if (seconds * 1000 >= LOCK_AFTER_MS) useAppLockStore.getState().setLocked(true);
+      })
+      .catch((error: unknown) => {
+        // A time away that cannot be read must not open the app.
+        logDeveloper(`The app lock could not tell how long the app was away: ${error instanceof Error ? error.message : String(error)}`);
+        useAppLockStore.getState().setLocked(true);
+      });
+  };
+  document.addEventListener('visibilitychange', returned);
+  return () => document.removeEventListener('visibilitychange', returned);
 };
