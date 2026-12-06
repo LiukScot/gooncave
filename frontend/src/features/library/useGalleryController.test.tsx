@@ -288,3 +288,45 @@ it('refreshes every loaded file in place, past the first page', async () => {
   });
   await shows(onServer.join());
 });
+
+/** Answers the star request of each file with `answer`, and the rest as `open` does. */
+const starAnswers = (answer: () => Promise<Response>) => {
+  const listing = globalThis.fetch;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith('/star') ? answer() : listing(input, init)
+    )
+  );
+};
+const tile = (id: string) => ctl.galleryFiles.find((file) => file.id === id)!;
+
+it('shows a star on the tile while the core is still writing it', async () => {
+  open(() => ['a']);
+  await shows('a');
+  starAnswers(() => new Promise(() => {}));
+  act(() => void ctl.viewProps.onGiveStar('a'));
+  await vi.waitFor(() => expect(tile('a').stars).toBe(1));
+  expect(tile('a').nextStarAt).not.toBeNull();
+});
+
+it('shows the star another device gave when the core refuses one', async () => {
+  open(() => ['a']);
+  await shows('a');
+  const nextStarAt = '2030-01-01T00:00:00.000Z';
+  starAnswers(() =>
+    Promise.resolve(
+      Response.json({ error: 'This file already got a star in the last 24 hours.', stars: 4, nextStarAt }, { status: 409 })
+    )
+  );
+  await act(() => ctl.viewProps.onGiveStar('a'));
+  expect(tile('a')).toMatchObject({ stars: 4, nextStarAt });
+});
+
+it('takes the star back when it could not be sent', async () => {
+  open(() => ['a']);
+  await shows('a');
+  starAnswers(() => Promise.resolve(new Response('down', { status: 500 })));
+  await act(() => ctl.viewProps.onGiveStar('a'));
+  expect(tile('a')).toMatchObject({ stars: 0, nextStarAt: null });
+});
