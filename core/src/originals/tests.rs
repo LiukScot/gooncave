@@ -850,6 +850,48 @@ async fn a_favorite_opens_from_its_site_while_the_sync_folder_does_not_answer() 
     );
 }
 
+/// How long opening a freed 12-megapixel favorite may take when its site answers at once: the
+/// person waits this long for the full picture. On a desktop it takes about 0.75 s; CI runners
+/// and phones are slower.
+const OPEN_FROM_SITE: Duration = Duration::from_secs(2);
+
+#[tokio::test]
+async fn a_freed_favorite_opens_from_its_site_without_a_sync_folder_in_time() {
+    if !allows_local_sites(
+        "originals::tests::a_freed_favorite_opens_from_its_site_without_a_sync_folder_in_time",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let photo = dir.path().join("photo.png");
+    crate::sync::tests::picture(&photo, "testsrc2=s=4000x3000");
+    let b = Device::open(&silent().await, &[("photo.png", &photo)]).await;
+    b.sql("DELETE FROM user_settings WHERE key = 'sync.webdav'")
+        .await;
+    favorite_of_a_local_site(&b, Some(std::fs::read(&photo).unwrap()), false).await;
+    let sha = b.value("SELECT sha256 FROM files").await.unwrap();
+    let id = b.value("SELECT id FROM files").await.unwrap();
+    free_space_of(&b.db, &Listing::default(), Some(&sha))
+        .await
+        .unwrap();
+    assert_eq!(
+        b.value("SELECT location_type FROM files").await.as_deref(),
+        Some("REMOTE")
+    );
+
+    let started = std::time::Instant::now();
+    fetch(&b.db, &id).await.unwrap();
+    let took = started.elapsed();
+    assert_eq!(
+        b.value("SELECT location_type FROM files").await.as_deref(),
+        Some("LOCAL")
+    );
+    assert!(
+        took < OPEN_FROM_SITE,
+        "opening a freed favorite took {took:?}, more than {OPEN_FROM_SITE:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_favorite_removed_while_its_original_downloads_stays_removed() {
     if !allows_local_sites(
