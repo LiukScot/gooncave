@@ -7,11 +7,8 @@ use include_dir::{include_dir, Dir};
 use std::{
     net::SocketAddr,
     path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock,
-    },
-    time::Duration,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 use tauri::{
     webview::PageLoadEvent, AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow,
@@ -21,7 +18,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    sync::oneshot,
+    sync::{oneshot, watch},
     task::JoinHandle,
 };
 
@@ -46,6 +43,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a page back from the background has to answer before it is loaded again.
 #[cfg(mobile)]
 const WINDOW_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the library's page may take to load before a return from the background treats the
+/// load as failed. An opening takes a few seconds.
+const PAGE_LOAD_LIMIT: Duration = Duration::from_secs(20);
 /// Where Tauri serves the bundled `ios/ui` pages on Apple platforms.
 const BUNDLED_PAGES: &str = "tauri://localhost/";
 static FRONTEND: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../frontend/dist");
@@ -84,6 +84,38 @@ async fn answers(address: SocketAddr) -> bool {
     matches!(stream.read(&mut first).await, Ok(1))
 }
 
+/// What the window shows, as the check on each return from the background needs it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Page {
+    /// A bundled page: the opening page, or the one that says why the library did not open.
+    Bundled,
+    /// The library's page, loading since then.
+    Loading(Instant),
+    Loaded,
+}
+
+/// What a return from the background does with the window.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(mobile), allow(dead_code))]
+enum Check {
+    Leave,
+    /// Ask the page whether the library is drawn.
+    Ask,
+    /// A load that never finished: a load that failed, for example while the server was down,
+    /// leaves the window black and sends no event.
+    Reload,
+}
+
+#[cfg_attr(not(mobile), allow(dead_code))]
+fn check_for(page: Page, now: Instant) -> Check {
+    match page {
+        Page::Bundled => Check::Leave,
+        Page::Loading(since) if now.duration_since(since) < PAGE_LOAD_LIMIT => Check::Leave,
+        Page::Loading(_) => Check::Reload,
+        Page::Loaded => Check::Ask,
+    }
+}
+
 /// The server answering on the saved loopback port, and what stops it.
 struct Serving {
     address: SocketAddr,
@@ -101,9 +133,9 @@ struct Core {
     serving: Mutex<Option<Serving>>,
     /// The library's address. The saved port keeps it the same across restarts.
     origin: OnceLock<String>,
-    /// Whether the library's page has finished loading. Until then a window that does not answer
-    /// is still loading, not stuck.
-    page_loaded: AtomicBool,
+    page: watch::Sender<Page>,
+    /// Held while the server is checked and started again, so a page loaded after it finds it.
+    reviving: tokio::sync::Mutex<()>,
     /// Held while shared files are added, so two openings of the app do not add them twice.
     #[cfg(target_os = "ios")]
     sharing: tokio::sync::Mutex<()>,
@@ -150,42 +182,82 @@ impl Core {
 
     /// iOS may take back a listening socket while the app is suspended (Apple TN2277).
     /// When the server no longer answers, start it again on the same port, or show why not.
-    fn revive(self: &Arc<Self>, app: AppHandle) {
+    /// Returns whether the library is served.
+    async fn serve_again(self: Arc<Self>, app: AppHandle) -> bool {
+        let _reviving = self.reviving.lock().await;
         let address = (self.serving.lock().unwrap_or_else(|p| p.into_inner()))
             .as_ref()
             .map(|serving| serving.address);
-        let Some(address) = address else { return };
+        let Some(address) = address else { return false };
+        if tokio::time::timeout(PROBE_TIMEOUT, answers(address))
+            .await
+            .is_ok_and(|answered| answered)
+        {
+            return true;
+        }
+        let asked = Instant::now();
+        let stale = self
+            .serving
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        let Some(stale) = stale else { return false };
+        // A graceful stop waits for open connections, and the web view's frozen ones can
+        // keep it waiting for seconds. The old server is dead; drop it and bind again.
+        stale.task.abort();
+        let _ = stale.task.await;
         let core = self.clone();
-        self.runtime.spawn(async move {
-            if tokio::time::timeout(PROBE_TIMEOUT, answers(address))
-                .await
-                .is_ok_and(|answered| answered)
-            {
-                return;
+        let restarted = match tokio::task::spawn_blocking(move || core.start()).await {
+            Ok(restarted) => restarted,
+            Err(error) => Err(error.to_string()),
+        };
+        match restarted {
+            Ok(_) => {
+                eprintln!(
+                    "[developer] Back from the background: the library's server did not answer, so it was started again in {} ms.",
+                    asked.elapsed().as_millis()
+                );
+                true
             }
-            let stale = core
-                .serving
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .take();
-            let Some(stale) = stale else { return };
-            // A graceful stop waits for open connections, and the web view's frozen ones can
-            // keep it waiting for seconds. The old server is dead; drop it and bind again.
-            stale.task.abort();
-            let _ = stale.task.await;
-            let restarted = match tokio::task::spawn_blocking(move || core.start()).await {
-                Ok(restarted) => restarted,
-                Err(error) => Err(error.to_string()),
-            };
-            if let Err(reason) = restarted {
+            Err(reason) => {
                 eprintln!("Cannot restart the local core: {reason}");
                 if let Some(window) = app.get_webview_window(WINDOW) {
                     if let Err(error) = window.navigate(error_page(&reason)) {
                         eprintln!("Cannot show why the library did not open: {error}");
                     }
                 }
+                false
             }
-        });
+        }
+    }
+
+    /// Loads the window again once the library is served: a load sent while iOS still held the
+    /// server's socket failed and left the window black.
+    #[cfg(mobile)]
+    async fn load_again(self: Arc<Self>, app: AppHandle) {
+        if !self.clone().serve_again(app.clone()).await {
+            return;
+        }
+        let Some(window) = app.get_webview_window(WINDOW) else {
+            return;
+        };
+        let asked = Instant::now();
+        self.page.send_replace(Page::Loading(asked));
+        let mut page = self.page.subscribe();
+        if let Err(error) = window.reload() {
+            return eprintln!("[developer] Cannot load the window again: {error}");
+        }
+        let finished = page.wait_for(|page| *page == Page::Loaded);
+        match tokio::time::timeout(PAGE_LOAD_LIMIT, finished).await {
+            Ok(Ok(_)) => eprintln!(
+                "[developer] The window loaded again in {} ms.",
+                asked.elapsed().as_millis()
+            ),
+            _ => eprintln!(
+                "[developer] The window loaded again did not finish within {} s.",
+                PAGE_LOAD_LIMIT.as_secs()
+            ),
+        }
     }
 
     /// iOS can end the web view's content process in the background, and the window then stays
@@ -193,16 +265,28 @@ impl Core {
     /// not answer, or answers from an empty page, is loaded again. A plain `1 + 1` was not enough:
     /// the blank page a new content process starts on answers it too.
     #[cfg(mobile)]
-    fn check_window(&self, app: &AppHandle) {
+    fn check_window(self: &Arc<Self>, app: &AppHandle) {
         let Some(window) = app.get_webview_window(WINDOW) else {
             return;
         };
-        // The app also comes back to the foreground at launch, while the page loads: reloading
-        // it then started the launch over.
-        if !self.page_loaded.load(Ordering::SeqCst) {
-            return eprintln!("[developer] Back from the background while the page still loads, so it is left to load.");
+        let page = *self.page.borrow();
+        match check_for(page, Instant::now()) {
+            // The app also comes back to the foreground at launch, while the page loads:
+            // reloading it then started the launch over.
+            Check::Leave => {
+                return eprintln!("[developer] Back from the background while the page still loads, so it is left to load.");
+            }
+            Check::Reload => {
+                eprintln!(
+                    "[developer] Back from the background: the page did not finish loading within {} s, so it is loaded again.",
+                    PAGE_LOAD_LIMIT.as_secs()
+                );
+                self.runtime.spawn(self.clone().load_again(app.clone()));
+                return;
+            }
+            Check::Ask => {}
         }
-        let asked = std::time::Instant::now();
+        let asked = Instant::now();
         let (answered, answer) = oneshot::channel();
         let answered = Mutex::new(Some(answered));
         if let Err(error) = window.eval_with_callback(
@@ -216,6 +300,8 @@ impl Core {
             eprintln!("[developer] Cannot ask the window whether it answers: {error}");
             return;
         }
+        let core = self.clone();
+        let app = app.clone();
         self.runtime.spawn(async move {
             match tokio::time::timeout(WINDOW_ANSWER_TIMEOUT, answer).await {
                 Ok(Ok(result)) if result.trim() == "2" => eprintln!(
@@ -232,9 +318,7 @@ impl Core {
                         "[developer] Back from the background: the window {why} within {} s, so it is loaded again.",
                         WINDOW_ANSWER_TIMEOUT.as_secs()
                     );
-                    if let Err(error) = window.reload() {
-                        eprintln!("[developer] Cannot load the window again: {error}");
-                    }
+                    core.load_again(app).await;
                 }
             }
         });
@@ -242,7 +326,7 @@ impl Core {
 
     /// Back in the foreground: serves again if iOS took the socket, then adds what was shared.
     fn resumed(self: &Arc<Self>, app: AppHandle) {
-        self.revive(app.clone());
+        self.runtime.spawn(self.clone().serve_again(app.clone()));
         #[cfg(target_os = "ios")]
         self.import_shared(app);
     }
@@ -409,12 +493,15 @@ fn open_window(app: &tauri::App, core: &Arc<Core>) -> Result<(), Box<dyn std::er
             false
         })
         .on_page_load(|window, payload| {
-            // Only the library's own page counts; the opening page is bundled, has no library to
-            // check, and must not be reloaded on each return from the background.
-            let library = matches!(payload.url().scheme(), "http" | "https");
+            // Only the library's own page is checked; the bundled pages have no library to check,
+            // and must not be reloaded on each return from the background.
+            let page = match (payload.url().scheme(), payload.event()) {
+                ("http" | "https", PageLoadEvent::Finished) => Page::Loaded,
+                ("http" | "https", PageLoadEvent::Started) => Page::Loading(Instant::now()),
+                _ => Page::Bundled,
+            };
             if let Some(core) = window.try_state::<Arc<Core>>() {
-                let loaded = library && matches!(payload.event(), PageLoadEvent::Finished);
-                core.page_loaded.store(loaded, Ordering::SeqCst);
+                core.page.send_replace(page);
             }
         });
     #[cfg(target_os = "ios")]
@@ -460,8 +547,10 @@ pub fn run() {
         eprintln!(
             "[developer] iOS ended the web view's content process, so the page is loaded again."
         );
-        if let Err(error) = webview.reload() {
-            eprintln!("[developer] Cannot load the page again after iOS ended it: {error}");
+        let app = webview.app_handle().clone();
+        if let Some(core) = app.try_state::<Arc<Core>>() {
+            let core = core.inner().clone();
+            core.runtime.spawn(core.clone().load_again(app));
         }
     });
     let app = builder
@@ -489,7 +578,8 @@ pub fn run() {
                 database: Mutex::default(),
                 serving: Mutex::default(),
                 origin: OnceLock::new(),
-                page_loaded: AtomicBool::new(false),
+                page: watch::Sender::new(Page::Bundled),
+                reviving: tokio::sync::Mutex::new(()),
                 #[cfg(target_os = "ios")]
                 sharing: tokio::sync::Mutex::new(()),
             });
@@ -524,6 +614,16 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_return_from_the_background_reloads_a_page_that_never_finished_loading() {
+        let now = Instant::now();
+        assert_eq!(check_for(Page::Bundled, now), Check::Leave);
+        assert_eq!(check_for(Page::Loading(now), now), Check::Leave);
+        let stuck = now - PAGE_LOAD_LIMIT;
+        assert_eq!(check_for(Page::Loading(stuck), now), Check::Reload);
+        assert_eq!(check_for(Page::Loaded, now), Check::Ask);
+    }
 
     #[test]
     fn only_the_app_origin_stays_inside_the_window() {
