@@ -98,7 +98,8 @@ describe('installAppLock', () => {
     invoke.mockResolvedValueOnce({ away: LOCK_AFTER_MS / 1000 - 1 });
     setVisibility('visible');
     await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('app_lock', { action: 'away', code: undefined }));
-    await Promise.resolve();
+    // Lets the answer's handler run before the check.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(useAppLockStore.getState().locked).toBe(false);
 
     invoke.mockResolvedValueOnce({ away: LOCK_AFTER_MS / 1000 });
@@ -121,6 +122,20 @@ describe('installAppLock', () => {
     setVisibility('visible');
     await vi.waitFor(() => expect(useAppLockStore.getState().locked).toBe(true));
     expect(LOCK_AFTER_MS).toBeLessThan(60 * 60_000);
+  });
+
+  it('locks at once when the page clock already says the app was away long enough', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    invoke.mockResolvedValueOnce({ code: true, face: false, biometry: 'none', wait: 0 });
+    const { installAppLock, useAppLockStore, LOCK_AFTER_MS } = await load();
+    uninstall = installAppLock();
+    await vi.waitFor(() => expect(useAppLockStore.getState().known).toBe(true));
+    useAppLockStore.getState().setLocked(false);
+
+    setVisibility('hidden');
+    vi.advanceTimersByTime(LOCK_AFTER_MS);
+    setVisibility('visible');
+    expect(useAppLockStore.getState().locked).toBe(true);
   });
 
   it('locks when the iPhone cannot tell how long the app was away', async () => {

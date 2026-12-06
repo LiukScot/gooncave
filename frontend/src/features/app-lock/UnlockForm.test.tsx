@@ -110,17 +110,17 @@ describe('UnlockForm with the code on', () => {
 
   it('blocks the keypad while the wait counts down', async () => {
     vi.useFakeTimers();
-    invoke.mockResolvedValueOnce({ ok: false, wait: 2 });
+    invoke.mockResolvedValueOnce({ ok: false, wait: 61 });
     await render();
     await type('0000');
     await click('Unlock');
-    expect(message()).toBe('Too many wrong codes. Try again in 2 s.');
+    expect(message()).toBe('Too many wrong codes. Try again in 2 min.');
     await type('1111');
     expect(button('Unlock').disabled).toBe(true);
     // Each second's timer starts after the previous one re-renders.
     await act(async () => vi.advanceTimersByTime(1000));
-    expect(message()).toBe('Too many wrong codes. Try again in 1 s.');
-    await act(async () => vi.advanceTimersByTime(1000));
+    expect(message()).toBe('Too many wrong codes. Try again in 1 min.');
+    for (let second = 0; second < 60; second += 1) await act(async () => vi.advanceTimersByTime(1000));
     expect(button('Unlock').disabled).toBe(false);
   });
 

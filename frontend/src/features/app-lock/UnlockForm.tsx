@@ -8,8 +8,8 @@ import { logDeveloper } from '@/lib/windowErrorLog';
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** A wait as the person reads it: seconds under a minute, whole minutes from there. */
-const waitText = (seconds: number) => (seconds < 60 ? `${seconds} s` : `${Math.ceil(seconds / 60)} min`);
+/** A wait in whole minutes, the shortest one being a minute: the alert then changes once a minute. */
+const waitText = (seconds: number) => `${Math.ceil(seconds / 60)} min`;
 
 /**
  * Face ID and the code keypad, each shown when its lock is on, to unlock the app or to change a

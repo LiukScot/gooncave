@@ -90,7 +90,8 @@ export const LOCK_AFTER_MS = 5 * 60_000;
 /**
  * Locks at launch, which includes iOS having closed the app, and on a return after
  * `LOCK_AFTER_MS` away. While the app is away the iPhone's cover hides it in the app switcher.
- * The iPhone measures the time away: the page's clock follows the one the person can set.
+ * The page's clock locks at once when it already says so; the iPhone's count of the time away
+ * catches a clock set back, since the page's follows the one the person can set.
  * Returns what removes the listener.
  */
 export const installAppLock = (): (() => void) => {
@@ -112,11 +113,19 @@ export const installAppLock = (): (() => void) => {
       });
   };
   readLocks();
+  let hiddenAt: number | null = null;
   const returned = () => {
-    if (document.visibilityState === 'hidden') return;
+    if (document.visibilityState === 'hidden') {
+      hiddenAt = Date.now();
+      return;
+    }
     // iOS can launch the app while the phone is locked, when the Keychain does not answer.
     if (!useAppLockStore.getState().known) readLocks();
+    const pageAway = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+    hiddenAt = null;
     if (!useAppLockStore.getState().enabled) return;
+    // Before the iPhone answers: its cover lifts a moment after the return.
+    if (pageAway >= LOCK_AFTER_MS) return useAppLockStore.getState().setLocked(true);
     lockApi
       .away()
       .then((seconds) => {

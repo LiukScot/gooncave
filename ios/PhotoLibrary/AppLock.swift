@@ -21,7 +21,7 @@ private let freeTries = 5
 /// time, like the iPhone's own lock screen.
 private let waits: [TimeInterval] = [60, 5 * 60, 15 * 60, 60 * 60]
 
-private func wait(after failures: Int) -> TimeInterval {
+private func waitLength(after failures: Int) -> TimeInterval {
     failures < freeTries ? 0 : waits[min(failures - freeTries, waits.count - 1)]
 }
 /// The web page draws its lock screen once it is back on screen; until then the cover stays.
@@ -128,12 +128,18 @@ private func anyLock() -> Bool {
     faceLock() || readStored() != nil
 }
 
-/// The wait set after the last wrong code. Never longer than that wait: after a reboot, or from
-/// a version that saved the iPhone's clock, the saved end is far ahead, and the wait starts over.
+/// What is left of the wait set after the last wrong code. After a reboot, or from a version that
+/// saved the iPhone's clock, the saved end is further ahead than the wait itself: the wait then
+/// starts over, once, and counts down from there.
 private func remainingWait() -> Int {
-    let until = UserDefaults.standard.double(forKey: waitUntilKey)
-    let left = min(until - steadyNow(), wait(after: UserDefaults.standard.integer(forKey: failuresKey)))
-    return max(0, Int(left.rounded(.up)))
+    let now = steadyNow()
+    let length = waitLength(after: UserDefaults.standard.integer(forKey: failuresKey))
+    var until = UserDefaults.standard.double(forKey: waitUntilKey)
+    if until - now > length {
+        until = now + length
+        UserDefaults.standard.set(until, forKey: waitUntilKey)
+    }
+    return max(0, Int((until - now).rounded(.up)))
 }
 
 /// The name the person knows, also while Face ID cannot be used.
@@ -223,11 +229,13 @@ private final class Cover {
         return "asked \(since), app \(state), cover \(!covered ? "absent" : away ? "kept" : "removed")"
     }
 
-    /// Seconds the app spent in the background the last time, up to now while it still is.
+    /// Seconds the app spent in the background the last time, up to now while it still is. A
+    /// finished stay is told once, so a later question without a new one is not answered with it.
     func awaySeconds() -> Int {
         guard let leftAt else { return 0 }
-        let end = backAt.flatMap { $0 >= leftAt ? $0 : nil } ?? steadyNow()
-        return max(0, Int(end - leftAt))
+        guard let backAt, backAt >= leftAt else { return max(0, Int(steadyNow() - leftAt)) }
+        self.leftAt = nil
+        return max(0, Int(backAt - leftAt))
     }
 
     private func remove() {
@@ -307,7 +315,7 @@ public func appLock(_ request: UnsafePointer<CChar>, _ done: Done, _ context: Un
             let failures = UserDefaults.standard.integer(forKey: failuresKey) + 1
             UserDefaults.standard.set(failures, forKey: failuresKey)
             if failures >= freeTries {
-                UserDefaults.standard.set(steadyNow() + wait(after: failures), forKey: waitUntilKey)
+                UserDefaults.standard.set(steadyNow() + waitLength(after: failures), forKey: waitUntilKey)
             }
             reply(done, context, ["ok": false, "wait": remainingWait()])
         case "clear":
