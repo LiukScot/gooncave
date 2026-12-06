@@ -851,9 +851,9 @@ async fn a_favorite_opens_from_its_site_while_the_sync_folder_does_not_answer() 
 }
 
 /// How long opening a freed 12-megapixel favorite may take when its site answers at once: the
-/// person waits this long for the full picture. On a desktop it takes about 0.75 s; CI runners
-/// and phones are slower.
-const OPEN_FROM_SITE: Duration = Duration::from_secs(2);
+/// person waits this long for the full picture. On a desktop it takes about 40 ms; decoding the
+/// picture again took 0.75 s.
+const OPEN_FROM_SITE: Duration = Duration::from_millis(500);
 
 #[tokio::test]
 async fn a_freed_favorite_opens_from_its_site_without_a_sync_folder_in_time() {
@@ -890,6 +890,31 @@ async fn a_freed_favorite_opens_from_its_site_without_a_sync_folder_in_time() {
         took < OPEN_FROM_SITE,
         "opening a freed favorite took {took:?}, more than {OPEN_FROM_SITE:?}"
     );
+}
+
+#[tokio::test]
+async fn a_returning_original_whose_thumbnail_is_gone_gets_a_new_one() {
+    if !allows_local_sites(
+        "originals::tests::a_returning_original_whose_thumbnail_is_gone_gets_a_new_one",
+    ) {
+        return;
+    }
+    let files = fixtures();
+    let b = Device::open(&silent().await, &[("one.png", &files.first)]).await;
+    b.sql("DELETE FROM user_settings WHERE key = 'sync.webdav'")
+        .await;
+    favorite_of_a_local_site(&b, Some(std::fs::read(&files.first).unwrap()), false).await;
+    let sha = b.value("SELECT sha256 FROM files").await.unwrap();
+    let id = b.value("SELECT id FROM files").await.unwrap();
+    free_space_of(&b.db, &Listing::default(), Some(&sha))
+        .await
+        .unwrap();
+    let thumb = b.value("SELECT thumb_path FROM files").await.unwrap();
+    std::fs::remove_file(&thumb).unwrap();
+
+    fetch(&b.db, &id).await.unwrap();
+    let made = b.value("SELECT thumb_path FROM files").await.unwrap();
+    assert!(Path::new(&made).is_file(), "{made} was not made again");
 }
 
 #[tokio::test]

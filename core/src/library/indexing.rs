@@ -70,6 +70,34 @@ pub(crate) async fn process(
                 .map_err(|error| Error::Storage(error.to_string()))??
         }
     };
+    // An original coming back to this device kept its size, hash and thumbnail, so a person
+    // waiting to see it does not wait for the picture to be decoded three more times.
+    let returning = remote_copy(database, sha256.clone()).await?;
+    if let Some((stored, phash)) = &returning {
+        if let Some(thumb) = stored.thumb.as_ref().filter(|thumb| {
+            Path::new(thumb).is_file()
+                && stored.width.is_some()
+                && stored.height.is_some()
+                && (kind != MediaKind::Video || stored.duration_ms.is_some())
+                && (kind == MediaKind::Video || phash.is_some())
+                && !needs_thumbnail(stored, &path)
+        }) {
+            return Ok(Scanned {
+                path: path.to_string_lossy().into_owned(),
+                size,
+                mtime,
+                sha256,
+                phash: phash.clone(),
+                kind,
+                probe: media::Probe {
+                    width: stored.width,
+                    height: stored.height,
+                    duration_ms: stored.duration_ms,
+                },
+                thumb: Some(thumb.clone()),
+            });
+        }
+    }
     let probe = media::probe(&path, kind).await.unwrap_or_else(|error| {
         eprintln!("Cannot read size of {}: {error}", path.display());
         media::Probe::default()
@@ -81,25 +109,14 @@ pub(crate) async fn process(
             .ok(),
         MediaKind::Video => None,
     };
-    // A person may be waiting to see an original that is coming back, and its tile makes the
-    // video when it needs it.
-    let lookup = sha256.clone();
-    let returning = database
-        .call(move |c| {
-            Ok(c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM files WHERE sha256 = ?1 AND location_type = 'REMOTE')",
-                [lookup],
-                |r| r.get::<_, bool>(0),
-            )?)
-        })
-        .await?;
+    // A returning original's tile makes the video when it needs it.
     let thumb = media::thumbnail(
         &path,
         kind,
         probe,
         &database.library().thumbnails,
         &sha256[..12],
-        !returning,
+        returning.is_none(),
     )
     .await
     .map_err(|error| eprintln!("Cannot make thumbnail of {}: {error}", path.display()))
@@ -115,6 +132,39 @@ pub(crate) async fn process(
         probe,
         thumb,
     })
+}
+
+/// The `REMOTE` row of the original with `sha256`, with its similarity hash: what a copy that
+/// comes back to this device can keep.
+async fn remote_copy(
+    database: &Database,
+    sha256: String,
+) -> Result<Option<(Known, Option<String>)>> {
+    database
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT id, size_bytes, mtime, thumb_path, width, height, duration_ms, phash
+                 FROM files WHERE sha256 = ?1 AND location_type = 'REMOTE' ORDER BY created_at LIMIT 1",
+                [&sha256],
+                |r| {
+                    Ok((
+                        Known {
+                            id: r.get(0)?,
+                            size: r.get(1)?,
+                            mtime: r.get(2)?,
+                            sha256: sha256.clone(),
+                            thumb: r.get(3)?,
+                            width: r.get(4)?,
+                            height: r.get(5)?,
+                            duration_ms: r.get(6)?,
+                        },
+                        r.get::<_, Option<String>>(7)?,
+                    ))
+                },
+            )
+            .optional()?)
+        })
+        .await
 }
 
 pub(crate) fn sha256_of(path: &Path) -> Result<String> {

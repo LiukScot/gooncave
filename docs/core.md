@@ -92,6 +92,9 @@ a JPEG poster and a silent preview of up to 120 frames. Desktop encodes
 VP9 WebM and iPhone encodes H.264 MP4. A GIF whose original comes back to the
 device gets only the poster, so opening it does not wait for the conversion;
 its tile, or a later scan, makes the missing preview from the original.
+An original that comes back keeps the size, image hash and thumbnail its file
+already had, so opening it does not decode the picture again; a missing or
+weaker thumbnail is made from the original.
 Library and Explore attach the preview
 near the viewport. The poster stays available for reduced motion and when
 the video cannot play. Video files get a still frame chosen near the middle.
