@@ -31,7 +31,8 @@ Accepted on 2026-11-19. Replaces the live feed of #714.
 
 - **Saved feed.** A sync reads each search newest first until it reaches
   the newest post it saved before, with no cap of posts or requests per
-  search. It runs every 15 minutes and when the feed opens.
+  search. It runs every 15 minutes and when the feed opens, skipping the
+  searches read in the last five minutes.
 - **Opening asks no site.** The feed lists the saved posts by date. Unread
   only is a database filter.
 - **Older posts are read when the reader reaches them.** A search that may

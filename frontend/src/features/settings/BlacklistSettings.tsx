@@ -25,7 +25,7 @@ const TARGETS: {
   },
   {
     key: 'applyToGallery',
-    label: 'Gallery'
+    label: 'Library'
   }
 ];
 

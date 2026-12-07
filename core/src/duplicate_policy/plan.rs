@@ -62,6 +62,9 @@ pub(super) fn plan_group(
     if files.len() < 2 {
         return Ok(Vec::new());
     }
+    if let Some(planned) = matched_from_thumbnail(&key, &files) {
+        return Ok(vec![planned]);
+    }
     let area = |f: &Value| f["width"].as_i64().unwrap_or(0) * f["height"].as_i64().unwrap_or(0);
     files.sort_by(|a, b| {
         area(b)
@@ -299,4 +302,20 @@ pub(super) async fn create_preview(
             .ok_or_else(|| Error::Storage("The duplicate preview was not saved.".into()))
     })
     .await
+}
+
+/// A match made from a thumbnail stacks the copies in the library, but is not sure enough to
+/// delete a file or a favorite for: the group only gets a note.
+fn matched_from_thumbnail(group: &str, files: &[&Value]) -> Option<Planned> {
+    let remote = files.iter().find(|f| f["locationType"] == "REMOTE")?;
+    let name = base_name(remote["path"].as_str().unwrap_or_default());
+    Some(Planned {
+        group: group.to_owned(),
+        kind: "attention",
+        provider: None,
+        remote_id: None,
+        file_id: remote["id"].as_str().map(str::to_owned),
+        message: format!("{name} was matched from its thumbnail because its original is not on this device, so this group stays unchanged."),
+        file_name: Some(name),
+    })
 }

@@ -1124,6 +1124,51 @@ async fn a_synced_site_cannot_move_saved_credentials_to_another_address() {
 }
 
 #[tokio::test]
+async fn a_favorite_made_before_its_file_arrived_gives_the_file_its_date() {
+    let (url, _) = serve().await;
+    let files = fixtures();
+    let a = Device::open(&url, &[("a.png", &files.first), ("b.png", &files.second)]).await;
+    let sha = |name: &'static str| {
+        let a = &a;
+        async move {
+            a.value(&format!(
+                "SELECT sha256 FROM files WHERE path LIKE '%{name}'"
+            ))
+            .await
+            .unwrap()
+        }
+    };
+    let (late, raised) = (sha("a.png").await, sha("b.png").await);
+    let (downloaded, favorited) = ("2026-11-19T00:00:00.000Z", "2026-03-30T00:00:00.000Z");
+    a.sql(&format!("UPDATE files SET gallery_at = '{downloaded}';
+            UPDATE files SET raised_at = '{downloaded}' WHERE sha256 = '{raised}';
+            INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
+              VALUES ('local', '{OWNER_ID}', 'e621', 'e621', 'https://e621.net', 1, 'e621', 1, 0, {NOW}, {NOW});
+            INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
+              ('favorite', '[\"e621\",\"1\"]', '{{\"sourceUrl\":null,\"fileUrl\":null,\"sha256\":\"{late}\",\"createdAt\":\"{favorited}\"}}', '2999-01-01T00:00:00.000Z', 0),
+              ('favorite', '[\"e621\",\"2\"]', '{{\"sourceUrl\":null,\"fileUrl\":null,\"sha256\":\"{raised}\",\"createdAt\":\"{favorited}\"}}', '2999-01-01T00:00:00.000Z', 0);")).await;
+    let worker = a.db.clone();
+    a.db.call(move |c| apply_pending(c, &worker.sync))
+        .await
+        .unwrap();
+    let date = |sha: String| {
+        let a = &a;
+        async move {
+            a.value(&format!(
+                "SELECT gallery_at FROM files WHERE sha256 = '{sha}'"
+            ))
+            .await
+        }
+    };
+    assert_eq!(date(late).await.as_deref(), Some(favorited));
+    assert_eq!(
+        date(raised).await.as_deref(),
+        Some(downloaded),
+        "a file added again on purpose keeps that date"
+    );
+}
+
+#[tokio::test]
 async fn a_favorite_shared_without_a_file_does_not_wait() {
     let (url, _) = serve().await;
     let a = Device::open(&url, &[]).await;

@@ -86,3 +86,25 @@ it('loads more without marking posts when read tracking is off', () => {
   expect(queueLoadedReads).not.toHaveBeenCalled();
   expect(loadMore).toHaveBeenCalledOnce();
 });
+
+it('says what a long Load more is doing', () => {
+  const container = document.createElement('div');
+  root = createRoot(container);
+  const footer = (status: string | null) => (
+    <ExploreReadFooter
+      posts={[{ siteId: 'site', siteName: 'Site', remoteId: '1' }]}
+      hasMore
+      readHidden={false}
+      readTrackingEnabled
+      unreadOnly
+      loading
+      loadingStatus={status}
+      onLoadMore={vi.fn(async () => [])}
+      onMarkLoadedRead={vi.fn()}
+    />
+  );
+  act(() => root?.render(footer(null)));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe('');
+  act(() => root?.render(footer('Looking for older Site posts…')));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe('Looking for older Site posts…');
+});

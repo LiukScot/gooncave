@@ -509,6 +509,7 @@ fn favorite(r: &Record) -> Result<bool> {
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, {NOW}) ON CONFLICT(user_id, provider, remote_id) DO UPDATE SET file_path = excluded.file_path,
         source_url = excluded.source_url, file_url = excluded.file_url, created_at = excluded.created_at, updated_at = excluded.updated_at"),
         params![OWNER_ID, provider, r.part(1)?, path, maybe_text(d, "sourceUrl")?, maybe_text(d, "fileUrl")?, text(d, "createdAt")?])?;
+    crate::library::date_from_favorites(r.tx, sha)?;
     Ok(true)
 }
 

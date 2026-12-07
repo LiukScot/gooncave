@@ -137,7 +137,7 @@ export function GalleryView({
       onClick: () => void navigate({ to: '/app/settings/accounts' })
     }
   }, { onlyOnline: true });
-  useErrorToast(galleryPageState.error && `Gallery: ${galleryPageState.error}`);
+  useErrorToast(galleryPageState.error && `Library: ${galleryPageState.error}`);
   useErrorToast(
     duplicateScanError && `Duplicate stacks unavailable: ${duplicateScanError}`
   );
@@ -159,7 +159,7 @@ export function GalleryView({
       <div className="card bg-transparent text-foreground border-0 h-full content-shell-card">
         <div className="card-body">
           <SearchPanel
-            title="Search and filter the gallery"
+            title="Search and filter the library"
             actions={galleryPanelActions({ favoritesSync, quick, online, onAddFiles, openFolderRoot, pickFiles })}
             floatingActions={galleryFloatingAction({ favoritesSync, quick, online, onAddFiles, pickFiles })}
             filters={filters}

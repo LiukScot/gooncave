@@ -290,3 +290,136 @@ fn scan_options_are_validated() {
         (Some("VIDEO"), 32)
     );
 }
+
+#[tokio::test]
+async fn a_picture_known_only_from_sync_matches_through_its_thumbnail_once_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let (root, thumbnails) = (db.library().root.clone(), db.library().thumbnails.clone());
+    std::fs::create_dir_all(&thumbnails).unwrap();
+    let ffmpeg = |args: &[&str], out: &Path| {
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y"])
+            .args(args)
+            .args(["-frames:v", "1"])
+            .arg(out)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    ffmpeg(
+        &["-f", "lavfi", "-i", "testsrc=s=640x480"],
+        &root.join("here.png"),
+    );
+    let here = root.join("here.png").to_string_lossy().into_owned();
+    // The other device's copy is a JPEG: only its 320px thumbnail came through sync.
+    ffmpeg(
+        &["-i", &here, "-vf", "scale=320:240", "-q:v", "6"],
+        &thumbnails.join("away.jpg"),
+    );
+    // A strip's thumbnail is only its top, so it must not match even when it looks the same.
+    std::fs::copy(
+        thumbnails.join("away.jpg"),
+        thumbnails.join("strip-crop.jpg"),
+    )
+    .unwrap();
+    crate::library::scan(&db).await.unwrap();
+    let thumb = |name: &str| thumbnails.join(name).to_string_lossy().into_owned();
+    let (away, strip) = (thumb("away.jpg"), thumb("strip-crop.jpg"));
+    db.call(move |c| {
+        let folder: String = c.query_row("SELECT id FROM library_folders LIMIT 1", [], |r| r.get(0))?;
+        for (id, path) in [("away", away), ("strip", strip)] {
+            c.execute(&format!("INSERT INTO files (id,folder_id,location_type,path,size_bytes,mtime,sha256,media_type,width,height,thumb_path,created_at,updated_at) VALUES (?1,?2,'REMOTE',?1 || '.jpg',900,{NOW},?1 || '-sha','IMAGE',640,480,?3,{NOW},{NOW})"), params![id, folder, path])?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let (options, cancel) = (Options::default(), AtomicBool::new(false));
+    let scan = || find(&db, &options, |_| {}, &cancel);
+
+    assert_eq!(scan().await.unwrap()["groups"], json!([]));
+
+    db.call(|c| crate::db::write_setting(c, THUMBNAILS_KEY, &json!({"enabled": true})))
+        .await
+        .unwrap();
+    let result = scan().await.unwrap();
+    let groups = result["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{result}");
+    let mut ids: Vec<&str> = groups[0]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids.len(), 2, "{result}");
+    assert!(ids.contains(&"away") && !ids.contains(&"strip"), "{result}");
+}
+
+#[tokio::test]
+async fn a_copy_found_later_takes_the_date_of_the_oldest_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let dates = db
+        .call(|c| {
+            c.execute(&format!("INSERT INTO folders (id,user_id,path,type,status,created_at,updated_at) VALUES ('folder',?1,'/fixture','LOCAL','IDLE',{NOW},{NOW})"), [OWNER_ID])?;
+            for (id, at, raised) in [
+                ("old", "2026-01-01T00:00:00.000Z", None),
+                ("new", "2026-12-06T09:45:00.000Z", None),
+                ("readded", "2026-12-06T10:00:00.000Z", Some("2026-12-06T10:00:00.000Z")),
+                ("other", "2026-12-06T11:00:00.000Z", None),
+            ] {
+                c.execute(&format!("INSERT INTO files (id,folder_id,location_type,path,size_bytes,mtime,sha256,media_type,width,height,gallery_at,raised_at,created_at,updated_at) VALUES (?1,'folder','LOCAL',?1,1,{NOW},?1,'IMAGE',10,10,?2,?3,{NOW},{NOW})"), params![id, at, raised])?;
+            }
+            let groups = [json!({"files": [{"id": "new"}, {"id": "old"}, {"id": "readded"}]})];
+            date_copies(c, &groups)?;
+            let mut s = c.prepare("SELECT id, gallery_at FROM files ORDER BY id")?;
+            let rows = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        dates,
+        [
+            ("new".into(), "2026-01-01T00:00:00.000Z".into()),
+            ("old".into(), "2026-01-01T00:00:00.000Z".into()),
+            ("other".into(), "2026-12-06T11:00:00.000Z".into()),
+            ("readded".into(), "2026-12-06T10:00:00.000Z".into()),
+        ]
+    );
+}
+
+#[test]
+fn a_png_and_a_jpeg_of_one_picture_at_one_size_are_copies_and_a_retouch_is_not() {
+    let candidate = |id: &str| Candidate {
+        id: id.into(),
+        folder: "folder".into(),
+        sha256: id.into(),
+        kind: MediaKind::Image,
+        size: 1,
+        path: format!("/fixture/{id}"),
+        duration_ms: None,
+        width: 1000,
+        height: 1000,
+        phash: None,
+        thumbnail: None,
+        summary: json!({"id": id}),
+    };
+    let threshold = Options::default().pixel_threshold;
+    let png = Signature::Image((0..9216).map(|i| (i % 200) as u8).collect());
+    // A JPEG of it, measured on two library pictures: mean 0.0008, no sample over 3 levels off.
+    let jpeg = Signature::Image(
+        (0..9216)
+            .map(|i| (i % 200) as u8 + if i % 4 == 0 { 1 } else { 0 })
+            .collect(),
+    );
+    let (a, b) = (candidate("png"), candidate("jpeg"));
+    assert!(compare(&png, &jpeg) > threshold);
+    assert!(same_file_picture((&a, &png), (&b, &jpeg), threshold));
+    let mut retouched: Vec<u8> = (0..9216).map(|i| (i % 200) as u8).collect();
+    retouched[500] += 40;
+    let retouched = Signature::Image(retouched);
+    assert!(!same_file_picture((&a, &png), (&b, &retouched), threshold));
+}

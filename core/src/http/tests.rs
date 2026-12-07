@@ -62,6 +62,35 @@ fn download_names_keep_unicode_and_cannot_break_the_header() {
 async fn the_local_port_is_saved_and_reused() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let picked = Server::bind(db.clone(), 0, Frontend::Directory(dir.path().into()))
+        .await
+        .unwrap();
+    let saved = db
+        .call(|c| {
+            Ok(c.query_row(
+                "SELECT value FROM meta WHERE key = 'core.http_port'",
+                [],
+                |r| r.get::<_, String>(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(picked.origin, format!("http://127.0.0.1:{saved}"));
+    drop(picked);
+    // A port below Linux's ephemeral range: once dropped, a port the system handed out could go
+    // to another test's listener or connection before this test binds it again.
+    let free = (0..10_000_u32)
+        .map(|offset| (20_000 + (offset + std::process::id()) % 10_000) as u16)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .unwrap();
+    db.call(move |c| {
+        Ok(c.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'core.http_port'",
+            [free.to_string()],
+        )?)
+    })
+    .await
+    .unwrap();
     let bind = || Server::bind(db.clone(), 0, Frontend::Directory(dir.path().into()));
     let first = bind().await.unwrap();
     let origin = first.origin.clone();

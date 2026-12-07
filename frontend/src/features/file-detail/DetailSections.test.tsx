@@ -29,19 +29,19 @@ it('shows when the file was added and drops the file name and the modified date'
   expect(out).not.toContain('Modified');
 });
 
-it('lists what the site said and tells its score from GoonCave’s stars', () => {
+it('lists what the site said beside GoonCave’s stars', () => {
   const out = html({ engine: 'e621', uploader: 'artist_1', rating: 'e', score: 22, favorites: 5 });
   expect(out).toContain('Uploader:');
   expect(out).toContain('artist_1');
   expect(out).toContain('Rating:');
   expect(out).toContain('Explicit');
-  expect(out).toContain('Score (site):');
+  expect(out).toContain('Score:');
   expect(out).toContain('Stars:');
   expect(out).toContain('Favorites:');
 });
 
 it('shows no site rows for a file that came from no post', () => {
   const out = html(null);
-  expect(out).not.toContain('Score (site)');
+  expect(out).not.toContain('Score:');
   expect(out).not.toContain('Uploader');
 });

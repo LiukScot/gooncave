@@ -11,6 +11,7 @@ import { useLoadMoreSentinel } from './useLoadMoreSentinel';
 import { api, type BooruSite, type DeviceProfile, type FileItem } from '@/api';
 import { useOpenPostOverGallery } from '@/features/explore/useOpenBooruPost';
 import { useTagSearchBox } from '@/features/explore/useTagSearchBox';
+import { STAR_COOLDOWN_MS } from '@/features/file-detail/star';
 import { useBooruSites } from '@/hooks/booru-sites';
 import { useExtraSettings } from '@/hooks/settings';
 import { makeRandomSeed } from '@/stores/galleryUiStore';
@@ -60,7 +61,7 @@ export type GalleryControllerOutput = {
    * Patch a file in place (stars, cooldown, whether its original is here)
    * without a full refetch. Also updates the hand-rolled cache.
    */
-  updateFile: (fileId: string, patch: Partial<FileItem>) => void;
+  updateFile: (fileId: string, patch: Partial<FileItem> | ((file: FileItem) => Partial<FileItem>)) => void;
 
   /**
    * Hides a file everywhere in the gallery without a full refetch. Call
@@ -186,12 +187,20 @@ export function useGalleryController(
   }, [updateFile]);
 
   const onGiveStar = useCallback(async (fileId: string) => {
+    // Shown at once: the core can take seconds to answer while a sync writes to the library.
+    updateFile(fileId, (file) => ({
+      stars: file.stars + 1,
+      nextStarAt: new Date(Date.now() + STAR_COOLDOWN_MS).toISOString()
+    }));
     try {
       await starFile(fileId);
     } catch (err) {
+      // A refused star says what the file has: a star given on another device, for example.
+      const refused = (err as { star?: Pick<FileItem, 'stars' | 'nextStarAt'> }).star;
+      updateFile(fileId, refused ?? ((file) => ({ stars: file.stars - 1, nextStarAt: null })));
       toast.error(`Could not give a star: ${(err as Error).message}`);
     }
-  }, [starFile]);
+  }, [starFile, updateFile]);
 
   const reloadGallery = useCallback(async (options: { preserveOrder?: boolean } = {}) => {
     resetDuplicates();

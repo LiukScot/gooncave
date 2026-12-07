@@ -6,13 +6,17 @@ use super::*;
 /// How many files the library holds, how many can stack, and their shape groups.
 pub(super) struct Eligible {
     pub stamp: String,
+    /// Whether REMOTE pictures are read through their thumbnail, for the whole scan.
+    pub thumbnails: bool,
     pub total: i64,
     pub eligible: i64,
     pub groups: Vec<(String, Vec<(i64, i64)>)>,
 }
 
 pub(super) fn eligible(c: &Connection, media_type: Option<&'static str>) -> Result<Eligible> {
-    let stamp = library_stamp(c)?;
+    let thumbnails = uses_thumbnails(c)?;
+    let stamp = stamp_with(c, thumbnails)?;
+    let readable = readable(thumbnails);
     let media = if media_type.is_some() {
         " AND f.media_type = ?1"
     } else {
@@ -20,7 +24,7 @@ pub(super) fn eligible(c: &Connection, media_type: Option<&'static str>) -> Resu
     };
     // A trashed file is on its way out: it neither stacks with a live copy nor stays in place of one.
     let eligible = format!(
-        "f.folder_id IN (SELECT id FROM library_folders) AND f.location_type = 'LOCAL'
+        "f.folder_id IN (SELECT id FROM library_folders) AND {readable}
         AND f.sha256 NOT IN (SELECT sha256 FROM trash){media}
         AND f.width IS NOT NULL AND f.width != 0 AND f.height IS NOT NULL AND f.height != 0 AND f.size_bytes > 0"
     );
@@ -50,6 +54,7 @@ pub(super) fn eligible(c: &Connection, media_type: Option<&'static str>) -> Resu
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Eligible {
         stamp,
+        thumbnails,
         total,
         eligible: count,
         groups: shape_groups(sizes),
@@ -58,12 +63,14 @@ pub(super) fn eligible(c: &Connection, media_type: Option<&'static str>) -> Resu
 
 fn candidate(row: &rusqlite::Row) -> rusqlite::Result<Candidate> {
     let thumb: Option<String> = row.get("thumb_path")?;
+    let remote = row.get::<_, String>("location_type")? == "REMOTE";
     let summary = json!({
         "id": row.get::<_, String>("id")?, "folderId": row.get::<_, String>("folder_id")?,
         "path": row.get::<_, String>("path")?, "mtime": row.get::<_, String>("mtime")?,
         "mediaType": row.get::<_, String>("media_type")?, "sizeBytes": row.get::<_, i64>("size_bytes")?,
         "width": row.get::<_, Option<i64>>("width")?, "height": row.get::<_, Option<i64>>("height")?,
         "durationMs": row.get::<_, Option<i64>>("duration_ms")?,
+        "locationType": if remote { "REMOTE" } else { "LOCAL" },
         "thumbUrl": thumb.as_deref().and_then(|t| Path::new(t).file_name()).map(|n| format!("/thumbnails/{}", n.to_string_lossy())),
         "favoriteProviders": serde_json::from_str::<Value>(&row.get::<_, String>("favorite_providers")?)
             .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))?,
@@ -83,6 +90,7 @@ fn candidate(row: &rusqlite::Row) -> rusqlite::Result<Candidate> {
         width: row.get("width")?,
         height: row.get("height")?,
         phash: row.get("phash")?,
+        thumbnail: if remote { thumb } else { None },
         summary,
     })
 }
@@ -94,16 +102,18 @@ pub(super) fn shape_files(
     kind: &str,
     shapes: &str,
     sample: u32,
+    thumbnails: bool,
 ) -> Result<(Vec<Candidate>, HashMap<String, Signature>)> {
-    let mut statement = c.prepare(
+    let mut statement = c.prepare(&format!(
         "SELECT f.*, folders.path AS folder_path,
            (SELECT json_group_array(provider) FROM favorite_items fav WHERE fav.user_id = folders.user_id AND fav.file_path = f.path) AS favorite_providers
          FROM files f JOIN library_folders folders ON folders.id = f.folder_id
          WHERE f.media_type = ?1 AND f.width || 'x' || f.height IN (SELECT value FROM json_each(?2))
-           AND f.size_bytes > 0 AND f.location_type = 'LOCAL'
+           AND f.size_bytes > 0 AND {}
            AND f.sha256 NOT IN (SELECT sha256 FROM trash)
          ORDER BY f.size_bytes, f.path",
-    )?;
+        readable(thumbnails)
+    ))?;
     let mut files = statement
         .query_map(params![kind, shapes], candidate)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -124,7 +134,7 @@ pub(super) fn shape_files(
         let Some((kind, data, hash)) = stored else {
             continue;
         };
-        if hash != file.sha256 {
+        if hash != file.source_hash() {
             continue;
         }
         if let Some(signature) = Signature::decode(&kind, &data) {
@@ -168,7 +178,7 @@ pub(super) async fn fill_signatures(
         };
         fresh.push((
             file.id.clone(),
-            file.sha256.clone(),
+            file.source_hash(),
             signature.kind(),
             signature.encode(),
         ));

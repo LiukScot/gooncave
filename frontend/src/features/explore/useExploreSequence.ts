@@ -28,6 +28,8 @@ export type ExploreSequence = {
   nextPost: ExplorePost | null;
   /** The loaded posts as the grid shows them: copies of one image together, first one first. */
   stacks: ExplorePost[][];
+  /** Next was asked for past the last loaded post, and the next page is still on its way. */
+  waitingNext: boolean;
 };
 
 const singles = (posts: ExplorePost[]): ExplorePost[][] =>
@@ -91,12 +93,25 @@ export const useExploreSequence = ({
     anchorKey ? groupKeyOf.get(anchorKey) ?? anchorKey : null
   );
   const navigationGenerationRef = useRef(0);
+  const [waitingNext, setWaitingNext] = useState(false);
+  /** The wait is for a load already running when Next was asked for, so loadMore had nothing to give. */
+  const waitsForRunningLoadRef = useRef(false);
   useLayoutEffect(() => {
     navigationGenerationRef.current += 1;
+    setWaitingNext(false);
   }, [openKey, poolContext?.siteId, poolContext?.poolId]);
+  /**
+   * The post the reader reached with Next or Prev, rather than opened from the grid. Only a reader
+   * stepping along is heading for the end: opening one of the last posts from the grid would
+   * otherwise load the next page as if Load more had been pressed.
+   */
+  const [steppedKey, setSteppedKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (!selectedPost) setSteppedKey(null);
+  }, [selectedPost]);
   const prefetchedRef = useNextResultsPrefetch({
     active: Boolean(selectedPost),
-    wanted: loadEarly && !poolContext && hasMore && !loading,
+    wanted: loadEarly && openKey !== null && steppedKey === openKey && !poolContext && hasMore && !loading,
     anchorIndex,
     navKeys,
     openKey,
@@ -124,6 +139,26 @@ export const useExploreSequence = ({
     },
     [onStep, setSelectedPost]
   );
+  const stepAlong = useCallback(
+    (post: ExplorePost) => {
+      setSteppedKey(explorePostKey(post));
+      stepTo(post);
+    },
+    [stepTo]
+  );
+
+  const nextFailed = useCallback(() => {
+    setWaitingNext(false);
+    if (hasMore) {
+      toast.error('The next posts did not load', {
+        description: 'Check your connection, then try again.',
+        action: { label: 'Try again', onClick: () => goRelativeRef.current(1) }
+      });
+    } else {
+      toast.message('No more posts');
+    }
+  }, [hasMore]);
+  const goRelativeRef = useRef<(delta: number) => void>(() => {});
 
   const goRelative = useCallback(
     (delta: number) => {
@@ -137,6 +172,10 @@ export const useExploreSequence = ({
       );
       if (step === null) return;
       if (step === 'load-next') {
+        setWaitingNext(true);
+        // A load the grid started makes loadMore return nothing: the step waits for its posts.
+        waitsForRunningLoadRef.current = loading;
+        if (loading) return;
         const edgeKey = navKeys.at(-1);
         const pending =
           edgeKey &&
@@ -147,7 +186,8 @@ export const useExploreSequence = ({
         void pending.then((loaded) => {
           if (generation !== navigationGenerationRef.current) return;
           const next = firstLoadedHead(stack([...posts, ...loaded]), loaded);
-          if (next) stepTo(next);
+          if (next) stepAlong(next);
+          else nextFailed();
         });
         return;
       }
@@ -156,7 +196,7 @@ export const useExploreSequence = ({
         (post) => explorePostKey(post) === targetKey
       );
       if (known) {
-        stepTo(known);
+        stepAlong(known);
         return;
       }
       if (!poolContext) return;
@@ -174,7 +214,7 @@ export const useExploreSequence = ({
             postIds,
             posts: [...knownPosts, post]
           });
-          stepTo(post);
+          stepAlong(post);
         })
         .catch((err: Error) => {
           if (generation !== navigationGenerationRef.current) return;
@@ -185,17 +225,39 @@ export const useExploreSequence = ({
       anchorIndex,
       hasMore,
       knownPosts,
+      loading,
       loadMore,
       navKeys,
+      nextFailed,
       poolContext,
       poolPrefetchedRef,
       posts,
       prefetchedRef,
       setPoolContext,
       stack,
-      stepTo
+      stepAlong
     ]
   );
+
+  useLayoutEffect(() => {
+    goRelativeRef.current = goRelative;
+  }, [goRelative]);
+  const nextLoaded = anchorIndex >= 0 && anchorIndex < navKeys.length - 1;
+  useEffect(() => {
+    if (!waitingNext || !waitsForRunningLoadRef.current) return;
+    // A new search replaced the list: there is no "next" of the open post to report on.
+    if (anchorIndex < 0) {
+      setWaitingNext(false);
+      return;
+    }
+    if (nextLoaded) {
+      const next = knownPosts.find((post) => explorePostKey(post) === navKeys[anchorIndex + 1]);
+      if (next) stepAlong(next);
+      else nextFailed();
+      return;
+    }
+    if (!loading) nextFailed();
+  }, [anchorIndex, knownPosts, loading, navKeys, nextFailed, nextLoaded, stepAlong, waitingNext]);
 
   const neighbourAt = (index: number): ExplorePost | null =>
     knownPosts.find((post) => explorePostKey(post) === navKeys[index]) ?? null;
@@ -209,7 +271,8 @@ export const useExploreSequence = ({
     goRelative,
     prevPost: placed ? neighbourAt(anchorIndex - 1) : null,
     nextPost: placed ? neighbourAt(anchorIndex + 1) : null,
-    stacks
+    stacks,
+    waitingNext
   };
 };
 

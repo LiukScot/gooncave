@@ -40,7 +40,7 @@ describe('detailNavControls', () => {
   });
 
   it('takes every control from an excursion', () => {
-    const excursion = { goRelative: () => {}, hasPrev: false, hasNext: false, backLabel: 'Back to gallery' };
+    const excursion = { goRelative: () => {}, hasPrev: false, hasNext: false, backLabel: 'Back to library' };
     expect(detailNavControls({ ...base, excursion, inPool: true })).toEqual(excursion);
   });
 });

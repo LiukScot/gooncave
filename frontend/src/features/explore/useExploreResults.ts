@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 
 import { sendReadMarksFirst } from './exploreFill';
-import { exploreSearchKey, readExploreSnapshot, type ExploreQuery } from './exploreSnapshot';
+import { exploreSearchKey, readExploreSnapshot, searchKeyChanges, whyNoSnapshot, type ExploreQuery } from './exploreSnapshot';
 import { explorePostKey } from './navSequence';
 import { useExplorePageSource, type LoadedPage } from './useExplorePageSource';
 import { useExploreSnapshotOnLeave } from './useExploreSnapshotOnLeave';
@@ -21,6 +21,7 @@ import {
   forgetListPlace,
   seedListPlace
 } from '@/features/shell/windowScroll';
+import { logDeveloper } from '@/lib/windowErrorLog';
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -191,9 +192,19 @@ export function useExploreResults({
   useEffect(() => {
     if (!sitesReady) return;
     if (servedKeyRef.current === searchKey) return;
-    const snapshot =
-      servedKeyRef.current === null ? readExploreSnapshot(searchKey) : null;
+    const previous = servedKeyRef.current;
+    const snapshot = previous === null ? readExploreSnapshot(searchKey) : null;
     servedKeyRef.current = searchKey;
+    if (!snapshot) {
+      const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+      logDeveloper(
+        `${feedName(sort)} loads from the first page: ${
+          previous === null
+            ? whyNoSnapshot(searchKey)
+            : `the search changed (${searchKeyChanges(previous, searchKey).join(', ')})`
+        }. The page started ${Math.round(performance.now() / 1000)} s ago by ${navigation?.type ?? 'unknown'}.`
+      );
+    }
     if (snapshot) {
       // Load more needs a live controller, and this mount has none yet.
       requestRef.current = new AbortController();

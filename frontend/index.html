@@ -2,9 +2,12 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
+    <!-- maximum-scale: pinching is already off outside a fullscreen picture
+         (touch-action in app.css), and iOS can still zoom the page another way
+         and leave it zoomed, which cut the detail view off at the sides. -->
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1, viewport-fit=cover"
     />
     <title>GoonCave</title>
     <link rel="icon" type="image/png" href="/favicon.png" />

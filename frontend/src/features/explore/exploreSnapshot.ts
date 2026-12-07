@@ -54,6 +54,33 @@ export type ExploreSnapshot = {
   scrollY: number;
 };
 
+/** The parts of a search key, in its order: names safe to log, as they never carry a search. */
+const KEY_PARTS = [
+  'search',
+  'order',
+  'period',
+  'date',
+  'sites',
+  'subscriptions',
+  'unread only',
+  'stacking',
+  'favorite matches',
+  'History filter'
+];
+
+/** The names of the parts in which two search keys differ. */
+export const searchKeyChanges = (before: string, after: string): string[] => {
+  const [a, b] = [before.split('\u0000'), after.split('\u0000')];
+  return KEY_PARTS.filter((_, index) => a[index] !== b[index]);
+};
+
+/** Why opening `key` does not show saved results, for the log; null when it does. */
+export const whyNoSnapshot = (key: string): string | null => {
+  if (!snapshot) return 'no results were saved';
+  if (snapshot.key === key) return null;
+  return `the saved results answer another search (${searchKeyChanges(snapshot.key, key).join(', ')})`;
+};
+
 /** The search on screen as a snapshot key: everything a reload depends on, and nothing else. */
 export const exploreSearchKey = (search: {
   tagQuery: string;

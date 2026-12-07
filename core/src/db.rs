@@ -17,6 +17,18 @@ include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
 
 pub const OWNER_ID: &str = "device-owner";
 
+/// Searches read (`read`) and to read (`total`) by the running Subscriptions feed sync, and the
+/// names of its sites; a `total` of 0 is a feed page reading older posts. `measured` names the
+/// sites whose searches could be compared with their usual time, `slow` those over twice as long.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SyncProgress {
+    pub(crate) read: usize,
+    pub(crate) total: usize,
+    pub(crate) sites: Vec<String>,
+    pub(crate) measured: Vec<String>,
+    pub(crate) slow: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct Database {
     connection: Arc<Mutex<Connection>>,
@@ -32,8 +44,7 @@ pub struct Database {
     pub(crate) watchlist_sync_queued: Arc<std::sync::atomic::AtomicBool>,
     /// Held by the saved Subscriptions feed sync.
     pub(crate) subscription_feed: Arc<tokio::sync::Mutex<()>>,
-    /// Searches read and to read by the running feed sync, if any.
-    pub(crate) subscription_progress: Arc<Mutex<Option<(usize, usize)>>>,
+    pub(crate) subscription_progress: Arc<Mutex<Option<SyncProgress>>>,
     pub(crate) sources: Arc<crate::source_jobs::Job>,
     pub(crate) wd14: Arc<crate::wd14::Job>,
     pub(crate) duplicates: Arc<crate::duplicates::Job>,

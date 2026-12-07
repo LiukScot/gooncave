@@ -1,4 +1,5 @@
 import { MoreHorizontal } from 'lucide-react';
+import { useEffect } from 'react';
 import type { ReactNode } from 'react';
 
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -12,21 +13,29 @@ export function ClosesPanel({ close, children }: { close: () => void; children: 
   );
 }
 
-/** The less frequent actions on an open file or post: the corner button and the menu it opens above itself. */
+/**
+ * The less frequent actions on an open file or post: the corner button and the menu it opens
+ * above itself. It closes when the detail moves to another `item`, whose actions it would not show.
+ */
 export function MoreActionsPanel({
+  item,
   open,
   setOpen,
   title,
   busy,
   children
 }: {
+  /** The file or post the actions apply to. */
+  item: string;
   open: boolean;
+  /** A stable setter: the panel calls it whenever `item` changes. */
   setOpen: (open: boolean) => void;
   /** Names the panel for screen readers. */
   title: string;
   busy?: boolean;
   children: ReactNode;
 }) {
+  useEffect(() => setOpen(false), [item, setOpen]);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>

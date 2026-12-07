@@ -1035,8 +1035,10 @@ html.has-window-controls:not(:has(.file-detail-frame.is-fullscreen)) body::befor
 
 /* Chromium stacks drag regions in document order, not by z-index: a drag region later in the page
    takes the clicks of a button before it. So the bar's buttons sit inside their drag region or
-   after it, never before one that overlaps them (as the Settings title row would). */
-.has-window-controls :is(button, a, input, select, textarea, [role='button']) {
+   after it, never before one that overlaps them (as the Settings title row would). The tiles of a
+   grid lie in no drag region, so they need no no-drag: scrolled under the heading, theirs would
+   take the heading's place, and the window would neither move nor maximize from it. */
+.has-window-controls :is(button, a, input, select, textarea, [role='button']):not(:is(.gallery-thumb, .pool-tile) *) {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
@@ -2148,10 +2150,12 @@ html.panel-over-keyboard #root {
   outline-offset: 2px;
 }
 
-/* A phone tile is too small to hold a player. The icon stays as the mark of
-   a video and the tap goes through to the tile, which opens the detail view. */
+/* An Explore tile on a phone shares its row with the post's actions, which
+   leave no room for a player: the icon stays as the mark of a video and the
+   tap goes through to the tile, which opens the detail view. A Library tile
+   plays in place on a phone too. */
 @media (hover: none) and (pointer: coarse) {
-  .explore-video-play {
+  .explore-video-play:not(.gallery-video-play) {
     pointer-events: none;
   }
 }
@@ -2357,11 +2361,10 @@ html.panel-over-keyboard #root {
   text-transform: uppercase;
 }
 
-/* iOS Safari zooms the whole page in on any field whose text is under 16px,
-   and does not always zoom back out when the field is left — the login form
-   was the worst of it (issue #284). The alternative fix, `maximum-scale=1`
-   in the viewport meta, would also take pinch-zoom away from everyone, so
-   the fields are sized up on touch screens instead. */
+/* iOS zooms the whole page in on any field whose text is under 16px, and
+   does not always zoom back out when the field is left — the login form was
+   the worst of it (issue #284). `maximum-scale=1` in index.html now stops the
+   zoom too; the fields stay at 16px so text typed on a phone stays legible. */
 @media (pointer: coarse) {
   .form-control,
   .form-control-sm,
@@ -2643,6 +2646,26 @@ html.panel-over-keyboard #root {
 
 .file-detail-frame.is-swiping .file-detail-panel-preview {
   visibility: visible;
+}
+
+.file-detail-loading-layer {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  background: hsl(var(--page-background));
+}
+
+.file-detail-frame.is-fullscreen .file-detail-loading-layer {
+  min-height: 0;
+  height: 100%;
+  background: #000;
+}
+
+.file-detail-loading-text {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: hsl(var(--foreground) / 0.72);
 }
 
 .file-detail-preview-shell {
@@ -3471,9 +3494,10 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
 }
 
 /* The cut of a FoldedBox: the height is set inline, the fade only while the
-   content really overflows. */
+   content really overflows. The fade covers the last two lines and keeps them
+   faintly readable, so it hints at more text without hiding a block of it. */
 .folded-box.is-cut {
-  mask-image: linear-gradient(#000 60%, transparent);
+  mask-image: linear-gradient(#000 calc(100% - 3rem), rgb(0 0 0 / 0.35));
 }
 
 .file-detail-comment + .file-detail-comment {
@@ -4416,348 +4440,117 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
 
 }
 
-/* Duplicate handling presents two exclusive policies as equal visual paths. */
-.duplicate-blocked-notice {
+/* Settings → Matching images: one choice for copies, then matching by thumbnail. */
+.duplicate-handling-page {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: 0.75rem;
   margin-bottom: 1.5rem;
 }
 
-.duplicate-blocked-notice p {
+.duplicate-intro,
+.duplicate-note {
   margin: 0;
-}
-
-.duplicate-handling-page {
-  display: flex;
-  flex-direction: column;
-  gap: 1.5rem;
-  width: 100%;
-}
-
-.duplicate-page-intro,
-.duplicate-section-heading,
-.duplicate-strategy-heading,
-.duplicate-preview-actions,
-.duplicate-preview-trigger {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-
-.duplicate-page-intro p,
-.duplicate-strategy-fieldset > p,
-.duplicate-allowlist > p,
-.duplicate-section-heading p {
   color: hsl(var(--muted-foreground));
-  margin: 0;
 }
 
-.duplicate-page-intro > div:first-child {
+.duplicate-note {
+  margin: 0.5rem 0.25rem 0;
+  font-size: 0.875rem;
+}
+
+.duplicate-choice {
   display: flex;
-  align-items: center;
-  gap: .75rem;
-  flex-wrap: wrap;
-}
-
-.duplicate-status-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: .3rem;
-  min-height: 1.75rem;
-  padding: .2rem .6rem;
-  border-radius: 999px;
-  border: 1px solid hsl(var(--border));
-  color: hsl(var(--muted-foreground));
-  font-size: .75rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.duplicate-status-chip svg {
-  width: .9rem;
-  height: .9rem;
-}
-
-.duplicate-status-chip.is-active,
-.duplicate-status-chip.is-running {
-  color: hsl(var(--primary-foreground));
-  background: hsl(var(--primary));
-  border-color: hsl(var(--primary));
-}
-
-.duplicate-status-chip.is-pending {
-  color: hsl(var(--foreground));
-  background: hsl(var(--accent));
-}
-
-.duplicate-run-status {
-  margin: .75rem 0;
-}
-
-.duplicate-strategy-fieldset {
-  border: 0;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-}
-
-.duplicate-strategy-fieldset legend,
-.duplicate-allowlist h3,
-.duplicate-outcome h3,
-.duplicate-preview h3 {
-  font-size: 1rem;
-  font-weight: 600;
-  margin-bottom: .25rem;
-}
-
-.duplicate-strategy-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: stretch;
-  gap: 1rem;
-  margin-top: 1rem;
-}
-
-.duplicate-strategy-or {
-  display: flex;
-  flex-direction: column;
   align-items: center;
   gap: 0.75rem;
-  color: hsl(var(--foreground));
-  font-weight: 600;
+  cursor: pointer;
 }
 
-/* The word sits between two rules that run to the edges of its slot:
-   above and below it between side-by-side cards, left and right of it
-   when the cards stack (see the narrow-screen rule). */
-.duplicate-strategy-or::before,
-.duplicate-strategy-or::after {
-  content: '';
-  flex: 1 1 0;
-  width: 1px;
-  background: hsl(var(--border));
+.duplicate-choice > .form-check-input {
+  flex: none;
+  margin: 0;
 }
 
-.duplicate-strategy-card {
-  position: relative;
-  display: flex;
-  min-height: 100%;
-  padding: 1.25rem;
-  border: 1px solid hsl(var(--border));
-  border-radius: .75rem;
-  background: hsl(var(--card));
-  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
-}
-
-@media (hover: hover) {
-  .duplicate-strategy-card:hover {
-    border-color: hsl(var(--muted-foreground));
-  }
-}
-
-.duplicate-strategy-card:focus-within {
-  box-shadow: 0 0 0 3px hsl(var(--ring) / .35);
-}
-
-.duplicate-strategy-card.is-selected {
-  border: 2px solid hsl(var(--primary));
-  background: hsl(var(--primary) / .08);
-  padding: calc(1.25rem - 1px);
-}
-
-.duplicate-strategy-card > input {
-  width: 1.1rem;
-  height: 1.1rem;
-  margin: .15rem .8rem 0 0;
-  flex: 0 0 auto;
-}
-
-.duplicate-strategy-body,
-.duplicate-consequence,
-.duplicate-example {
+.duplicate-sites {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
 }
 
-.duplicate-strategy-body {
-  min-width: 0;
-  width: 100%;
-  gap: 1rem;
+/* Like the sections under a file: rows of three squares, whatever the number of sites. */
+.duplicate-sites > .panel-choice {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.25rem;
 }
 
-.duplicate-strategy-title,
-.duplicate-strategy-markers {
+/* Taller than the search panel's choices, which the desktop shortens later in this file. */
+.duplicate-sites > .btn-group.panel-choice > .btn {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: .5rem;
-  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.375rem;
+  height: 5rem;
+  border-radius: 0.75rem;
 }
 
-.duplicate-strategy-title svg {
-  width: 1.25rem;
-  height: 1.25rem;
+.duplicate-note a,
+.duplicate-sites a {
+  color: hsl(var(--primary));
 }
 
-.duplicate-strategy-description,
-.duplicate-consequence span,
-.duplicate-example span {
-  color: hsl(var(--muted-foreground));
-}
-
-.duplicate-example {
-  gap: .2rem;
-  padding: .75rem;
-  border-radius: .5rem;
-  background: hsl(var(--secondary) / .5);
-}
-
-.duplicate-allowlist,
-.duplicate-outcome,
-.duplicate-preview {
-  padding: 1.25rem;
-  border: 1px solid hsl(var(--border));
-  border-radius: .75rem;
-  background: hsl(var(--card));
-}
-
-.duplicate-provider-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .65rem;
-  margin: 1rem 0;
-}
-
-.duplicate-provider-option {
-  display: inline-flex;
-  align-items: center;
-  gap: .5rem;
-  min-height: 2.75rem;
-  padding: .55rem .75rem;
-  border: 1px solid hsl(var(--border));
-  border-radius: .5rem;
-  background: hsl(var(--secondary) / .35);
-}
-
-.duplicate-provider-option:focus-within {
-  box-shadow: 0 0 0 3px hsl(var(--ring) / .35);
-}
-
-.duplicate-provider-option img {
-  width: 1.1rem;
-  height: 1.1rem;
+.duplicate-site-logo > img,
+.duplicate-site-logo > svg {
+  display: block;
+  width: 1.75rem;
+  height: 1.75rem;
   object-fit: contain;
 }
 
-.duplicate-removal-warning {
-  color: hsl(var(--foreground)) !important;
-  font-weight: 500;
+.duplicate-sites > .panel-choice > .btn > .truncate {
+  max-width: 100%;
 }
 
-.duplicate-outcome ul {
-  list-style: none;
-  padding: 0;
-  margin: .75rem 0 0;
-}
-
-.duplicate-outcome li {
-  display: flex;
-  align-items: flex-start;
-  gap: .55rem;
-  margin-top: .55rem;
-}
-
-.duplicate-outcome li svg {
-  width: 1rem;
-  height: 1rem;
-  margin-top: .2rem;
-  color: hsl(var(--primary));
-  flex: 0 0 auto;
-}
-
-.duplicate-preview-counts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: .65rem 1.25rem;
-  margin: 1rem 0;
-}
-
-.duplicate-preview-counts > div {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: center;
-  gap: .55rem;
-}
-
-.duplicate-preview-counts svg {
-  width: 1rem;
-  height: 1rem;
-  color: hsl(var(--muted-foreground));
-}
-
-.duplicate-preview-counts dt {
-  color: hsl(var(--muted-foreground));
-}
-
-.duplicate-preview-counts dd {
-  margin: 0;
-  font-weight: 600;
-}
-
-.duplicate-no-changes {
-  margin: 1rem 0 0;
-  color: hsl(var(--muted-foreground));
-}
-
+.duplicate-status,
 .duplicate-error {
   display: flex;
-  align-items: flex-start;
-  gap: .65rem;
-  padding: .8rem;
-  margin-top: 1rem;
-  border-radius: .5rem;
-  background: hsl(var(--destructive) / .12);
-  color: hsl(var(--destructive));
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 0.875rem;
 }
 
+.duplicate-status svg,
 .duplicate-error svg {
   width: 1rem;
   height: 1rem;
-  margin-top: .2rem;
-  flex: 0 0 auto;
+  flex: none;
 }
 
-.duplicate-preview-trigger,
-.duplicate-preview-actions {
-  justify-content: flex-end;
+.duplicate-error {
+  padding: 0.75rem;
+  border-radius: 0.75rem;
+  background: hsl(var(--destructive) / 0.12);
+  color: hsl(var(--destructive));
 }
 
-@media (max-width: 767px) {
-  .duplicate-strategy-grid {
-    grid-template-columns: 1fr;
-  }
+/* A row another page linked to lights up once, so the eye lands on it. */
+.settings-row-asked {
+  animation: settings-row-asked 2s ease-out;
+}
 
-  .duplicate-strategy-or {
-    flex-direction: row;
-  }
-
-  .duplicate-strategy-or::before,
-  .duplicate-strategy-or::after {
-    width: auto;
-    height: 1px;
-  }
-
-  .duplicate-preview-counts {
-    grid-template-columns: 1fr;
+@keyframes settings-row-asked {
+  from {
+    background-color: hsl(var(--primary) / 0.25);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .duplicate-strategy-card {
-    transition: none;
+  .settings-row-asked {
+    animation: none;
   }
 }
 
@@ -5678,30 +5471,6 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
   :root .phone-actions .file-detail-main-action:hover {
     border-radius: 1.25rem;
   }
-}
-
-/* Matching images: the two strategies are panels and their example a
-   quieter tile inside. */
-:root :is(.duplicate-strategy-card, .duplicate-allowlist, .duplicate-outcome, .duplicate-preview) {
-  border-color: hsl(var(--section));
-  border-radius: 1.5rem;
-  background: hsl(var(--section));
-}
-
-@media (hover: hover) {
-  :root .duplicate-strategy-card:hover {
-    border-color: hsl(var(--muted));
-  }
-}
-
-:root .duplicate-strategy-card.is-selected {
-  border-color: hsl(var(--primary));
-  background: hsl(var(--primary) / 0.12);
-}
-
-:root .duplicate-example {
-  border-radius: 1rem;
-  background: hsl(var(--muted));
 }
 
 /* A site card (Sources dialog, booru suggestions) is its own fill, edged

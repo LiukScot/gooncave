@@ -21,6 +21,32 @@ impl Default for Job {
     }
 }
 
+/// Gives each set of copies a scan found the earliest Library date among them, so a copy that
+/// arrived later does not show as new under Newest. Content added again on purpose (`raised_at`)
+/// keeps its own date.
+pub(super) fn date_copies(c: &Connection, groups: &[Value]) -> Result<()> {
+    for group in groups {
+        let ids = group["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|file| file["id"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        for id in &ids {
+            let raised: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM files f JOIN files r ON r.sha256 = f.sha256
+                 WHERE f.id = ?1 AND r.raised_at IS NOT NULL)",
+                [id],
+                |r| r.get(0),
+            )?;
+            if !raised {
+                crate::duplicate_policy::keep_oldest_place(c, id, &ids)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn now() -> String {
     iso_millis(std::time::SystemTime::now())
 }
@@ -89,7 +115,13 @@ pub(super) async fn start(State(db): State<Database>, body: Bytes) -> Result<Jso
             _ if flag.load(Ordering::Relaxed) => {
                 job.update(json!({"status":"error","error":"Scan cancelled"}))
             }
-            Ok(result) => job.update(json!({"status":"done","result":result,"error":null})),
+            Ok(result) => {
+                let groups = result["groups"].as_array().cloned().unwrap_or_default();
+                if let Err(error) = worker.call(move |c| date_copies(c, &groups)).await {
+                    eprintln!("[developer] The copies the duplicate scan found kept their own Library dates: {error}");
+                }
+                job.update(json!({"status":"done","result":result,"error":null}))
+            }
             Err(error) => {
                 eprintln!("Duplicate scan failed: {error}");
                 job.update(json!({"status":"error","error":error.to_string()}));
@@ -107,7 +139,7 @@ pub(super) async fn start(State(db): State<Database>, body: Bytes) -> Result<Jso
 pub(super) async fn status(State(db): State<Database>) -> Result<Json<Value>> {
     let mut state = db.duplicates.snapshot();
     if state["status"] == "done" {
-        let stamp = db.call(|c| Ok(library_stamp(c)?)).await?;
+        let stamp = db.call(|c| library_stamp(c)).await?;
         state["stale"] = json!(state["result"]["libraryStamp"] != stamp.as_str());
     }
     Ok(Json(state))

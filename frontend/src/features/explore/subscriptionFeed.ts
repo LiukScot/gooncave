@@ -49,12 +49,17 @@ export const subscriptionReasons = (
   ];
 };
 
-/** Feed pages one load may read: a page may wait for the sites while it reads older posts. */
+/**
+ * Feed pages one load may read once it has a post: a page may wait for the sites while it reads
+ * older posts.
+ */
 const MAX_PAGES_PER_LOAD = 3;
 
 /**
- * Reads feed pages until `target` posts pass `keep`, the feed ends, or
- * MAX_PAGES_PER_LOAD pages were read. `newestAt` comes from the first page read.
+ * Reads feed pages until `target` posts pass `keep`, the feed ends, or MAX_PAGES_PER_LOAD pages
+ * were read. A load with no post yet reads on until it finds one, the feed ends or `signal`
+ * aborts: Unread only may have to read many pages of read posts, and an empty load shows nothing.
+ * `newestAt` comes from the first page read.
  */
 export const collectSubscriptionPosts = async (options: {
   cursor: string | null;
@@ -70,7 +75,10 @@ export const collectSubscriptionPosts = async (options: {
   let hasMore = true;
   for (
     let pages = 0;
-    pages < MAX_PAGES_PER_LOAD && posts.length < options.target && hasMore;
+    (pages < MAX_PAGES_PER_LOAD || posts.length === 0) &&
+      posts.length < options.target &&
+      hasMore &&
+      !options.signal.aborted;
     pages += 1
   ) {
     let page: SubscriptionPage;

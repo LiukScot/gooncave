@@ -92,7 +92,10 @@ a JPEG poster and a silent preview of up to 120 frames. Desktop encodes
 VP9 WebM and iPhone encodes H.264 MP4. A GIF whose original comes back to the
 device gets only the poster, so opening it does not wait for the conversion;
 its tile, or a later scan, makes the missing preview from the original.
-Gallery and Explore attach the preview
+An original that comes back keeps the size, image hash and thumbnail its file
+already had, so opening it does not decode the picture again; a missing or
+weaker thumbnail is made from the original.
+Library and Explore attach the preview
 near the viewport. The poster stays available for reduced motion and when
 the video cannot play. Video files get a still frame chosen near the middle.
 Photos are rotated by their EXIF orientation. The image hash is an 8×8
@@ -113,9 +116,19 @@ the same size, can also match within the wider site-preview tolerance.
 
 The scan reads each file from disk, so it leaves out files whose original is
 not on the device. On a device that does not keep every file (the iPhone by
-default) Settings → Matching images says so; the chosen option still applies
-to the whole library, a device that keeps every file finds the copies, and its
-result reaches the others by sync.
+default) Settings → Matching images links to **Keep every file** in Backup &
+sync; the chosen option still applies to the whole library, a device that keeps
+every file finds the copies, and its result reaches the others by sync.
+
+On that page, **Match by thumbnail** (`duplicates.thumbnails`, after a
+warning) lets the scan read the thumbnail of a picture whose original
+is not on the device. A device that keeps every file compares the originals,
+so there the switch is greyed out with the reason and a link to Backup & sync. A thumbnail signature is cached apart from the
+original's, and a pair with a thumbnail matches only within the site-preview
+tolerance. Videos stay out: one frame cannot tell two clips apart. The library
+stacks these copies, but the policy leaves their group unchanged and counts it
+in the run's `needsAttention`, because a thumbnail is not sure enough to delete a
+file or a favorite for.
 
 A confirmed policy keeps the largest file of each group, points the kept
 favorites at it, removes favorites on other sites with `preferred_only`, and
@@ -193,7 +206,7 @@ allowlist is enabled.
 | `GET/PUT /settings/extra` | Existing boolean settings and `maxGridColumns`, an integer from 0 through 12; PUT is a partial update |
 | `GET/PUT /settings/shortcuts` | `{ "bindings": { "action": "key" } }`; at most 64 entries, names and keys from 1 through 32 characters |
 | `GET/PUT /settings/blacklist` | `tags` (at most 500 strings, each from 1 through 100 characters), `applyToExplore`, `applyToGallery`, `applyToSubscriptions` (off by default, also for a setting saved without it); PUT is a partial update |
-| `GET /files` | `{ files, total }` with `folderId`, `mediaType`, `location` (`LOCAL` for originals on this device, or `REMOTE`), `limit` (1–1000), `offset` and `sort` (`mtime_desc`, `mtime_asc`, `rated`, `random` with an optional `seed`; default newest import first). `mtime_*` and the ties of `rated` follow `gallery_at`, the date the content first entered the library, or the last time it was uploaded or shared again, which is the same on every device. `tags` supports required terms, `~` alternatives, `-` exclusions, `score:` (or `stars:`) comparisons, `parent:any` and `pool:any`; at most 60 terms and 16 KiB |
+| `GET /files` | `{ files, total }` with `folderId`, `mediaType`, `location` (`LOCAL` for originals on this device, or `REMOTE`), `limit` (1–1000), `offset` and `sort` (`mtime_desc`, `mtime_asc`, `rated`, `random` with an optional `seed`; default newest import first). `mtime_*` and the ties of `rated` follow `gallery_at`, the date the content first entered the library or was first made a favorite, whichever is older, or the last time it was uploaded or shared again, which is the same on every device. Each duplicate scan gives the copies it finds the oldest date among them, except content uploaded or shared again, so a copy from another site is not shown as new. `tags` supports required terms, `~` alternatives, `-` exclusions, `score:` (or `stars:`) comparisons, `parent:any` and `pool:any`; at most 60 terms and 16 KiB |
 | `DELETE /files/{id}` | Deletes the file from disk, its row, read marks and an unshared thumbnail |
 | `POST /files/{id}/star` | `{ "value": 1 }` gives a star, `-1` takes one back; one change per file every 24 hours, never below 0. A refused change returns HTTP 409 with the current `stars` and `nextStarAt`. Stars are stored in `file_votes`, the name synced devices share |
 | `GET /files/{id}/tags` | Stored tags minus removals, derived implied tags and favorite source links |
@@ -214,8 +227,8 @@ allowlist is enabled.
 | `GET /library/version` | `{ version }`: a number that changes on every write to what the gallery shows (files, tags, stars, favorites, relations, trash, folders), from any job, sync or screen. Only a change means something; the gallery polls it every 3 seconds and refetches its files when it moves |
 | `GET /library/progress` | `{ scanning, files, found, waiting }`: whether a library scan runs, files in the library, media files the latest walk found on disk, and synced or imported records still waiting for their file |
 | `POST /folders/{id}/uploads` | Multipart upload, at most 500 MiB. A taken name is saved as `name (2).ext`, `name (3).ext`…, and a name longer than 255 bytes is shortened to fit. Each file is refused when its type is unsupported or its bytes do not match its extension. Up to four files are processed at once; `rejected` is not in upload order |
-| `POST /read-marks`, `DELETE /read-marks?scope=` | Scope `file`, `post` or `opened` (a file opened in the Gallery); 1–500 keys of 1–256 characters. For `post`, optional `posts` maps a key to the post Explore showed; the core keeps its own fields (no tags), and a copy that is not that post is left out of History |
-| `GET /read-marks/history?sites=&cursor=&limit=` | Read posts that have a saved copy and files opened in the Gallery (`siteId` `library`), newest first: `{posts, nextCursor}`; `limit` 1–100, default 40; posts of deleted sites are skipped |
+| `POST /read-marks`, `DELETE /read-marks?scope=` | Scope `file`, `post` or `opened` (a file opened in the Library); 1–500 keys of 1–256 characters. For `post`, optional `posts` maps a key to the post Explore showed; the core keeps its own fields (no tags), and a copy that is not that post is left out of History |
+| `GET /read-marks/history?sites=&cursor=&limit=` | Read posts that have a saved copy and files opened in the Library (`siteId` `library`), newest first: `{posts, nextCursor}`; `limit` 1–100, default 40; posts of deleted sites are skipped |
 | `GET /tags/suggest` | `{ suggestions: [{ tag, files }] }`; normalised `q`, `limit` 1–50 (default 10), `scope=library` or `vocabulary`. Library suggestions count active files, exclude removed tags and rank prefix matches first |
 | `GET/POST /tags/database` | Import state, previous successful import time and recovery message; POST queues a background refresh |
 | `GET/POST /booru-sites`, `PUT/DELETE /booru-sites/{id}` | Manage up to 32 public sites; responses expose only whether API keys and sessions are saved. `DELETE` also removes the library posts linked to the site; `?downloaded=keep` (default) keeps files downloaded on this device, `?downloaded=delete` deletes them |
@@ -239,12 +252,13 @@ allowlist is enabled.
 | `PUT/POST /settings/subscriptions/tags` | Replace searches (`tags`) with PUT, or add one entry with POST: a normalized tag (`tag`) or a search kept as typed (`search`); up to 500 searches of 100 characters. POST answers `tags` and `artists`. A single plain name (no spaces, `~`, `-` or `:`) that is an artist is followed as an artist, as `POST /settings/subscriptions/artists` does: it is an `artist` in `tag_categories`, an `artist` tag of a library file, or sent with `artist: true`. Every other entry is a saved search. Tags are never watched on FurAffinity |
 | `POST/DELETE /settings/subscriptions/artists` | Follow/unfollow an artist (`artist`) in GoonCave's list and return the full settings response at once, with an empty `artistErrors`; the sync to each enabled FurAffinity account (watch/unwatch, confirmed by rereading the artist page) starts after the answer, and several changes made while one sync waits share it. Artists also run as searches on the other sites. The sync runs on `GET /settings/subscriptions`, after these calls and in every refresh: a change on FurAffinity since the last sync is copied into the list, a change in GoonCave is copied to FurAffinity, and the first sync only imports. A failed account keeps the change and retries on the next sync. An artist FurAffinity does not know (HTTP 400, "This user cannot be found.") moves from the artists to the saved searches, so the boorus keep searching it; it is no sync error |
 | `GET/POST/DELETE /settings/subscriptions/pools` | Followed pools of existing sites: `siteId`, `siteName`, `poolId`, `name`, `postCount`, `coverUrl`. POST/DELETE take `siteId` and `poolId`; POST reads the name, page count and first-page preview from the site (e621 and Danbooru only); up to 500 pools. Synced between devices |
-| `GET /explore/subscriptions` | The saved feed, newest first: `sites`, opaque `cursor`, `limit` 1–100, `unread=1` to leave out read posts; returns `posts`, `hasMore`, `nextCursor`, `newestAt` (sort date of the first post, seconds) and `siteErrors`. Without a cursor it starts at the newest post, reads searches never read and starts a sync in the background |
+| `GET /explore/subscriptions` | The saved feed, newest first: `sites`, opaque `cursor`, `limit` 1–100, `unread=1` to leave out read posts; returns `posts`, `hasMore`, `nextCursor`, `newestAt` (sort date of the first post, seconds) and `siteErrors`. Without a cursor it starts at the newest post and reads searches never read; when the saved posts do not fill the page, it syncs the searches not read in the last five minutes before reading older posts, and once the page is ready it starts that sync in the background |
 | `GET /explore/subscriptions/new` | `after` (a feed's `newestAt`), `sites`, `unread=1`; returns `count`, the saved posts newer than `after` |
-| `GET /explore/subscriptions/progress` | `read` and `total`: the searches the running feed sync has read and has to read, both null when no sync runs. The feed shows them as a progress bar while its first page waits |
-| `POST /duplicates/scan/start`, `GET /duplicates/scan/status`, `POST /duplicates/scan/cancel` | Background scan for visual copies. Files of one media type whose shapes are within 3% are compared; copies at different resolutions use the site-preview tolerance, and the duplicate policy keeps the largest. Optional `mediaType`, `pixelThreshold` (0–1, default 0.0005; mean difference, and no single sample may differ by more than 10 of 255 levels), `sampleSize` (8–256), `videoFrames` (1–8), `maxComparisons` (1–100000). A running scan answers `busy` |
+| `GET /explore/subscriptions/progress` | `read` and `total`: the searches the running feed sync has read and has to read, and `sites`: the names of the sites it reads; all null when no sync runs. `total` is 0 while a feed page reads older posts of `sites`. `slowSites`: the sites whose searches take more than twice their usual time on this device; `slowConnection`: every site measured, two at least, is that slow. The feed names the sites and shows the count as a progress bar while its first page waits, and names them under Show more while it reads older posts |
+| `POST /duplicates/scan/start`, `GET /duplicates/scan/status`, `POST /duplicates/scan/cancel` | Background scan for visual copies. Files of one media type whose shapes are within 3% are compared; copies at different resolutions use the site-preview tolerance, and the duplicate policy keeps the largest. Optional `mediaType`, `pixelThreshold` (0–1, default 0.0005; mean difference, and no single sample may differ by more than 10 of 255 levels; two files of one size also match up to a mean of 0.01, the difference between two encodings of one picture), `sampleSize` (8–256), `videoFrames` (1–8), `maxComparisons` (1–100000). A running scan answers `busy` |
 | `GET /duplicates/favorites/recheck` | `{running, percent}`: whether the one-time repair of favorite links is running and how many of the files it must settle are settled (0 to 100, kept in `favorite_link_checks`, so it survives a restart). The core starts it at launch until it has run to the end (recorded in `meta` as `favorite_links.checked`). For each library image linked from more than one post it downloads every post's preview and removes the links whose picture is not the file's (same test as `/explore/gallery-matches`). Only posts of the file's exact width and height are judged; others stay, and a file where no linked post matches keeps all its links. Posts a site would not show are tried again after 30 minutes; after 4 rounds the repair is recorded as done anyway. A stop part way resumes on the next launch, skipping settled files. It starts a file only after the app has made no request for 3 seconds, so screens the person opens are not queued behind its downloads. After each round a full favorites sync starts, so posts that lost their link are downloaded again. Posts of sites read through the browser engine (FurAffinity, Gelbooru) and GIF or video posts are left alone. A picture counts as the same when its sample matches the file with no sharp difference. Migrations `0029` and `0030` clear earlier checks so the repair runs again. |
 | `GET/PUT /duplicates/settings` | Saved policy; PUT accepts only `{ "enabled": false }` |
+| `GET/PUT /duplicates/thumbnails` | `{ "enabled": bool }`: whether scans read the thumbnail of a picture whose original is not on this device |
 | `GET /sync/settings`, `PUT /sync/settings`, `DELETE /sync/settings` | Read, connect or disconnect the WebDAV folder: `{ url, username, hasPassword }`. `PUT` takes `{ url, username, password? }`, checks the folder before saving and, when `password` is left out, keeps the saved password if the address stays on the same server (scheme, host and port). The password is never returned |
 | `GET /backup`, `POST /backup` | Download the backup file (`application/gzip`), or import one as the multipart field `file`: `{ applied, waiting }`, where `waiting` counts records whose file this device lacks. HTTP 400 for a damaged file or one from a newer GoonCave |
 | `POST /backup/old-database` | Multipart fields `username` and `file`, a copy of an old server's SQLite database. Imports that account like a backup: `{ applied, waiting }`. HTTP 400 when the file is not a GoonCave database, its version is unknown or the account is missing |
@@ -323,7 +337,7 @@ shows an error and does not block the remaining files; turn tagging off and
 on to retry. Videos of a format the device cannot open
 (`media::unreadable_extensions`; WebM, MKV, AVI, WMV and FLV on iPhone) are not
 failures: they are left out of the counts and wait until sync brings results
-from a device that can open them. The same list tells the Gallery, as
+from a device that can open them. The same list tells the Library, as
 `unreadable`, which videos get no preview from their own frames.
 After 100 file failures the job stops. Restarting resumes an
 enabled job and skips completed files. New files enter after the library scan.
@@ -518,7 +532,7 @@ device, without the trash.
 Adding or removing a favorite during sync takes precedence over a previously
 read remote page. Cancel sync keeps completed imports. Closing the app cancels the import and
 cleans unfinished temporary downloads. Run Sync favorites again to continue;
-existing copies are skipped. The Gallery's Sync favorites button starts the
+existing copies are skipped. The Library's Sync favorites button starts the
 same sync as Accounts.
 
 Sites with Automatic sync on sync while the core runs: a full sync 30 seconds
@@ -651,8 +665,14 @@ The feed is saved on this device, not synced and not in backups (ADR 0005). A
 sync reads each search newest first until it reaches the newest post it saved
 before, with no limit per search or per site, eight searches at a time: four at
 once on Danbooru, two on every other site. It runs when the app starts, every
-15 minutes, and in the background when the feed opens; a search synced in the
-last minute is skipped. The first sync of a search, after installing or after
+15 minutes, and in the background once the feed's first page is ready; a search
+synced in the last five minutes is skipped. A first page the saved posts do not
+fill waits for that sync before it reads older posts, so new posts come first.
+Each run moves a site's usual search time, kept on this device, a fifth of the
+way towards the middle time of its searches; the feed says a site, or the
+connection when every site is, answers slower than usual. A run the iPhone froze
+in the background measures the freeze, so it neither warns nor moves the usual
+time. The first sync of a search, after installing or after
 following it, reads one page. Adding a search keeps
 the posts saved before; removing one, or changing the site's address or engine,
 deletes the site's saved posts and reads it again from its newest posts, because
@@ -676,7 +696,9 @@ the file is replaced. So a post never shows a date later than the post above it
 from the same search; a post read again keeps the date it was saved with.
 
 The Subscriptions page always opens at the newest posts. Show more reads up to
-three feed pages. While it is open, the page asks every 30 seconds how many
+three feed pages; while it has found no post to show, as with Unread only past
+posts already read, it reads on until it finds one, the feed ends or the page
+is left. While it is open, the page asks every 30 seconds how many
 newer posts were saved and offers to show them. List restoration within an open
 app retains the existing scroll position and cards. Favoriting a post updates
 its saved copy. Settings filters searches by the sites where the feed has saved

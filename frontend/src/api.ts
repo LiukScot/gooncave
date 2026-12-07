@@ -359,7 +359,19 @@ export const api = {
       headers: jsonHeaders,
       body: JSON.stringify({ value: 1 })
     });
-    return handle<FileStarResponse>(res);
+    // A refusal also says the file's stars and when the next one can come.
+    const refused =
+      res.status === 409
+        ? ((await res.clone().json().catch(() => null)) as { stars?: unknown; nextStarAt?: unknown } | null)
+        : null;
+    try {
+      return await handle<FileStarResponse>(res);
+    } catch (error) {
+      if (typeof refused?.stars === 'number' && (typeof refused.nextStarAt === 'string' || refused.nextStarAt === null)) {
+        Object.assign(error as Error, { star: { stars: refused.stars, nextStarAt: refused.nextStarAt } });
+      }
+      throw error;
+    }
   },
   runProvider: async (fileId: string, provider: 'saucenao' | 'fluffle') => {
     const res = await apiFetch(

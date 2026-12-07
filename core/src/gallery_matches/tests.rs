@@ -138,6 +138,12 @@ async fn marks_posts_whose_picture_is_a_favorite_and_ignores_unsigned_links() {
         ["fixture:1"]
     );
     server.abort();
+    let _ = server.await;
+    assert_eq!(
+        matching_keys(&db, &t, posts()).await.unwrap(),
+        ["fixture:1"],
+        "a post compared before is not downloaded again"
+    );
 
     let too_many = json!({"posts": (0..=MAX_POSTS).map(|i| json!({"key": format!("k{i}"), "matchPreviewUrl": same, "width": 1, "height": 1, "fileExt": null})).collect::<Vec<_>>()});
     let refused = route(State(db.clone()), Bytes::from(too_many.to_string())).await;

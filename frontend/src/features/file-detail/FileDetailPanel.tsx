@@ -206,7 +206,7 @@ export function FileDetailPanel(props: Props): React.ReactElement {
     <OverlayButton
       icon={ChevronLeft}
       className="file-detail-overlay-back"
-      label={openedFromHistory ? 'Back to History' : 'Back to gallery'}
+      label={openedFromHistory ? 'Back to History' : 'Back to library'}
       onClick={onClose}
     />
   );
@@ -328,7 +328,7 @@ export function FileDetailPanel(props: Props): React.ReactElement {
       {starUndo && mediaFullscreen ? starUndo : null}
       {starUndo && !mediaFullscreen ? createPortal(starUndo, document.body) : null}
       {mediaFullscreen ? null : (
-        <WindowBarBack label={openedFromHistory ? 'Back to History' : 'Back to gallery'} onClick={onClose} />
+        <WindowBarBack label={openedFromHistory ? 'Back to History' : 'Back to library'} onClick={onClose} />
       )}
       {/* Outside the track: a per-panel control would travel with the swipe,
           and the neighbour's copy would slide in beside it. */}

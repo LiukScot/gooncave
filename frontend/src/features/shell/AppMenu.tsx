@@ -22,8 +22,8 @@ type MenuItem = {
 };
 
 const TOP_ITEMS: MenuItem[] = [
+  { label: 'Library', icon: Images, to: '/app/gallery' },
   { label: 'Explore', icon: Compass, to: '/app/explore' },
-  { label: 'Gallery', icon: Images, to: '/app/gallery' },
   { label: 'Subscriptions', icon: Rss, to: '/app/explore', feed: 'subscribed' },
   { label: 'History', icon: History, to: '/app/explore', feed: 'history' }
 ];
