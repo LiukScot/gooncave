@@ -481,6 +481,8 @@ async fn an_opening_reading_older_posts_names_the_sites() {
         progress(State(db.clone())).await.0,
         json!({"read": 0, "total": 0, "sites": ["Fixture"], "slowSites": [], "slowConnection": false})
     );
+    // The progress is set just before the page is asked for.
+    assert!(eventually(|| requests.lock().unwrap().len() > before).await);
     assert_eq!(requests.lock().unwrap()[before..], ["fox page=b61"]);
     gate.notify_one();
     let shown = opening.await.unwrap().unwrap();
