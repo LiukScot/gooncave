@@ -76,6 +76,29 @@ export const taggingStatusSchema = z.object({
   state: z.enum(['idle', 'starting', 'downloading', 'loading', 'tagging', 'ready', 'failed'])
 });
 
+const qualityCopySchema = z.object({
+  width: z.number().int().nonnegative(), height: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(), extension: z.string().max(20)
+}).nullable();
+
+export const bestQualityStatusSchema = z.object({
+  enabled: z.boolean(),
+  state: z.enum(['idle', 'waiting', 'checking']),
+  nextRoundAt: z.number().int().nullable(),
+  errors: z.number().int().nonnegative(),
+  pictures: z.number().int().nonnegative(),
+  compared: z.number().int().nonnegative(),
+  outcomes: z.object({
+    replaced: z.number().int().nonnegative(), 'not-better': z.number().int().nonnegative(),
+    'other-picture': z.number().int().nonnegative(), unavailable: z.number().int().nonnegative()
+  }),
+  recent: z.array(z.object({
+    replacedAt: z.string(), provider: z.string().nullable(), fileId: z.string().nullable(),
+    before: qualityCopySchema, after: qualityCopySchema
+  })).max(10)
+});
+export type BestQualityStatus = z.infer<typeof bestQualityStatusSchema>;
+
 export const deviceProfileSchema = z.object({
   id: z.string().min(1),
   username: z.string(),
@@ -160,6 +183,8 @@ export type ExtraSettings = {
   pullFullscreen: boolean;
   /** Fullscreen also shows the More actions button, with every action in its menu. */
   fullscreenActions: boolean;
+  /** Replaces a library picture with a better copy of it found on a site. */
+  keepBestQuality: boolean;
   maxGridColumns: number;
   /** How far a double tap on either side of a video jumps: 5, 10, 15 or 30. */
   videoSkipSeconds: number;
@@ -185,6 +210,7 @@ export const EXTRA_SETTINGS_DEFAULTS: ExtraSettings = {
   doubleTap: 'zoom',
   pullFullscreen: true,
   fullscreenActions: true,
+  keepBestQuality: false,
   maxGridColumns: 0,
   videoSkipSeconds: 10,
   cacheLimitGb: 3
@@ -650,11 +676,6 @@ export type ExplorePost = {
   poolIds: string[] | null;
 };
 
-/** A post plus the library file holding it, when this account saved it. */
-export type LibraryAwarePost = ExplorePost & {
-  localFileId: string | null;
-};
-
 /** One pool the open post is a page of, with the pages either side of it. */
 export type PoolNavigator = {
   poolId: string;
@@ -669,7 +690,7 @@ export type PoolNavigator = {
   nextId: string | null;
 };
 
-export type PoolPagePost = LibraryAwarePost & { position: number };
+export type PoolPagePost = ExplorePost & { position: number };
 
 export type PoolPage = {
   poolId: string;
@@ -691,8 +712,6 @@ export type PoolPage = {
 export type RelatedPost = ExplorePost & {
   isParent: boolean;
   isCurrent: boolean;
-  /** The library file holding this post, when it was already saved. */
-  localFileId: string | null;
 };
 
 /** One site failing must not blank the page, so failures travel beside results. */
@@ -703,6 +722,11 @@ export type ExploreSiteError = {
   /** `SITE_OFFLINE` when the site is down rather than refusing the account. */
   code?: string | null;
 };
+
+/** How many posts a search finds on each site it runs on; null where the site gives no total. */
+export const exploreTotalsSchema = z.object({
+  totals: z.record(z.string(), z.number().int().nonnegative().nullable())
+});
 
 export type ExploreSearchResponse = {
   posts: ExplorePost[];

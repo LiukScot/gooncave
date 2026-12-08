@@ -222,6 +222,11 @@ fn settings(c: &Connection) -> Result<Settings> {
     })
 }
 
+/// Whether this device uploads its originals to the sync folder.
+pub(crate) fn uploads(c: &Connection) -> Result<bool> {
+    Ok(settings(c)?.upload)
+}
+
 /// SQL that is true for a row of `files f` this device keeps whatever the setting.
 const KEPT: &str = "f.sha256 IN (SELECT sha256 FROM kept_files)";
 

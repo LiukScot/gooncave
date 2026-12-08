@@ -2,7 +2,7 @@ import { useCallback, useEffect } from 'react';
 
 import { useOpenPostLink } from './useOpenPostLink';
 
-import type { LibraryAwarePost } from '@/api';
+import type { ExplorePost } from '@/api';
 import { TAG_SEARCH_DELAY_MS } from '@/features/library/tagInputTokens';
 
 /**
@@ -22,7 +22,7 @@ export function useTagSearchBox({
   query: string;
   setInput: (value: string) => void;
   setQuery: (value: string) => void;
-  openPost: (post: LibraryAwarePost) => void;
+  openPost: (post: ExplorePost) => void;
 }): (value: string) => void {
   const openPostLink = useOpenPostLink(openPost);
   const apply = useCallback(

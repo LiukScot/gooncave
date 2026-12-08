@@ -239,8 +239,8 @@ describe('useExploreSequence', () => {
 
     act(() => sequence?.goRelative(1));
     expect(fetchPost).toHaveBeenCalledTimes(1);
-    await act(async () => finishLoad?.({ post: { ...next, localFileId: null } }));
-    expect(selected).toEqual({ ...next, localFileId: null });
+    await act(async () => finishLoad?.({ post: { ...next, libraryFileId: null } }));
+    expect(selected).toEqual({ ...next, libraryFileId: null });
   });
 
   it('asks nothing for a pool page already in hand and steps straight to it', async () => {
@@ -276,7 +276,7 @@ describe('useExploreSequence', () => {
 
   it('retries a pool page when its early request failed', async () => {
     const first = post('1');
-    const next = { ...post('2'), localFileId: null };
+    const next = { ...post('2'), libraryFileId: null };
     const fetchPost = vi.spyOn(api, 'explorePost')
       .mockRejectedValueOnce(new Error('Temporary failure'))
       .mockResolvedValueOnce({ post: next });

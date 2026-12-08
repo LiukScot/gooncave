@@ -7,20 +7,7 @@ pub(super) async fn search(
     Query(q): Query<QueryMap>,
 ) -> Result<Json<Value>> {
     let s = options(&q)?;
-    let wanted = query_text(&q, "sites", 2000)?.map(|v| {
-        v.split(|c: char| c == ',' || c.is_whitespace())
-            .collect::<HashSet<_>>()
-    });
-    let sites: Vec<_> = boorus::sites(&db)
-        .await?
-        .into_iter()
-        .filter(|site| {
-            site.enabled
-                && wanted.as_ref().is_none_or(|w| w.contains(site.id.as_str()))
-                && (!matches!(site.engine.as_str(), "furaffinity" | "shimmie") || s.sort == "new")
-                && (site.engine != "furaffinity" || s.tags.is_empty())
-        })
-        .collect();
+    let sites = searched_sites(&db, &q, &s).await?;
     let ids: Vec<_> = sites.iter().map(|s| s.id.clone()).collect();
     let mut jobs = JoinSet::new();
     let slots = Arc::new(Semaphore::new(4));
@@ -64,6 +51,60 @@ pub(super) async fn search(
         });
     }
     Ok(Json(json!({"posts":posts,"siteErrors":errors,"sites":ids})))
+}
+/// The enabled sites of `q`'s `sites` (all when absent) that can run `s`.
+async fn searched_sites(db: &Database, q: &QueryMap, s: &Search) -> Result<Vec<Site>> {
+    let wanted = query_text(q, "sites", 2000)?.map(|v| {
+        v.split(|c: char| c == ',' || c.is_whitespace())
+            .collect::<HashSet<_>>()
+    });
+    Ok(boorus::sites(db)
+        .await?
+        .into_iter()
+        .filter(|site| {
+            site.enabled
+                && wanted.as_ref().is_none_or(|w| w.contains(site.id.as_str()))
+                && (!matches!(site.engine.as_str(), "furaffinity" | "shimmie") || s.sort == "new")
+                && (site.engine != "furaffinity" || s.tags.is_empty())
+        })
+        .collect())
+}
+/// How many posts the search finds on each site it runs on: a number, or null where the site
+/// gives none or could not answer. Asked beside the first page, so it never delays it.
+pub(super) async fn totals(
+    State(db): State<Database>,
+    Query(q): Query<QueryMap>,
+) -> Result<Json<Value>> {
+    let s = options(&q)?;
+    let mut jobs = JoinSet::new();
+    let slots = Arc::new(Semaphore::new(4));
+    for site in searched_sites(&db, &q, &s).await? {
+        let (s, slots, db) = (s.clone(), slots.clone(), db.clone());
+        jobs.spawn(async move {
+            let _slot = slots.acquire().await.expect("owned semaphore");
+            let key = format!("total:{}:{s:?}", site.id);
+            let (t, held) = (Transport::default(), site.clone());
+            let found = cache::remember(
+                &db,
+                &key,
+                Keep::Revalidate(cache::HOUR),
+                move || async move { Ok(json!(booru_engines::total(&t, &held, &s).await?)) },
+            )
+            .await;
+            (site, found)
+        });
+    }
+    let mut totals = serde_json::Map::new();
+    while let Some(job) = jobs.join_next().await {
+        let (site, found) =
+            job.map_err(|_| booru_http::remote("The count was interrupted. Try again."))?;
+        let total = found.unwrap_or_else(|e| {
+            eprintln!("[developer] {} could not count the search: {e}", site.name);
+            Value::Null
+        });
+        totals.insert(site.id, total);
+    }
+    Ok(Json(json!({ "totals": totals })))
 }
 pub(super) async fn single(
     State(db): State<Database>,

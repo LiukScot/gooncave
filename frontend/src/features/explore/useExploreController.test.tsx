@@ -183,6 +183,7 @@ beforeEach(() => {
     '/settings/subscriptions/pools': () => ({ pools: [] }),
     '/duplicates/settings': () => ({ enabled: false, style: null, preferredProviders: [] }),
     '/explore/posts': () => ({ posts: [post('1')], siteErrors: [], sites: ['site'] }),
+    '/explore/totals': () => ({ totals: { site: 51_234 } }),
     '/explore/vote': () => ({ ok: true }),
     '/explore/favorite': () => ({ ok: true, fileId: null, voteError: null }),
     '/explore/unfavorite': () => ({ ok: true, removedLocalFile: false }),
@@ -212,6 +213,13 @@ afterEach(() => {
 });
 
 describe('search results', () => {
+  it('counts the posts the search finds on its sites, not the ones loaded', async () => {
+    await open();
+    await waitFor(() => controller.countLabel !== undefined);
+    expect(controller.countLabel).toBe(`${(51_234).toLocaleString()} posts`);
+    expect(callsTo('/explore/totals')[0].query.get('sites')).toBe('site');
+  });
+
   it('appends the next page without repeats or blacklisted posts', async () => {
     answers['/settings/blacklist'] = () => ({ ...BLACKLIST_DEFAULTS, tags: ['gore'] });
     answers['/explore/posts'] = ({ query }) => ({

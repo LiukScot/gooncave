@@ -40,6 +40,7 @@ pub(super) fn apply(
         "relation" => relation(&r),
         "read_file" => read_mark(&r, "file"),
         "opened_file" => read_mark(&r, "opened"),
+        "replaced" => replaced(&r),
         "read_post" => read_post(&r),
         "pool" => pool(&r),
         "favorite_choice" => favorite_choice(&r),
@@ -233,6 +234,41 @@ fn trash(r: &Record) -> Result<bool> {
         params![r.part(0)?, at],
     )?;
     Ok(true)
+}
+
+/// The data still on the old file moves after the pass, in [`crate::best_quality::realign`]:
+/// moving it here would let a deletion record of the old file, applied later, delete it.
+fn replaced(r: &Record) -> Result<bool> {
+    let old = r.part(0)?;
+    let Some(d) = r.data else {
+        r.tx.execute("DELETE FROM file_replacements WHERE old_sha256 = ?1", [old])?;
+        return Ok(true);
+    };
+    let new = text(d, "sha256")?;
+    let at = text(d, "replacedAt")?;
+    let valid_at: bool =
+        r.tx.query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1) = ?1",
+            [&at],
+            |r| r.get::<_, Option<bool>>(0),
+        )?
+        .unwrap_or(false);
+    if !valid_at || !is_hash(old) || !is_hash(new) || old == new {
+        return Err(Error::Remote(
+            "A replaced sync record names an invalid file.".into(),
+        ));
+    }
+    r.tx.execute(
+        "INSERT INTO file_replacements (old_sha256, new_sha256, replaced_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(old_sha256) DO UPDATE SET new_sha256 = excluded.new_sha256, replaced_at = excluded.replaced_at",
+        params![old, new, at],
+    )?;
+    Ok(true)
+}
+
+fn is_hash(text: &str) -> bool {
+    // Hashes are stored in lowercase; another spelling would never match a file.
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// A file this device lacks is shown from its metadata until its original is fetched, once

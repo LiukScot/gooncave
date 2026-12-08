@@ -13,6 +13,7 @@ mod app_update;
 mod auto_favorite;
 pub mod background;
 mod backup;
+mod best_quality;
 mod booru_engines;
 mod booru_favorites;
 mod booru_http;

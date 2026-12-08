@@ -443,6 +443,65 @@ async fn a_vote_reaches_the_second_device_and_the_latest_change_wins() {
     assert_eq!(a.value("SELECT score FROM file_votes").await, None);
 }
 
+#[tokio::test]
+async fn a_star_given_to_a_replaced_file_elsewhere_moves_to_the_better_copy() {
+    let (url, _) = serve().await;
+    let files = fixtures();
+    let pictures = [
+        ("old.png", files.first.as_path()),
+        ("new.png", &files.second),
+    ];
+    let a = Device::open(&url, &pictures).await;
+    let b = Device::open(&url, &pictures).await;
+    let old = a
+        .value("SELECT sha256 FROM files WHERE path LIKE '%old.png'")
+        .await
+        .unwrap();
+    let new = a
+        .value("SELECT sha256 FROM files WHERE path LIKE '%new.png'")
+        .await
+        .unwrap();
+    a.sync(Trigger::Full).await;
+    b.sync(Trigger::Full).await;
+
+    // A replaces the file while B, which has not heard of it, stars the old one.
+    let (replaced, better) = (old.clone(), new.clone());
+    a.db.call(move |c| {
+        crate::best_quality::record(c, &replaced, &better)?;
+        c.execute(
+            &format!("INSERT INTO trash (sha256, trashed_at) VALUES (?1, {NOW})"),
+            [&replaced],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    b.sql(&format!("INSERT INTO file_votes (file_id, score, last_vote_at) SELECT id, 5, {NOW} FROM files WHERE sha256 = '{old}'")).await;
+    a.sync(Trigger::Change).await;
+    b.sync(Trigger::Full).await;
+    b.sync(Trigger::Full).await;
+    a.sync(Trigger::Full).await;
+
+    for device in [&a, &b] {
+        assert_eq!(
+            device
+                .value(&format!(
+                    "SELECT new_sha256 FROM file_replacements WHERE old_sha256 = '{old}'"
+                ))
+                .await,
+            Some(new.clone())
+        );
+        assert_eq!(
+            device.value(&format!("SELECT CAST(v.score AS TEXT) FROM file_votes v JOIN files f ON f.id = v.file_id WHERE f.sha256 = '{new}'")).await.as_deref(),
+            Some("5")
+        );
+        assert_eq!(
+            device.value(&format!("SELECT CAST(v.score AS TEXT) FROM file_votes v JOIN files f ON f.id = v.file_id WHERE f.sha256 = '{old}'")).await,
+            None
+        );
+    }
+}
+
 #[test]
 fn a_write_marks_only_the_kinds_its_table_feeds() {
     let job = Job::default();
@@ -1194,6 +1253,50 @@ async fn a_favorite_shared_without_a_file_does_not_wait() {
             .await
             .as_deref(),
         Some("0")
+    );
+}
+
+#[tokio::test]
+async fn a_replaced_record_naming_no_file_waits_and_its_deletion_forgets_the_replacement() {
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    let (old, new) = ("a".repeat(64), "b".repeat(64));
+    // Hashes are stored in lowercase, so this one could never name a file.
+    let upper = "C".repeat(64);
+    let late = "d".repeat(64);
+    let at = "2026-01-01T00:00:00.000Z";
+    a.sql(&format!("INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
+          ('replaced', '[\"{old}\"]', '{{\"sha256\":\"{new}\",\"replacedAt\":\"{at}\"}}', '{at}', 0),
+          ('replaced', '[\"{new}\"]', '{{\"sha256\":\"not-a-file\",\"replacedAt\":\"{at}\"}}', '{at}', 0),
+          ('replaced', '[\"{upper}\"]', '{{\"sha256\":\"{old}\",\"replacedAt\":\"{at}\"}}', '{at}', 0),
+          ('replaced', '[\"{late}\"]', '{{\"sha256\":\"{old}\",\"replacedAt\":\"yesterday\"}}', '{at}', 0);")).await;
+    let worker = a.db.clone();
+    a.db.call(move |c| apply_pending(c, &worker.sync))
+        .await
+        .unwrap();
+    assert_eq!(
+        a.value("SELECT group_concat(old_sha256 || '>' || new_sha256) FROM file_replacements")
+            .await,
+        Some(format!("{old}>{new}"))
+    );
+    assert_eq!(
+        a.value("SELECT group_concat(record_key) FROM (SELECT record_key FROM sync_records WHERE applied = 0 ORDER BY record_key)")
+            .await,
+        Some(format!("[\"{upper}\"],[\"{new}\"],[\"{late}\"]")),
+        "a record that names no file waits"
+    );
+
+    a.sql(&format!(
+        "UPDATE sync_records SET data = NULL, applied = 0 WHERE record_key = '[\"{old}\"]'"
+    ))
+    .await;
+    let worker = a.db.clone();
+    a.db.call(move |c| apply_pending(c, &worker.sync))
+        .await
+        .unwrap();
+    assert_eq!(
+        a.value("SELECT old_sha256 FROM file_replacements").await,
+        None
     );
 }
 

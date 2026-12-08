@@ -1725,3 +1725,54 @@ async fn a_device_that_keeps_nothing_frees_what_the_folder_holds_and_set_aside_r
         Some("REMOTE")
     );
 }
+
+#[tokio::test]
+async fn a_replaced_file_in_the_trash_leaves_the_favorites_on_the_sites() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let picture = db.library().root.join("old.png");
+    let drawn = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=s=80x60",
+            "-frames:v",
+            "1",
+            "-y",
+        ])
+        .arg(&picture)
+        .status()
+        .unwrap();
+    assert!(drawn.success());
+    crate::library::scan(&db).await.unwrap();
+    let sha: String = db
+        .call(|c| {
+            // A site that cannot be reached: removing a favorite there fails.
+            c.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,is_preset,enabled,sort_order,site_reverse_sync_enabled,created_at,updated_at) VALUES ('fixture',?1,'Fixture','e621','https://unreachable.invalid',0,1,0,1,{NOW},{NOW})"), [OWNER_ID])?;
+            let (sha, path): (String, String) =
+                c.query_row("SELECT sha256, path FROM files", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            // Another device whose sync pass has not moved the favorite to the better copy yet.
+            c.execute(&format!("INSERT INTO favorite_items (user_id,provider,remote_id,file_path,created_at,updated_at) VALUES (?1,'fixture','8',?2,{NOW},{NOW})"), params![OWNER_ID, path])?;
+            c.execute(&format!("INSERT INTO trash (sha256, trashed_at) VALUES (?1, {NOW})"), [&sha])?;
+            c.execute(&format!("INSERT INTO file_replacements (old_sha256, new_sha256, replaced_at) VALUES (?1, ?2, {NOW})"), params![sha, "b".repeat(64)])?;
+            Ok(sha)
+        })
+        .await
+        .unwrap();
+
+    trash::unfavorite(&db, &sha).await.unwrap();
+    trash::purge_one(&db, None, &sha).await.unwrap();
+
+    let favorites: i64 = db
+        .call(|c| Ok(c.query_row("SELECT count(*) FROM favorite_items", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(
+        favorites, 1,
+        "the favorite moves to the better copy, not off the site"
+    );
+    assert!(!picture.exists(), "the replaced file is deleted for good");
+}

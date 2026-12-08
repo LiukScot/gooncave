@@ -6,6 +6,7 @@ import {
   HardDrive,
   History,
   ImageMinus,
+  ImageUpscale,
   Layers,
   MoveVertical,
   Pointer,
@@ -17,6 +18,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { AutomaticTagging } from './AutomaticTagging';
+import { BestQualityProgress } from './BestQualityProgress';
 import { TrashToggle } from './TrashSettings';
 
 
@@ -102,6 +104,13 @@ const TOGGLES: {
     group: 'data',
     label: 'Delete from Photos after adding',
     description: 'Removes pictures from Photos once added. iOS keeps them 30 days.'
+  },
+  {
+    key: 'keepBestQuality',
+    icon: ImageUpscale,
+    group: 'data',
+    label: 'Keep the best quality',
+    description: 'Replaces files in library with a better quality version, if found on a provider.'
   },
   {
     key: 'pullFullscreen',
@@ -335,6 +344,7 @@ export function ExtraSettings({
         <TrashToggle />
         <CacheLimit />
         {toggles('data')}
+        {settings.keepBestQuality ? <BestQualityProgress /> : null}
       </ExtraGroup>
       {error ? (
         <div className="text-destructive text-sm mt-2">{error}</div>

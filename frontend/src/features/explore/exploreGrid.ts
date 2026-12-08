@@ -46,9 +46,38 @@ export const feedTitle = (sort: ExploreSort) =>
       ? (['History', History] as const)
       : (['Explore', Compass] as const);
 
-/** The posts loaded so far, as `40+ posts`: a booru search has no total to quote. Undefined for none. */
-export const loadedCount = (count: number, hasMore: boolean): string | undefined =>
-  count === 0 ? undefined : `${count}${hasMore ? '+' : ''} ${count === 1 && !hasMore ? 'post' : 'posts'}`;
+const postCount = (count: number, more: boolean) =>
+  `${new Intl.NumberFormat().format(count)}${more ? '+' : ''} ${count === 1 && !more ? 'post' : 'posts'}`;
+
+/**
+ * The count beside the page title. Explore: the posts the search finds, summed over its sites
+ * (`totals`, null until they answer); a site that gives no total counts its loaded posts and adds
+ * `+` while more can load. History: the posts loaded so far. Subscriptions: none, since its feed
+ * only grows as it is read. Undefined when there is nothing to say.
+ */
+export const resultCount = ({
+  sort,
+  posts,
+  hasMore,
+  totals
+}: {
+  sort: ExploreSort;
+  posts: readonly Pick<ExplorePost, 'siteId'>[];
+  hasMore: boolean;
+  totals: Readonly<Record<string, number | null>> | null;
+}): string | undefined => {
+  if (sort === 'subscribed') return undefined;
+  if (sort === 'history') return posts.length === 0 ? undefined : postCount(posts.length, hasMore);
+  if (!totals) return undefined;
+  const sites = Object.entries(totals);
+  const known = sites.filter((entry): entry is [string, number] => entry[1] !== null);
+  if (!known.length) return posts.length === 0 ? undefined : postCount(posts.length, hasMore);
+  const unknown = new Set(sites.filter(([, total]) => total === null).map(([siteId]) => siteId));
+  const count =
+    known.reduce((sum, [, total]) => sum + total, 0) +
+    posts.filter((post) => unknown.has(post.siteId)).length;
+  return postCount(count, unknown.size > 0 && hasMore);
+};
 
 /**
  * The icon of where a post comes from: the library for a Gallery file, otherwise its site, or

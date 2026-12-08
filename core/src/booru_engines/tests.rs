@@ -739,3 +739,82 @@ fn philomena_searches_its_tags_within_the_sort_s_dates() {
     assert!(hot.starts_with("(pony) AND created_at.gte:"));
     assert_eq!(field, "wilson_score");
 }
+#[tokio::test]
+async fn a_search_total_comes_from_each_engine_that_reports_one() {
+    let t = Transport {
+        allow_loopback: true,
+    };
+    let s = Search {
+        tags: vec!["canine".into()],
+        sort: "popular".into(),
+        window: "week".into(),
+        date: date("2026-10-13").unwrap(),
+        ..Default::default()
+    };
+    let f = fixture(
+        json!({"counts":{"posts":51234}}).to_string(),
+        "application/json",
+    )
+    .await;
+    assert_eq!(
+        total(&t, &site("danbooru", &f.base), &s).await.unwrap(),
+        Some(51234)
+    );
+    let asked = f.requests.lock().unwrap()[0].0.clone();
+    assert!(asked.starts_with("/counts/posts.json?"), "{asked}");
+    let u = Url::parse(&format!("{}{asked}", f.base)).unwrap();
+    let q: std::collections::HashMap<_, _> = u.query_pairs().collect();
+    assert_eq!(q["tags"], "canine order:score date:2026-10-12..2026-10-18");
+
+    let new = Search {
+        tags: vec!["canine".into()],
+        ..Default::default()
+    };
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?><posts count="48213" offset="0"><post id="7" file_url="https://img.example/7.png"/></posts>"#;
+    let f = fixture(xml.into(), "text/xml").await;
+    assert_eq!(
+        total(&t, &site("gelbooru", &f.base), &new).await.unwrap(),
+        Some(48213)
+    );
+    let asked = f.requests.lock().unwrap()[0].0.clone();
+    let u = Url::parse(&format!("{}{asked}", f.base)).unwrap();
+    let q: std::collections::HashMap<_, _> = u.query_pairs().collect();
+    assert_eq!(
+        (q["tags"].as_ref(), q["limit"].as_ref(), q["page"].as_ref()),
+        ("canine", "1", "dapi")
+    );
+    assert!(
+        !q.contains_key("json"),
+        "the count is only in the XML list: {q:?}"
+    );
+
+    // A list without a count, a refusal or an empty answer give no number rather than a wrong one.
+    for body in [
+        "<posts offset=\"0\"></posts>",
+        "<response success=\"false\" reason=\"Too deep\"/>",
+        "",
+    ] {
+        let f = fixture(body.into(), "text/xml").await;
+        assert_eq!(
+            total(&t, &site("gelbooru", &f.base), &new).await.unwrap(),
+            None,
+            "{body}"
+        );
+    }
+    let f = fixture(
+        json!({"counts":{"posts":null}}).to_string(),
+        "application/json",
+    )
+    .await;
+    assert_eq!(
+        total(&t, &site("danbooru", &f.base), &new).await.unwrap(),
+        None
+    );
+
+    let f = fixture("{}".into(), "application/json").await;
+    assert_eq!(total(&t, &site("e621", &f.base), &new).await.unwrap(), None);
+    assert!(
+        f.requests.lock().unwrap().is_empty(),
+        "e621 has no total to ask for"
+    );
+}

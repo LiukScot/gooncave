@@ -15,6 +15,7 @@ import {
   importResultSchema,
   libraryProgressSchema,
   taggingStatusSchema,
+  bestQualityStatusSchema,
   deviceProfileSchema,
   type Folder,
   type FileItem,
@@ -198,6 +199,10 @@ export const api = {
       body: JSON.stringify({ enabled })
     });
     return taggingStatusSchema.parse(await handle<unknown>(response));
+  },
+  getBestQualityStatus: async () => {
+    const response = await apiFetch(`${API_BASE}/best-quality/status`);
+    return bestQualityStatusSchema.parse(await handle<unknown>(response));
   },
   getTagDatabaseStatus: async () => {
     const res = await apiFetch(`${API_BASE}/tags/database`);

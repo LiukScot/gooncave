@@ -100,7 +100,7 @@ pub(super) async fn fetch_locked(
         }
         let saved = match download {
             Ok(_) if !is_favorite(db, path, &provider, &remote_id).await? => continue,
-            Ok(download) => favorite_library::save(db, &site, &remote_id, download).await,
+            Ok(download) => favorite_library::save(db, &site, &remote_id, download, true).await,
             Err(error) => Err(error),
         };
         match saved {

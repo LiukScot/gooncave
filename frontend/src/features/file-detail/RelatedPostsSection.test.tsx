@@ -26,22 +26,22 @@ afterEach(() => {
 });
 
 const post = (remoteId: string, extra: Partial<RelatedPost> = {}) =>
-  ({ remoteId, previewUrl: null, sampleUrl: null, isParent: false, isCurrent: false, localFileId: null, ...extra }) as RelatedPost;
+  ({ remoteId, previewUrl: null, sampleUrl: null, isParent: false, isCurrent: false, libraryFileId: null, ...extra }) as RelatedPost;
 
 it('shows nothing for a post that stands alone', () => {
-  show({ posts: [], loading: false, expected: false, onOpen: vi.fn() });
+  show({ posts: [], loading: false, expected: false, savedOpenInLibrary: true, onOpen: vi.fn() });
   expect(document.body.textContent).toBe('');
 });
 
 it('holds the strip open while relatives known to exist load', () => {
-  show({ posts: [], loading: true, expected: true, onOpen: vi.fn() });
+  show({ posts: [], loading: true, expected: true, savedOpenInLibrary: true, onOpen: vi.fn() });
   expect(document.querySelectorAll('.file-detail-relation.is-pending')).toHaveLength(2);
 });
 
 it('lists the parent first, marks the open post and opens another', () => {
   const onOpen = vi.fn();
-  const parent = post('1', { isParent: true, localFileId: 'f1' });
-  show({ posts: [parent, post('2', { isCurrent: true }), post('3')], loading: false, expected: true, onOpen });
+  const parent = post('1', { isParent: true, libraryFileId: 'f1' });
+  show({ posts: [parent, post('2', { isCurrent: true }), post('3')], loading: false, expected: true, savedOpenInLibrary: true, onOpen });
   const buttons = [...document.querySelectorAll<HTMLButtonElement>('.file-detail-relation')];
   expect(buttons.map((b) => b.textContent)).toEqual(['no previewparent', 'no preview#2', 'no preview#3']);
   expect(buttons[0].title).toBe('Open post 1 in your library');
@@ -50,4 +50,9 @@ it('lists the parent first, marks the open post and opens another', () => {
   expect(buttons[2].title).toBe('Open post 3 in explore');
   act(() => buttons[0].click());
   expect(onOpen).toHaveBeenCalledWith(parent);
+});
+
+it('says a saved relative opens in explore where it does not open the Library file', () => {
+  show({ posts: [post('1', { isParent: true, libraryFileId: 'f1' })], loading: false, expected: true, savedOpenInLibrary: false, onOpen: vi.fn() });
+  expect(document.querySelector<HTMLButtonElement>('.file-detail-relation')?.title).toBe('Open post 1 in explore');
 });

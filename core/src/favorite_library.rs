@@ -121,7 +121,7 @@ pub(crate) async fn import<'a, F: Future<Output = Result<bool>>>(
             Some(file_id) => (file_id, false),
             None if !wanted().await? => return Ok(None),
             None => match downloaded.take() {
-                Some(download) => (save(db, site, id, download).await?, true),
+                Some(download) => (save(db, site, id, download, true).await?, true),
                 None => {
                     drop(writes);
                     downloaded = Some(fetch(db, t, site, id, post.clone()).await?);
@@ -186,13 +186,15 @@ async fn existing(
     }
     Ok(None)
 }
-/// Adds a downloaded favorite to the library and records it. The caller holds
-/// `favorites.writes` and has checked that it still is a favorite. Returns the file's id.
+/// Adds a downloaded post to the library and, when `favorite`, records it as a favorite. The
+/// caller holds `favorites.writes` and, for a favorite, has checked that it still is one.
+/// Returns the file's id.
 pub(crate) async fn save(
     db: &Database,
     site: &Site,
     id: &str,
     download: Download,
+    favorite: bool,
 ) -> Result<String> {
     let Download { plan, tagged, part } = download;
     let Plan {
@@ -265,8 +267,10 @@ pub(crate) async fn save(
         // file, with nothing that names the removed site.
         let site_exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM user_booru_sites WHERE id=?1 AND user_id=?2)",params![site_id,OWNER_ID],|r|r.get(0))?;
         if !site_exists {tx.commit()?;return Ok(file_id);}
+        if favorite {
         tx.execute(&format!("INSERT INTO favorite_items (user_id,provider,remote_id,file_path,source_url,file_url,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,{NOW},{NOW}) ON CONFLICT(user_id,provider,remote_id) DO UPDATE SET file_path=excluded.file_path,source_url=excluded.source_url,file_url=excluded.file_url,updated_at=excluded.updated_at"),params![OWNER_ID,provider,id,path,source,raw])?;
         tx.execute("UPDATE favorite_items SET site_info=?4 WHERE user_id=?1 AND provider=?2 AND remote_id=?3",params![OWNER_ID,provider,id,info])?;
+        }
         crate::files::save_relations(&tx,&file_id,&provider,&id,&post)?;
         library::date_from_favorites(&tx,&sha)?;
         tx.commit()?;Ok(file_id)

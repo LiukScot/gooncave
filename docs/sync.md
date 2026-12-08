@@ -96,6 +96,7 @@ The table maps each table of the current database
 | `tag_aliases` with source `custom` | Yes | `antecedent` | Stamped by the sync |
 | `wd14_results` | Yes; a deleted result is not removed on other devices | File + `model` | Stamped by the sync |
 | `trash` (deleted files and when they were deleted) | Yes | File | Stamped by the sync |
+| `file_replacements` (a file replaced by a better copy of the same picture) | Yes | Old file | Stamped by the sync |
 
 ### Never synced
 
@@ -106,6 +107,7 @@ The table maps each table of the current database
 | `folders`, `scans`, `files.path`, `files.thumb_path`, `files.folder_id` | Paths and folders exist only on one device. |
 | `file_signatures` | Duplicate-check data each device computes from its own files. |
 | `sync_folder_originals` | What this device last saw in the folder. |
+| `quality_checks` | The posts this device already compared with its pictures for Keep the best quality. |
 | Records of a file no other device can open | The file was not synced; see Media files. |
 | `duplicate_policy_runs`, `duplicate_policy_actions`, `duplicate_policy_requests` | Job history on one device. |
 | `users`, `sessions`, `meta` | Accounts and login are removed. |
@@ -194,6 +196,33 @@ opposite ways. Custom sites in its preferred list travel by address.
 - A file whose original the app removes from disk itself is deleted for good
   at once, with the trash on or off: a copy removed by the duplicate policy,
   or the downloaded copy of a favorite removed on its booru.
+
+## Keeping the best quality
+
+- With Settings → Extra → Keep the best quality on (it is off by default), each device
+  compares its pictures with the posts they came from: the booru favorites
+  that point at them, and the posts whose tags they have from a site. A post
+  that shows the same picture with more pixels, or as many pixels with less
+  compression, replaces the file.
+- The new file takes the old file's tags, removed tags, stars, read and
+  opened marks, found sources, relations, favorites and Library place. The
+  old file goes to the trash, or is deleted for good at once when the trash
+  is off.
+- A post that is not a favorite of the person replaces a file only while this
+  device uploads its originals or no sync folder is connected: other devices
+  could not get the new file otherwise.
+- The replacement syncs as a `replaced` record from the old file to the new
+  one. A device that applies it moves to the new file what still reaches the
+  old file in the trash, also a star or tag another device gave the old file
+  before it heard of the replacement. A file restored from the trash keeps
+  what it gets after the restore.
+- Videos, GIFs and posts whose site gives no size are not compared. Each post
+  is compared with a file once; nothing is downloaded unless the site says
+  its file is better.
+- The desktop app compares 50 pictures every 30 minutes, once the app has not
+  been used for a few seconds. The iPhone app compares while it is open, and
+  in the long background window iOS gives while the phone charges, until no
+  picture is left to compare.
 
 ## Removing a site
 

@@ -57,6 +57,7 @@ const EXPORTERS: &[(&str, Exporter)] = &[
     ("alias", alias),
     ("wd14", wd14),
     ("trash", trash),
+    ("replaced", replaced),
 ];
 
 const JOINED: &str =
@@ -404,6 +405,22 @@ fn trash(x: &Scope, out: &mut Out) -> Result<()> {
             "trash",
             key(&[&sha]),
             json!({"trashedAt": r.get::<_, String>(1)?}),
+        );
+        Ok(())
+    })
+}
+
+fn replaced(x: &Scope, out: &mut Out) -> Result<()> {
+    let sql = format!(
+        "SELECT old_sha256, new_sha256, replaced_at FROM file_replacements WHERE {}",
+        x.only("old_sha256", 1)
+    );
+    x.file_rows(&sql, |r| {
+        let old: String = r.get(0)?;
+        out.add(
+            "replaced",
+            key(&[&old]),
+            json!({"sha256": r.get::<_, String>(1)?, "replacedAt": r.get::<_, String>(2)?}),
         );
         Ok(())
     })
