@@ -107,11 +107,6 @@ tagging keeps completed tags. Duplicate processing and device sync are not
 available yet. The iPhone runs the same model in 32-bit floats on Core ML,
 so every device produces the same tags
 ([ADR 0004](adr/0004-flatpak-desktop-and-device-sync.md)).
-Settings → Extra → Keep the best quality, off by default, replaces a Library
-picture with a better copy of the same picture found on one of your sites: more
-pixels, or as many with less compression. The picture keeps its tags, stars,
-favorites and place in the Library, and the old file goes to the trash
-([ADR 0008](adr/0008-best-quality-replacements.md)).
 
 New features go into `core/`. See
 [core architecture, API and verification](docs/core.md).
