@@ -1,4 +1,4 @@
-version: 38
+version: 39
 - always update version (+1) when editing this file
 
 # Agent instructions
@@ -446,9 +446,17 @@ issues and PRs from being smaller than that cost.
   events, and configuration unless the task explicitly includes a
   breaking change and migration path.
 - Update the relevant user, contributor, architecture, operations, or
-  deployment documentation when its contract changes.
+  deployment documentation when its contract changes. Every pull request
+  documents, in the same change, each decision taken during the work (in
+  its description under `Decisions`, and in an ADR when it replaces an
+  alternative) and how each new or changed feature works (in
+  `docs/feature-inventory.md` and in the document of its area, such as
+  `docs/sync.md` or `docs/core.md`).
 - Do not write README aimed at first-time PR reviewers. They have
-  `git log` and the code. Aim docs at users.
+  `git log` and the code. Aim docs at users. Change `README.md` only
+  after the owner approves the exact text in chat. When a change makes
+  the README false, show the owner the proposed text instead of
+  committing it.
 - API docs (OpenAPI, JSDoc, GoDoc) are kept in sync with the code
   in the same PR. Stale docs are worse than no docs.
 - Do not edit generated files manually. Change their source and run the
