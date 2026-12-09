@@ -111,7 +111,7 @@ The table maps each table of the current database
 | Records of a file no other device can open | The file was not synced; see Media files. |
 | `duplicate_policy_runs`, `duplicate_policy_actions`, `duplicate_policy_requests` | Job history on one device. |
 | `users`, `sessions`, `meta` | Accounts and login are removed. |
-| `user_settings` keys not listed above (grid columns, the cache size, WD14, the sync connection) | Chosen per device. |
+| `user_settings` keys not listed above (grid columns, the cache size, WD14, Debug info, the sync connection) | Chosen per device. |
 | `cache_entries`, `cache_usage` and the `cache/` folder | What this device loaded from the sites; each device fills its own. |
 | Appearance (mode, accent, quick buttons) | Chosen per device; stored in the browser's local storage, not in the database. |
 

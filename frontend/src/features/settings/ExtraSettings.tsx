@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import {
+  Bug,
   Columns3,
   Ellipsis,
   FastForward,
@@ -113,6 +114,13 @@ const TOGGLES: {
     description: 'Replaces files in library with a better quality version, if found on a provider.'
   },
   {
+    key: 'debugInfo',
+    icon: Bug,
+    group: 'data',
+    label: 'Debug info',
+    description: 'Show debug info on several options, like background usage, errors, etc.'
+  },
+  {
     key: 'pullFullscreen',
     icon: MoveVertical,
     group: 'gestures',
@@ -142,7 +150,8 @@ function CacheLimit() {
   const updateSettings = useUpdateExtraSettings();
   const usage = useQuery({
     queryKey: queryKeys.settings.cacheUsage(),
-    queryFn: () => api.getCacheUsage()
+    queryFn: () => api.getCacheUsage(),
+    enabled: settings.debugInfo
   });
   // Saved when the thumb is let go: every position passed on the way would trim the cache.
   const [draft, setDraft] = useState<number | null>(null);
@@ -157,10 +166,12 @@ function CacheLimit() {
     updateSettings.mutate(
       { cacheLimitGb: gb },
       // A smaller limit frees space at once.
-      { onSuccess: () => void usage.refetch() }
+      { onSuccess: () => { if (settings.debugInfo) void usage.refetch(); } }
     );
   };
-  const used = usage.data
+  const used = !settings.debugInfo
+    ? ''
+    : usage.data
     ? `${formatBytes(usage.data.bytes)} used.`
     : usage.isError
       ? 'The space used could not be read.'
@@ -344,7 +355,7 @@ export function ExtraSettings({
         <TrashToggle />
         <CacheLimit />
         {toggles('data')}
-        {settings.keepBestQuality ? <BestQualityProgress /> : null}
+        {settings.keepBestQuality && settings.debugInfo ? <BestQualityProgress /> : null}
       </ExtraGroup>
       {error ? (
         <div className="text-destructive text-sm mt-2">{error}</div>

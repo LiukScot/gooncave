@@ -186,6 +186,8 @@ export type ExtraSettings = {
   fullscreenActions: boolean;
   /** Replaces a library picture with a better copy of it found on a site. */
   keepBestQuality: boolean;
+  /** Shows counts and errors of background work in Extra: tagging, best quality, cache space. */
+  debugInfo: boolean;
   maxGridColumns: number;
   /** How far a double tap on either side of a video jumps: 5, 10, 15 or 30. */
   videoSkipSeconds: number;
@@ -212,6 +214,7 @@ export const EXTRA_SETTINGS_DEFAULTS: ExtraSettings = {
   pullFullscreen: true,
   fullscreenActions: true,
   keepBestQuality: false,
+  debugInfo: false,
   maxGridColumns: 0,
   videoSkipSeconds: 10,
   cacheLimitGb: 3

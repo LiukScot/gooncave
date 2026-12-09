@@ -25,6 +25,7 @@ const EXTRA_KEYS: &[(&str, &str, bool)] = &[
     ("pullFullscreen", "extra.pullFullscreen", true),
     ("fullscreenActions", "extra.fullscreenActions", true),
     ("keepBestQuality", crate::best_quality::SETTING_KEY, false),
+    ("debugInfo", "extra.debugInfo", false),
 ];
 
 /// How many searches Explore remembers.
