@@ -90,7 +90,8 @@ export const bestQualityStatusSchema = z.object({
   outcomes: z.object({
     replaced: z.number().int().nonnegative(), 'not-better': z.number().int().nonnegative(),
     'other-picture': z.number().int().nonnegative(), unavailable: z.number().int().nonnegative(),
-    queued: z.number().int().nonnegative(), failed: z.number().int().nonnegative()
+    queued: z.number().int().nonnegative(), failed: z.number().int().nonnegative(),
+    'no-size': z.number().int().nonnegative()
   }),
   recent: z.array(z.object({
     replacedAt: z.string(), provider: z.string().nullable(), fileId: z.string().nullable(),

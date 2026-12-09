@@ -45,6 +45,7 @@ export function BestQualityProgress() {
         <dt>Not better</dt><dd>{outcomes['not-better']}</dd>
         <dt>Another picture</dt><dd>{outcomes['other-picture']}</dd>
         <dt>Post unavailable</dt><dd>{outcomes.unavailable}</dd>
+        <dt>Site gives no size</dt><dd>{outcomes['no-size']}</dd>
         <dt>Better copy waiting to download</dt><dd>{outcomes.queued}</dd>
         <dt>Failed, retried after a day</dt><dd>{outcomes.failed}</dd>
       </dl>

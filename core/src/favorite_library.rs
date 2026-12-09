@@ -271,6 +271,7 @@ pub(crate) async fn save(
         tx.execute("UPDATE favorite_items SET site_info=?4 WHERE user_id=?1 AND provider=?2 AND remote_id=?3",params![OWNER_ID,provider,id,info])?;
         }
         crate::files::save_relations(&tx,&file_id,&provider,&id,&post)?;
+        crate::best_quality::saved_from(&tx,&sha,&provider,&id,&post)?;
         library::date_from_favorites(&tx,&sha)?;
         tx.commit()?;Ok(file_id)
     }).await?;

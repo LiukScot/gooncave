@@ -582,7 +582,7 @@ async fn the_progress_counts_compared_pictures_outcomes_and_the_latest_replaceme
     assert_eq!(progress["compared"], 2);
     assert_eq!(
         progress["outcomes"],
-        json!({"replaced": 1, "not-better": 1, "other-picture": 0, "unavailable": 1, "queued": 0, "failed": 0})
+        json!({"replaced": 1, "not-better": 1, "other-picture": 0, "unavailable": 1, "queued": 0, "failed": 0, "no-size": 0})
     );
     let recent = progress["recent"].as_array().unwrap();
     assert_eq!(recent.len(), 1);
@@ -823,9 +823,9 @@ async fn the_sync_looks_again_only_at_a_post_whose_file_changed() {
     run(json!({"fileExt": "gif"})).await;
     assert!(outcomes(&db).await.is_empty());
 
-    // A post that does not say what its file is costs the worker a request for nothing.
+    // A post that does not say what its file is would cost the worker a request for nothing.
     run(json!({"fileExt": "png"})).await;
-    assert!(outcomes(&db).await.is_empty());
+    assert_eq!(read(&db).await.0, "no-size");
 
     // The worker's verdict stays while the post says the same.
     run(listed(160, 120, "png", 9)).await;
@@ -922,4 +922,54 @@ async fn a_site_that_does_not_answer_is_left_for_a_later_round_and_nothing_is_re
         "one request tells the site is down"
     );
     assert!(outcomes(&db).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_post_that_gives_no_size_is_asked_once() {
+    if !allows_local_sites("best_quality::tests::a_post_that_gives_no_size_is_asked_once") {
+        return;
+    }
+    let (_dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    picture(&root.join("small.png"), "testsrc=s=80x60", &[]);
+    library::scan(&db).await.unwrap();
+    let (id, _) = file(&db, "small.png").await;
+    let (site, downloads) = site(
+        &db,
+        HashMap::from([(
+            "6",
+            Post {
+                bytes: std::fs::read(root.join("small.png")).unwrap(),
+                width: 0,
+                height: 0,
+                ext: "png",
+            },
+        )]),
+    )
+    .await;
+    found_on_fixture(&db, &site, &id, "6").await;
+
+    check(&db, &transport()).await.unwrap();
+    assert_eq!(
+        outcomes(&db).await,
+        [("6".to_owned(), "no-size".to_owned())]
+    );
+
+    // Long after the recheck of posts found by tagging, it is still not asked again.
+    db.call(|c| {
+        c.execute(
+            "UPDATE quality_checks SET checked_at = '2020-01-01T00:00:00.000Z'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    check(&db, &transport()).await.unwrap();
+    let checked: String = db
+        .call(|c| Ok(c.query_row("SELECT checked_at FROM quality_checks", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(checked, "2020-01-01T00:00:00.000Z");
+    assert_eq!(downloads.load(Ordering::Relaxed), 0);
 }

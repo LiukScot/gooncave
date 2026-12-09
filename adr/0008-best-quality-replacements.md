@@ -57,7 +57,9 @@ Accepted on 2026-12-07, for #678.
   saved post anyway, so it compares the post's announced size with the library
   file at no cost and queues only the better ones. Asking the site for each
   favorite again would cost one request per favorite and would not notice a
-  replaced file later.
+  replaced file later. A downloaded favorite is recorded as compared with its
+  own post when it is saved, and a post that gives no size is recorded so, so
+  neither costs the worker a request.
 
 ## Consequences
 

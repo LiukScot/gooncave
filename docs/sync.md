@@ -222,7 +222,9 @@ opposite ways. Custom sites in its preferred list travel by address.
   anyway and queues it only when the post says its file is better than the
   library file. A site with daily automatic sync and an account is checked
   this way every day, so a post whose file the site replaced with a better one
-  is seen within a day. A favorite on another site is compared once.
+  is seen within a day. A favorite on another site is compared once. A
+  favorite GoonCave downloads counts as compared with its own post, and a post
+  whose site gives no size is never asked again.
 - A post found by tagging is compared once, then again every 90 days. A post on
   a site turned off waits until the site is on. A comparison that fails is
   tried again after a day; a site that does not answer, is down or asks for a

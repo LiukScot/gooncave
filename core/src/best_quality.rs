@@ -245,6 +245,10 @@ pub(crate) enum Outcome {
     Unavailable,
     /// The comparison failed for this post; it is tried again after [`RETRY_FAILED`].
     Failed,
+    /// The post says its file is better; the worker downloads it.
+    Queued,
+    /// The post gives no size, so nothing can be compared; it is not asked again.
+    NoSize,
 }
 
 impl Outcome {
@@ -255,6 +259,8 @@ impl Outcome {
             Self::OtherPicture => "other-picture",
             Self::Unavailable => "unavailable",
             Self::Failed => "failed",
+            Self::Queued => "queued",
+            Self::NoSize => "no-size",
         }
     }
 }
@@ -287,7 +293,7 @@ const DUE: &str = "SELECT CASE
       WHEN q.outcome IS NULL THEN NOT ?4
       WHEN q.outcome = 'queued' THEN 1
       WHEN q.outcome = 'failed' THEN q.checked_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?6)
-      WHEN ?5 THEN 0
+      WHEN ?5 OR q.outcome = 'no-size' THEN 0
       ELSE q.checked_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?7)
     END
     FROM (SELECT 1) LEFT JOIN quality_checks q ON q.sha256 = ?1 AND q.provider = ?2 AND q.remote_id = ?3";
@@ -457,7 +463,8 @@ fn extension(path: &str) -> String {
 /// favorites sync reads the post anyway. A post said to be better is queued for the worker to
 /// download; one that is not is recorded as not better, with no request. A post whose file the
 /// site changed since it was last looked at is looked at again. A post that does not say what
-/// its file is, or a video or GIF, is left alone.
+/// its file is gets recorded as giving no size, so the worker does not ask for it. A video or a
+/// GIF is left alone.
 pub(crate) fn assess(
     c: &Connection,
     file_id: &str,
@@ -489,22 +496,47 @@ pub(crate) fn assess(
     if skipped(&local_extension) || skipped(&posted) {
         return Ok(());
     }
-    // Without a size nothing can be compared: the worker would ask the site for nothing.
-    let Some(remote) = announced(post) else {
-        return Ok(());
+    let outcome = match announced(post) {
+        Some(remote) if better(remote, quality) => Outcome::Queued,
+        Some(_) => Outcome::NotBetter,
+        None => Outcome::NoSize,
     };
-    let outcome = if better(remote, quality) {
-        "queued"
-    } else {
-        Outcome::NotBetter.text()
+    remember(c, &sha, provider, remote_id, outcome, announced(post))
+}
+
+/// Records that the file `sha` was saved from `post`: comparing the two would cost a request
+/// for nothing.
+pub(crate) fn saved_from(
+    c: &Connection,
+    sha: &str,
+    provider: &str,
+    remote_id: &str,
+    post: &Value,
+) -> Result<()> {
+    let remote = announced(post);
+    let outcome = match remote {
+        Some(_) => Outcome::NotBetter,
+        None => Outcome::NoSize,
     };
+    remember(c, sha, provider, remote_id, outcome, remote)
+}
+
+/// Writes what a post said about its file, unless the post says what was already recorded.
+fn remember(
+    c: &Connection,
+    sha: &str,
+    provider: &str,
+    remote_id: &str,
+    outcome: Outcome,
+    remote: Option<Quality>,
+) -> Result<()> {
     c.execute(
         &format!("INSERT INTO quality_checks (sha256, provider, remote_id, checked_at, outcome, announced)
          VALUES (?1, ?2, ?3, {NOW}, ?4, ?5)
          ON CONFLICT(sha256, provider, remote_id) DO UPDATE SET
            checked_at = excluded.checked_at, outcome = excluded.outcome, announced = excluded.announced
          WHERE quality_checks.announced IS NOT excluded.announced"),
-        params![sha, provider, remote_id, outcome, stamp(remote)],
+        params![sha, provider, remote_id, outcome.text(), remote.map(stamp)],
     )?;
     Ok(())
 }
@@ -544,11 +576,16 @@ async fn compare(
     let Some(post) = engines::single(t, site, &candidate.remote_id).await? else {
         return Ok((Outcome::Unavailable, None));
     };
-    let remote = announced(&post);
-    if !remote.is_some_and(|remote| better(remote, local.quality)) {
-        return Ok((Outcome::NotBetter, remote));
+    let Some(remote) = announced(&post) else {
+        return Ok((Outcome::NoSize, None));
+    };
+    if !better(remote, local.quality) {
+        return Ok((Outcome::NotBetter, Some(remote)));
     }
-    Ok((upgrade(db, t, site, local, candidate, post).await?, remote))
+    Ok((
+        upgrade(db, t, site, local, candidate, post).await?,
+        Some(remote),
+    ))
 }
 
 /// Downloads `post`, said to be better than `local`, and replaces `local` when it is.
@@ -638,11 +675,7 @@ async fn swap(
         }
         let new_id =
             favorite_library::save(db, site, &candidate.remote_id, download, favorite).await?;
-        let (old, provider, remote_id) = (
-            local.sha.clone(),
-            candidate.provider.clone(),
-            candidate.remote_id.clone(),
-        );
+        let old = local.sha.clone();
         db.call(move |c| {
             let tx = c.transaction()?;
             let new: String =
@@ -651,12 +684,6 @@ async fn swap(
                 })?;
             move_file_data(&tx, &old, &new)?;
             record(&tx, &old, &new)?;
-            // The new file is the post's own file: comparing them would cost a request.
-            tx.execute(
-                &format!("INSERT OR IGNORE INTO quality_checks (sha256, provider, remote_id, checked_at, outcome)
-                 VALUES (?1, ?2, ?3, {NOW}, 'not-better')"),
-                params![new, provider, remote_id],
-            )?;
             tx.commit()?;
             Ok(())
         })
@@ -837,7 +864,7 @@ fn summary(c: &mut Connection) -> Result<Value> {
         |r| r.get(0),
     )?;
     let mut outcomes = json!({"replaced": 0, "not-better": 0, "other-picture": 0, "unavailable": 0,
-        "queued": 0, "failed": 0});
+        "queued": 0, "failed": 0, "no-size": 0});
     {
         let mut s = c.prepare("SELECT outcome, count(*) FROM quality_checks GROUP BY outcome")?;
         let rows = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;

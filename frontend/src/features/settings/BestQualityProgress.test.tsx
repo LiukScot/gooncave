@@ -46,7 +46,7 @@ afterEach(() => {
 it('shows what was compared, every outcome and the latest replacement with a link to it', async () => {
   render({
     enabled: true, state: 'waiting', nextRoundAt: null, pictures: 40, compared: 12,
-    outcomes: { replaced: 1, 'not-better': 9, 'other-picture': 1, unavailable: 3, queued: 4, failed: 2 },
+    outcomes: { replaced: 1, 'not-better': 9, 'other-picture': 1, unavailable: 3, queued: 4, failed: 2, 'no-size': 5 },
     recent: [{
       replacedAt: '2026-12-08T15:40:00.000Z', provider: 'e621', fileId: 'file-1',
       before: { width: 800, height: 600, bytes: 120_000, extension: 'jpg' },
@@ -60,7 +60,7 @@ it('shows what was compared, every outcome and the latest replacement with a lin
   expect(document.querySelector('progress')?.value).toBe(12);
   const outcomes = [...document.querySelectorAll('dt')].map((dt) => `${dt.textContent}=${dt.nextElementSibling?.textContent}`);
   expect(outcomes).toEqual([
-    'Replaced=1', 'Not better=9', 'Another picture=1', 'Post unavailable=3',
+    'Replaced=1', 'Not better=9', 'Another picture=1', 'Post unavailable=3', 'Site gives no size=5',
     'Better copy waiting to download=4', 'Failed, retried after a day=2'
   ]);
   expect(text).toContain('800×600 JPG');
@@ -82,7 +82,7 @@ it.each([
 ])('says what the worker is doing: %o', async (live, expected) => {
   render({
     enabled: true, pictures: 0, compared: 0, recent: [],
-    outcomes: { replaced: 0, 'not-better': 0, 'other-picture': 0, unavailable: 0, queued: 0, failed: 0 }, ...live
+    outcomes: { replaced: 0, 'not-better': 0, 'other-picture': 0, unavailable: 0, queued: 0, failed: 0, 'no-size': 0 }, ...live
   });
   await settle(() => document.body.textContent!.includes('Best quality progress'));
   expect(document.querySelector('[role="status"]')?.textContent).toContain(expected);
