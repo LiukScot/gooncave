@@ -130,17 +130,18 @@ async fn file(db: &Database, name: &str) -> (String, String) {
 /// Gives the file `id` a tag found on the fixture site's post `post`, a tag added by hand and a
 /// star.
 async fn found_on_fixture(db: &Database, site: &Site, id: &str, post: &str) {
-    let (id, url, post) = (
+    let (id, url, post, source) = (
         id.to_owned(),
         format!("{}/posts/{post}", site.base),
         post.to_owned(),
+        site.id.clone(),
     );
     db.call(move |c| {
         c.execute(
             &format!("INSERT OR IGNORE INTO file_tags (file_id, tag, category, source, source_url, created_at, updated_at)
-             VALUES (?1, 'found_' || ?3, 'general', 'fixture', ?2, {NOW}, {NOW}),
+             VALUES (?1, 'found_' || ?3, 'general', ?4, ?2, {NOW}, {NOW}),
                     (?1, 'my_tag', 'general', 'MANUAL', NULL, {NOW}, {NOW})"),
-            params![id, url, post],
+            params![id, url, post, source],
         )?;
         c.execute(
             "INSERT OR IGNORE INTO file_votes (file_id, score, last_vote_at) VALUES (?1, 3, '2026-01-01T00:00:00.000Z')",
@@ -150,6 +151,20 @@ async fn found_on_fixture(db: &Database, site: &Site, id: &str, post: &str) {
     })
     .await
     .unwrap();
+}
+
+/// The outcome recorded for each post, by post id.
+async fn outcomes(db: &Database) -> Vec<(String, String)> {
+    db.call(|c| {
+        let mut s =
+            c.prepare("SELECT remote_id, outcome FROM quality_checks ORDER BY remote_id, outcome")?;
+        let rows = s
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    })
+    .await
+    .unwrap()
 }
 
 async fn replaced(db: &Database) -> Vec<(String, String)> {
@@ -567,7 +582,7 @@ async fn the_progress_counts_compared_pictures_outcomes_and_the_latest_replaceme
     assert_eq!(progress["compared"], 2);
     assert_eq!(
         progress["outcomes"],
-        json!({"replaced": 1, "not-better": 1, "other-picture": 0, "unavailable": 1})
+        json!({"replaced": 1, "not-better": 1, "other-picture": 0, "unavailable": 1, "queued": 0, "failed": 0})
     );
     let recent = progress["recent"].as_array().unwrap();
     assert_eq!(recent.len(), 1);
@@ -652,20 +667,266 @@ async fn catching_up_replaces_what_it_can_and_stops_when_only_failing_posts_are_
         .filter(|(old, _)| *old == broken_sha)
         .collect();
     assert!(broken.is_empty());
-    assert!(downloads.load(Ordering::Relaxed) >= 2);
-    let sha = broken_sha.clone();
-    let checks: i64 = db
-        .call(move |c| {
-            Ok(c.query_row(
-                "SELECT count(*) FROM quality_checks WHERE sha256 = ?1",
-                [sha],
-                |r| r.get(0),
-            )?)
-        })
+    assert_eq!(downloads.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        outcomes(&db).await,
+        [
+            // The new file is post 7's own file, so it is not compared with it.
+            ("7".to_owned(), "not-better".to_owned()),
+            ("7".to_owned(), "replaced".to_owned()),
+            ("8".to_owned(), "failed".to_owned())
+        ]
+    );
+
+    catch_up(&db, &transport()).await.unwrap();
+    assert_eq!(
+        downloads.load(Ordering::Relaxed),
+        2,
+        "a failed post waits a day"
+    );
+    db.call(|c| {
+        c.execute(
+            "UPDATE quality_checks SET checked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-25 hours') WHERE remote_id = '8'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    catch_up(&db, &transport()).await.unwrap();
+    assert_eq!(
+        downloads.load(Ordering::Relaxed),
+        3,
+        "a day later it is tried again"
+    );
+}
+
+/// A normalized post of the fixture site as a favorites page lists it.
+fn listed(width: i64, height: i64, ext: &str, bytes: usize) -> Value {
+    json!({"width": width, "height": height, "fileExt": ext, "fileSize": bytes})
+}
+
+#[tokio::test]
+async fn the_favorites_sync_decides_which_favorites_are_downloaded_and_sees_a_replaced_file() {
+    if !allows_local_sites("best_quality::tests::the_favorites_sync_decides_which_favorites_are_downloaded_and_sees_a_replaced_file") {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    picture(
+        &root.join("saved.png"),
+        "testsrc=s=320x240,scale=160:120",
+        &[],
+    );
+    picture(&dir.path().join("large.png"), "testsrc=s=320x240", &[]);
+    library::scan(&db).await.unwrap();
+    let (saved_id, saved_sha) = file(&db, "saved.png").await;
+    let saved_bytes = std::fs::metadata(root.join("saved.png")).unwrap().len() as usize;
+    let (_, downloads) = site(
+        &db,
+        HashMap::from([(
+            "1",
+            Post {
+                bytes: std::fs::read(dir.path().join("large.png")).unwrap(),
+                width: 320,
+                height: 240,
+                ext: "png",
+            },
+        )]),
+    )
+    .await;
+    db.call(|c| {
+        c.execute(
+            "UPDATE user_booru_sites SET username = 'me', api_key = 'key', site_auto_sync_midnight = 1 WHERE id = 'fixture'",
+            [],
+        )?;
+        c.execute(
+            &format!("INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at)
+             SELECT ?1, 'fixture', '1', path, {NOW}, {NOW} FROM files WHERE path LIKE '%/saved.png'"),
+            [OWNER_ID],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let assess_listed = |post: Value| {
+        let id = saved_id.clone();
+        let db = db.clone();
+        async move {
+            db.call(move |c| assess(c, &id, "fixture", "1", &post))
+                .await
+                .unwrap()
+        }
+    };
+
+    assert_eq!(check(&db, &transport()).await.unwrap(), 0);
+    assert_eq!(
+        downloads.load(Ordering::Relaxed),
+        0,
+        "a favorite waits for its sync"
+    );
+
+    // The file is the one the post had when it was saved.
+    assess_listed(listed(160, 120, "png", saved_bytes)).await;
+    assert_eq!(
+        outcomes(&db).await,
+        [("1".to_owned(), "not-better".to_owned())]
+    );
+    assert_eq!(check(&db, &transport()).await.unwrap(), 0);
+    assert_eq!(downloads.load(Ordering::Relaxed), 0);
+
+    // The site replaced the post's file with a larger one.
+    assess_listed(listed(320, 240, "png", 1)).await;
+    assert_eq!(outcomes(&db).await, [("1".to_owned(), "queued".to_owned())]);
+    assert_eq!(check(&db, &transport()).await.unwrap(), 1);
+    assert_eq!(downloads.load(Ordering::Relaxed), 1);
+    assert!(trashed(&db, &saved_sha).await);
+}
+
+#[tokio::test]
+async fn the_sync_looks_again_only_at_a_post_whose_file_changed() {
+    let (_dir, db) = open();
+    let root = db.library().root.clone();
+    picture(&root.join("saved.png"), "testsrc=s=160x120", &[]);
+    library::scan(&db).await.unwrap();
+    let (id, _) = file(&db, "saved.png").await;
+    let read = |db: &Database| {
+        let db = db.clone();
+        async move {
+            db.call(|c| {
+                Ok(
+                    c.query_row("SELECT outcome, checked_at FROM quality_checks", [], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })?,
+                )
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let run = |post: Value| {
+        let (db, id) = (db.clone(), id.clone());
+        async move {
+            db.call(move |c| assess(c, &id, "fixture", "1", &post))
+                .await
+                .unwrap()
+        }
+    };
+
+    // A file the library no longer has is left alone.
+    db.call(|c| assess(c, "gone", "fixture", "1", &listed(320, 240, "png", 9)))
         .await
         .unwrap();
+    assert!(outcomes(&db).await.is_empty());
+
+    // A post that does not say what its file is goes to the worker once.
+    run(json!({})).await;
+    assert_eq!(read(&db).await.0, "queued");
+    db.call(|c| {
+        c.execute(
+            "UPDATE quality_checks SET outcome = 'not-better', announced = '160x120 lossless 9'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    run(json!({})).await;
+    assert_eq!(read(&db).await.0, "not-better");
+
+    // The worker's verdict stays while the post says the same.
+    run(listed(160, 120, "png", 9)).await;
+    let first = read(&db).await;
+    assert_eq!(first.0, "not-better");
+    db.call(|c| {
+        c.execute("UPDATE quality_checks SET outcome = 'other-picture'", [])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    run(listed(160, 120, "png", 9)).await;
+    assert_eq!(read(&db).await.0, "other-picture");
+    run(listed(320, 240, "png", 9)).await;
+    assert_eq!(read(&db).await.0, "queued");
+}
+
+#[tokio::test]
+async fn a_post_on_a_site_turned_off_takes_no_place_in_a_round() {
+    if !allows_local_sites(
+        "best_quality::tests::a_post_on_a_site_turned_off_takes_no_place_in_a_round",
+    ) {
+        return;
+    }
+    let (_dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    picture(&root.join("small.png"), "testsrc=s=80x60", &[]);
+    library::scan(&db).await.unwrap();
+    site(&db, HashMap::new()).await;
+    db.call(|c| {
+        c.execute(
+            &format!("INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at)
+             SELECT ?1, 'fixture', '5', path, {NOW}, {NOW} FROM files WHERE path LIKE '%/small.png'"),
+            [OWNER_ID],
+        )?;
+        c.execute("UPDATE user_booru_sites SET enabled = 0 WHERE id = 'fixture'", [])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let sites = boorus::sites(&db).await.unwrap();
+
+    let found = db.call(move |c| waiting(c, &sites)).await.unwrap();
+
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[tokio::test]
+async fn a_site_that_does_not_answer_is_left_for_a_later_round_and_nothing_is_recorded() {
+    if !allows_local_sites("best_quality::tests::a_site_that_does_not_answer_is_left_for_a_later_round_and_nothing_is_recorded") {
+        return;
+    }
+    let (_dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    picture(&root.join("one.png"), "testsrc=s=80x60", &[]);
+    picture(&root.join("two.png"), "testsrc2=s=80x60", &[]);
+    library::scan(&db).await.unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        async { axum::http::StatusCode::SERVICE_UNAVAILABLE }
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let saved = base.clone();
+    db.call(move |c| {
+        c.execute(
+            &format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, enabled, sort_order, created_at, updated_at)
+             VALUES ('down', ?1, 'Down', 'e621', ?2, 0, 1, 0, {NOW}, {NOW})"),
+            params![OWNER_ID, saved],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let site = boorus::sites(&db)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == "down")
+        .unwrap();
+    for (name, post) in [("one.png", "1"), ("two.png", "2")] {
+        let (id, _) = file(&db, name).await;
+        found_on_fixture(&db, &site, &id, post).await;
+    }
+
+    assert_eq!(catch_up(&db, &transport()).await.unwrap(), 0);
+
     assert_eq!(
-        checks, 0,
-        "the failed post is not recorded, so it is tried again later"
+        asked.load(Ordering::Relaxed),
+        1,
+        "one request tells the site is down"
     );
+    assert!(outcomes(&db).await.is_empty());
 }

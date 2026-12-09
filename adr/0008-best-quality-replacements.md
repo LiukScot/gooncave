@@ -50,8 +50,14 @@ Accepted on 2026-12-07, for #678.
   is connected.
 - **The worker is off by default** and is turned on in Settings → Extra:
   it downloads posts and moves library files to the trash on its own.
-  `quality_checks` remembers each post compared with a file, so each is
-  downloaded at most once.
+  `quality_checks` remembers each post compared with a file and what the post
+  said about its file, so a post is downloaded again only when its site
+  changed the file.
+- **The favorites sync decides which favorites to compare.** It reads every
+  saved post anyway, so it compares the post's announced size with the library
+  file at no cost and queues only the better ones. Asking the site for each
+  favorite again would cost one request per favorite and would not notice a
+  replaced file later.
 
 ## Consequences
 
@@ -60,8 +66,9 @@ Accepted on 2026-12-07, for #678.
   file on the old file in the trash.
 - A file restored from the trash does not get back what moved to the new
   file.
-- Each compared post costs one request to its site; a better one also costs a
-  download.
+- A favorite on a site with daily sync costs no request until its post says it
+  is better; then it costs one request and a download. Any other compared post
+  costs one request, and a post found by tagging costs one more every 90 days.
 - Videos, GIFs and posts whose site gives no size are never replaced.
 
 ## Rejected alternatives

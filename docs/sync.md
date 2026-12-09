@@ -107,7 +107,7 @@ The table maps each table of the current database
 | `folders`, `scans`, `files.path`, `files.thumb_path`, `files.folder_id` | Paths and folders exist only on one device. |
 | `file_signatures` | Duplicate-check data each device computes from its own files. |
 | `sync_folder_originals` | What this device last saw in the folder. |
-| `quality_checks` | The posts this device already compared with its pictures for Keep the best quality. |
+| `quality_checks` | The posts this device compared or queued for Keep the best quality, with what each post said about its file. |
 | Records of a file no other device can open | The file was not synced; see Media files. |
 | `duplicate_policy_runs`, `duplicate_policy_actions`, `duplicate_policy_requests` | Job history on one device. |
 | `users`, `sessions`, `meta` | Accounts and login are removed. |
@@ -216,13 +216,21 @@ opposite ways. Custom sites in its preferred list travel by address.
   old file in the trash, also a star or tag another device gave the old file
   before it heard of the replacement. A file restored from the trash keeps
   what it gets after the restore.
-- Videos, GIFs and posts whose site gives no size are not compared. Each post
-  is compared with a file once; nothing is downloaded unless the site says
-  its file is better.
-- The desktop app compares 50 pictures every 30 minutes, once the app has not
-  been used for a few seconds. The iPhone app compares while it is open, and
-  in the long background window iOS gives while the phone charges, until no
-  picture is left to compare.
+- Videos, GIFs and posts whose site gives no size are not replaced. Nothing is
+  downloaded unless the site says its file is better.
+- A favorite costs no request of its own: the favorites sync reads its post
+  anyway and queues it only when the post says its file is better than the
+  library file. A site with daily automatic sync and an account is checked
+  this way every day, so a post whose file the site replaced with a better one
+  is seen within a day. A favorite on another site is compared once.
+- A post found by tagging is compared once, then again every 90 days. A post on
+  a site turned off waits until the site is on. A comparison that fails is
+  tried again after a day; a site that does not answer, is down or asks for a
+  pause is left until the next round, with nothing recorded.
+- Each device compares while GoonCave is open and has not been used for a few
+  seconds, at most one post a second, until nothing is left; then it looks for
+  new posts every 30 minutes. The iPhone app also compares in the long
+  background window iOS gives while the phone charges.
 
 ## Removing a site
 

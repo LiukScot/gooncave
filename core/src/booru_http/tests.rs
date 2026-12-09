@@ -414,3 +414,21 @@ async fn names_a_cloudflare_challenge_instead_of_blaming_credentials() {
     assert!(denied.contains("API key"), "{denied}");
     task.abort();
 }
+
+#[test]
+fn only_errors_that_say_nothing_about_the_post_count_as_the_site_being_unavailable() {
+    for status in [429, 500, 503, 522] {
+        let error = match status {
+            429 => rate_limited(),
+            _ => remote(status_message(status)),
+        };
+        assert!(site_unavailable(&error), "{status}");
+    }
+    for message in [NO_ANSWER, LOOKUP_TIMED_OUT, UNREACHABLE] {
+        assert!(site_unavailable(&remote(message)), "{message}");
+    }
+    assert!(site_unavailable(&captcha()));
+    assert!(!site_unavailable(&remote(status_message(404))));
+    assert!(!site_unavailable(&remote(status_message(403))));
+    assert!(!site_unavailable(&Error::Invalid("bad".into())));
+}

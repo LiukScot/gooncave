@@ -15,7 +15,7 @@ const describe = (copy: Copy) =>
 function stateText(value: BestQualityStatus) {
   if (value.state === 'checking') return 'Comparing a post now.';
   if (value.state === 'waiting') return 'Waits until the app is not in use, then compares.';
-  if (value.nextRoundAt) return `Next round ${time.format(new Date(value.nextRoundAt))}.`;
+  if (value.nextRoundAt) return `All compared. Looks for new posts ${time.format(new Date(value.nextRoundAt))}.`;
   return 'Starting.';
 }
 
@@ -45,7 +45,8 @@ export function BestQualityProgress() {
         <dt>Not better</dt><dd>{outcomes['not-better']}</dd>
         <dt>Another picture</dt><dd>{outcomes['other-picture']}</dd>
         <dt>Post unavailable</dt><dd>{outcomes.unavailable}</dd>
-        <dt>Errors, retried later</dt><dd>{value.errors}</dd>
+        <dt>Better copy waiting to download</dt><dd>{outcomes.queued}</dd>
+        <dt>Failed, retried after a day</dt><dd>{outcomes.failed}</dd>
       </dl>
       {value.recent.length > 0 ? (
         <>

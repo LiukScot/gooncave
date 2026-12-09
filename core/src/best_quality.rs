@@ -23,10 +23,21 @@ use std::{
 };
 
 pub(crate) const SETTING_KEY: &str = "extra.keepBestQuality";
-/// How often the worker looks for files to check when nothing changed.
+/// How long the worker rests once nothing is left to compare, before it looks for new posts.
 const PERIOD: Duration = Duration::from_secs(30 * 60);
-/// Files checked per round, so a large library spreads its downloads over time.
+/// Files read per round, which bounds the memory of one round; rounds follow each other.
 const BATCH: usize = 50;
+/// The shortest time between two comparisons, so a site gets at most one request a second
+/// from this worker.
+#[cfg(not(test))]
+const GAP: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const GAP: Duration = Duration::ZERO;
+/// When a comparison that failed is tried again, as a SQLite date modifier.
+const RETRY_FAILED: &str = "-1 day";
+/// When a post found by tagging is compared again, in case its site replaced the file with a
+/// better one. Favorites need no such delay: their sync reads every post (see [`assess`]).
+const RECHECK_FOUND: &str = "-90 days";
 /// Files read at once while looking for a batch.
 const PAGE: i64 = 500;
 
@@ -34,10 +45,9 @@ const PAGE: i64 = 500;
 struct Live {
     /// `idle`, `waiting` for the app to be quiet, or `checking` a post.
     state: &'static str,
-    /// Milliseconds since 1970 when the next round starts, while `idle` after a round.
+    /// Milliseconds since 1970 when the worker looks for new posts, while `idle` with nothing
+    /// left to compare.
     next_round_at: Option<u64>,
-    /// Comparisons that failed since the app started; they are tried again later.
-    errors: u64,
 }
 
 /// Starts a round at once, when the person turns the option on.
@@ -50,7 +60,6 @@ pub(crate) fn wake() {
 static LIVE: Mutex<Live> = Mutex::new(Live {
     state: "idle",
     next_round_at: None,
-    errors: 0,
 });
 
 fn live(change: impl FnOnce(&mut Live)) {
@@ -234,6 +243,8 @@ pub(crate) enum Outcome {
     NotBetter,
     OtherPicture,
     Unavailable,
+    /// The comparison failed for this post; it is tried again after [`RETRY_FAILED`].
+    Failed,
 }
 
 impl Outcome {
@@ -243,6 +254,7 @@ impl Outcome {
             Self::NotBetter => "not-better",
             Self::OtherPicture => "other-picture",
             Self::Unavailable => "unavailable",
+            Self::Failed => "failed",
         }
     }
 }
@@ -252,41 +264,52 @@ fn enabled(c: &Connection) -> Result<bool> {
 }
 
 /// The pictures this device can replace: images it holds, not in the trash or replaced, that
-/// have a favorite (`?1` is its owner) or tags found on a site.
+/// have a favorite (`?1` is its owner) or, when `?2` (see [`found_posts`]), tags found on a site.
 const ELIGIBLE: &str = "FROM files f JOIN library_folders lf ON lf.id = f.folder_id
     WHERE lf.type = 'LOCAL' AND f.location_type = 'LOCAL' AND f.media_type = 'IMAGE'
       AND f.width > 0 AND f.height > 0
       AND f.sha256 NOT IN (SELECT sha256 FROM trash)
       AND f.sha256 NOT IN (SELECT old_sha256 FROM file_replacements)
       AND (EXISTS (SELECT 1 FROM favorite_items fi WHERE fi.user_id = ?1 AND fi.file_path = f.path)
-        OR EXISTS (SELECT 1 FROM file_tags t WHERE t.file_id = f.id AND t.source_url IS NOT NULL
-                     AND t.source NOT IN ('MANUAL', 'WD14')))";
+        OR (?2 AND EXISTS (SELECT 1 FROM file_tags t WHERE t.file_id = f.id AND t.source_url IS NOT NULL
+                     AND t.source NOT IN ('MANUAL', 'WD14'))))";
+
+/// Whether posts found by tagging may replace a file. Such a post is not a favorite, so it
+/// brings a file no other device can get unless its original goes to the sync folder.
+fn found_posts(c: &Connection) -> Result<bool> {
+    Ok(crate::originals::uploads(c)? || !crate::sync::connected(c)?)
+}
+
+/// Whether a post is due for a comparison with a file: `?1` the file's hash, `?2` and `?3` the
+/// post, `?4` whether the post is a favorite whose sync decides (see [`assess`]), `?5` whether it
+/// is a favorite, `?6` [`RETRY_FAILED`] and `?7` [`RECHECK_FOUND`].
+const DUE: &str = "SELECT CASE
+      WHEN q.outcome IS NULL THEN NOT ?4
+      WHEN q.outcome = 'queued' THEN 1
+      WHEN q.outcome = 'failed' THEN q.checked_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?6)
+      WHEN ?5 THEN 0
+      ELSE q.checked_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?7)
+    END
+    FROM (SELECT 1) LEFT JOIN quality_checks q ON q.sha256 = ?1 AND q.provider = ?2 AND q.remote_id = ?3";
 
 /// Pictures this device holds that have a post not compared yet, at most [`BATCH`].
 fn waiting(c: &Connection, sites: &[Site]) -> Result<Vec<(Local, Vec<Candidate>)>> {
-    // A post that is not a favorite brings a file no other device can get unless its original
-    // goes to the sync folder.
-    let others = crate::originals::uploads(c)? || !crate::sync::connected(c)?;
+    let others = found_posts(c)?;
     let mut s = c.prepare(&format!(
         "SELECT f.id, f.sha256, f.path, lf.path, f.width, f.height, f.size_bytes {ELIGIBLE}
-             ORDER BY f.created_at DESC, f.id LIMIT ?2 OFFSET ?3"
+             ORDER BY f.created_at DESC, f.id LIMIT ?3 OFFSET ?4"
     ))?;
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut offset = 0;
     while found.len() < BATCH {
         let page: Vec<Local> = s
-            .query_map(params![OWNER_ID, PAGE, offset], |r| {
+            .query_map(params![OWNER_ID, others, PAGE, offset], |r| {
                 let path: String = r.get(2)?;
-                let extension = Path::new(&path)
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
                 Ok(Local {
                     id: r.get(0)?,
                     sha: r.get(1)?,
-                    quality: Quality::new(r.get(4)?, r.get(5)?, &extension, Some(r.get(6)?)),
+                    quality: Quality::new(r.get(4)?, r.get(5)?, &extension(&path), Some(r.get(6)?)),
                     path,
                     folder: r.get(3)?,
                 })
@@ -318,7 +341,7 @@ fn waiting(c: &Connection, sites: &[Site]) -> Result<Vec<(Local, Vec<Candidate>)
     Ok(found)
 }
 
-/// The posts of `local` not compared with it yet.
+/// The posts of `local` due for a comparison, on sites that are on.
 fn unchecked(
     c: &Connection,
     sites: &[Site],
@@ -345,13 +368,29 @@ fn unchecked(
     }
     let mut unchecked = Vec::new();
     for candidate in candidates {
-        let checked: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM quality_checks WHERE sha256 = ?1 AND provider = ?2 AND remote_id = ?3)",
-            params![local.sha, candidate.provider, candidate.remote_id],
+        // A post on a site turned off waits until it is on again.
+        let Some(site) = sites
+            .iter()
+            .find(|s| s.enabled && provider(s) == candidate.provider)
+        else {
+            continue;
+        };
+        let decided_by_sync = candidate.favorite && crate::favorites::synced_daily(site);
+        let due: bool = c.query_row(
+            DUE,
+            params![
+                local.sha,
+                candidate.provider,
+                candidate.remote_id,
+                decided_by_sync,
+                candidate.favorite,
+                RETRY_FAILED,
+                RECHECK_FOUND
+            ],
             |r| r.get(0),
         )?;
         // A favorite and a found post may be the same post; the favorite comes first.
-        if !checked
+        if due
             && !unchecked.iter().any(|u: &Candidate| {
                 u.provider == candidate.provider && u.remote_id == candidate.remote_id
             })
@@ -391,6 +430,84 @@ fn announced(post: &Value) -> Option<Quality> {
     Some(Quality::new(width, height, &extension, number("fileSize")))
 }
 
+/// How a post's announced quality is stored, to notice when the site changes its file.
+fn stamp(quality: Quality) -> String {
+    format!(
+        "{}x{} {} {}",
+        quality.width,
+        quality.height,
+        if quality.lossless {
+            "lossless"
+        } else {
+            "lossy"
+        },
+        quality.bytes.map_or("?".to_owned(), |b| b.to_string())
+    )
+}
+
+fn extension(path: &str) -> String {
+    Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// Compares what a favorite's post says about its file with the library file `file_id`, as the
+/// favorites sync reads the post anyway. A post said to be better is queued for the worker to
+/// download; one that is not is recorded as not better, with no request. A post whose file the
+/// site changed since it was last looked at is looked at again. A post that does not say what
+/// its file is gets queued once, for the worker to ask the site.
+pub(crate) fn assess(
+    c: &Connection,
+    file_id: &str,
+    provider: &str,
+    remote_id: &str,
+    post: &Value,
+) -> Result<()> {
+    let local = c
+        .query_row(
+            "SELECT sha256, path, width, height, size_bytes FROM files
+             WHERE id = ?1 AND media_type = 'IMAGE' AND width > 0 AND height > 0",
+            [file_id],
+            |r| {
+                let path: String = r.get(1)?;
+                Ok((
+                    r.get::<_, String>(0)?,
+                    Quality::new(r.get(2)?, r.get(3)?, &extension(&path), r.get(4)?),
+                ))
+            },
+        )
+        .optional()?;
+    let Some((sha, quality)) = local else {
+        return Ok(());
+    };
+    let Some(remote) = announced(post) else {
+        c.execute(
+            &format!(
+                "INSERT INTO quality_checks (sha256, provider, remote_id, checked_at, outcome)
+             VALUES (?1, ?2, ?3, {NOW}, 'queued') ON CONFLICT DO NOTHING"
+            ),
+            params![sha, provider, remote_id],
+        )?;
+        return Ok(());
+    };
+    let outcome = if better(remote, quality) {
+        "queued"
+    } else {
+        Outcome::NotBetter.text()
+    };
+    c.execute(
+        &format!("INSERT INTO quality_checks (sha256, provider, remote_id, checked_at, outcome, announced)
+         VALUES (?1, ?2, ?3, {NOW}, ?4, ?5)
+         ON CONFLICT(sha256, provider, remote_id) DO UPDATE SET
+           checked_at = excluded.checked_at, outcome = excluded.outcome, announced = excluded.announced
+         WHERE quality_checks.announced IS NOT excluded.announced"),
+        params![sha, provider, remote_id, outcome, stamp(remote)],
+    )?;
+    Ok(())
+}
+
 /// The quality of a downloaded picture, read from the file itself.
 async fn measured(path: &Path, extension: &str) -> Option<Quality> {
     let owned = path.to_owned();
@@ -415,20 +532,33 @@ async fn measured(path: &Path, extension: &str) -> Option<Quality> {
 
 /// Compares `candidate`'s post with `local` and, when it shows the same picture better, puts it
 /// in the library in place of `local`. Nothing is downloaded unless the site says its file is
-/// better.
+/// better. Also returns what the post says about its file.
 async fn compare(
     db: &Database,
     t: &Transport,
     site: &Site,
     local: &Local,
     candidate: &Candidate,
-) -> Result<Outcome> {
+) -> Result<(Outcome, Option<Quality>)> {
     let Some(post) = engines::single(t, site, &candidate.remote_id).await? else {
-        return Ok(Outcome::Unavailable);
+        return Ok((Outcome::Unavailable, None));
     };
-    if !announced(&post).is_some_and(|remote| better(remote, local.quality)) {
-        return Ok(Outcome::NotBetter);
+    let remote = announced(&post);
+    if !remote.is_some_and(|remote| better(remote, local.quality)) {
+        return Ok((Outcome::NotBetter, remote));
     }
+    Ok((upgrade(db, t, site, local, candidate, post).await?, remote))
+}
+
+/// Downloads `post`, said to be better than `local`, and replaces `local` when it is.
+async fn upgrade(
+    db: &Database,
+    t: &Transport,
+    site: &Site,
+    local: &Local,
+    candidate: &Candidate,
+    post: Value,
+) -> Result<Outcome> {
     let download = favorite_library::fetch(db, t, site, &candidate.remote_id, Some(post)).await?;
     let Some(remote) = measured(download.file(), download.extension()).await else {
         return Ok(Outcome::NotBetter);
@@ -507,7 +637,11 @@ async fn swap(
         }
         let new_id =
             favorite_library::save(db, site, &candidate.remote_id, download, favorite).await?;
-        let old = local.sha.clone();
+        let (old, provider, remote_id) = (
+            local.sha.clone(),
+            candidate.provider.clone(),
+            candidate.remote_id.clone(),
+        );
         db.call(move |c| {
             let tx = c.transaction()?;
             let new: String =
@@ -516,6 +650,12 @@ async fn swap(
                 })?;
             move_file_data(&tx, &old, &new)?;
             record(&tx, &old, &new)?;
+            // The new file is the post's own file: comparing them would cost a request.
+            tx.execute(
+                &format!("INSERT OR IGNORE INTO quality_checks (sha256, provider, remote_id, checked_at, outcome)
+                 VALUES (?1, ?2, ?3, {NOW}, 'not-better')"),
+                params![new, provider, remote_id],
+            )?;
             tx.commit()?;
             Ok(())
         })
@@ -537,13 +677,14 @@ struct Round {
     replaced: usize,
 }
 
-/// Compares every waiting post with its file once. Returns how many files were replaced.
+/// Compares the posts due in one round. Returns how many files were replaced.
+#[cfg(test)]
 pub(crate) async fn check(db: &Database, t: &Transport) -> Result<usize> {
     Ok(round(db, t).await?.replaced)
 }
 
-/// Runs rounds until no post is left to compare, or only posts that fail are. For the iPhone's
-/// background window, which ends when iOS takes the time back.
+/// Runs rounds until no post is due, or only posts on sites that do not answer are. Returns how
+/// many files were replaced.
 pub(crate) async fn catch_up(db: &Database, t: &Transport) -> Result<usize> {
     let mut replaced = 0;
     loop {
@@ -568,15 +709,19 @@ async fn round(db: &Database, t: &Transport) -> Result<Round> {
         })
         .await?;
     let (mut compared, mut replaced) = (0, 0);
+    // Sites that did not answer or asked for a pause; their posts wait for a later round.
+    let mut resting = std::collections::HashSet::new();
     for (local, candidates) in waiting {
         for candidate in candidates {
             let Some(site) = sites
                 .iter()
                 .find(|s| s.enabled && provider(s) == candidate.provider)
+                .filter(|s| !resting.contains(&s.id))
             else {
                 continue;
             };
             live(|l| l.state = "waiting");
+            tokio::time::sleep(GAP).await;
             crate::favorite_links::wait_for_quiet().await;
             // The person may turn it off during the round.
             if !db.call(|c| enabled(c)).await? {
@@ -584,29 +729,34 @@ async fn round(db: &Database, t: &Transport) -> Result<Round> {
                 return Ok(Round { compared, replaced });
             }
             live(|l| l.state = "checking");
-            let outcome = match compare(db, t, site, &local, &candidate).await {
-                Ok(outcome) => outcome,
-                // Tried again on a later round.
+            let (outcome, remote) = match compare(db, t, site, &local, &candidate).await {
+                Ok(result) => result,
                 Err(error) => {
-                    live(|l| l.errors += 1);
                     eprintln!(
                         "[developer] Cannot compare a post of {} with a library picture: {error}",
                         site.id
                     );
-                    continue;
+                    if crate::booru_http::site_unavailable(&error) {
+                        resting.insert(site.id.clone());
+                        continue;
+                    }
+                    (Outcome::Failed, None)
                 }
             };
-            let (sha, provider, remote_id, text) = (
+            let (sha, provider, remote_id, text, stamp) = (
                 local.sha.clone(),
                 candidate.provider.clone(),
                 candidate.remote_id.clone(),
                 outcome.text(),
+                remote.map(stamp),
             );
             db.call(move |c| {
                 c.execute(
-                    &format!("INSERT OR REPLACE INTO quality_checks (sha256, provider, remote_id, checked_at, outcome)
-                     VALUES (?1, ?2, ?3, {NOW}, ?4)"),
-                    params![sha, provider, remote_id, text],
+                    &format!("INSERT INTO quality_checks (sha256, provider, remote_id, checked_at, outcome, announced)
+                     VALUES (?1, ?2, ?3, {NOW}, ?4, ?5)
+                     ON CONFLICT(sha256, provider, remote_id) DO UPDATE SET checked_at = excluded.checked_at,
+                       outcome = excluded.outcome, announced = coalesce(excluded.announced, quality_checks.announced)"),
+                    params![sha, provider, remote_id, text, stamp],
                 )?;
                 Ok(())
             })
@@ -626,7 +776,8 @@ async fn round(db: &Database, t: &Transport) -> Result<Round> {
     Ok(Round { compared, replaced })
 }
 
-/// Checks the library in the background, a batch every [`PERIOD`].
+/// Checks the library in the background: rounds one after another while posts are due, then a
+/// rest of [`PERIOD`].
 pub(crate) async fn watch(db: Database) {
     let t = Transport::default();
     loop {
@@ -635,7 +786,7 @@ pub(crate) async fn watch(db: Database) {
             l.next_round_at = None;
         });
         crate::favorite_links::wait_for_quiet().await;
-        if let Err(error) = check(&db, &t).await {
+        if let Err(error) = catch_up(&db, &t).await {
             eprintln!("[developer] Cannot look for better copies of library pictures: {error}");
         }
         let next = SystemTime::now() + PERIOD;
@@ -662,26 +813,30 @@ async fn status(State(db): State<Database>) -> Result<Json<Value>> {
     let l = LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     summary["state"] = json!(l.state);
     summary["nextRoundAt"] = json!(l.next_round_at);
-    summary["errors"] = json!(l.errors);
     Ok(Json(summary))
 }
 
 /// What the library holds for the progress panel: pictures with a post to compare, those
 /// compared at least once, the outcome of every comparison and the latest replacements.
 fn summary(c: &mut Connection) -> Result<Value> {
+    let others = found_posts(c)?;
     let pictures: i64 = c.query_row(
         &format!("SELECT count(DISTINCT f.sha256) {ELIGIBLE}"),
-        [OWNER_ID],
+        params![OWNER_ID, others],
         |r| r.get(0),
     )?;
     let replaced: i64 = c.query_row("SELECT count(*) FROM file_replacements", [], |r| r.get(0))?;
+    // A queued or failed post has not been compared yet.
     let compared: i64 = c.query_row(
-        "SELECT count(DISTINCT sha256) FROM quality_checks",
-        [],
+        &format!(
+            "SELECT count(DISTINCT f.sha256) {ELIGIBLE} AND EXISTS (SELECT 1 FROM quality_checks q
+           WHERE q.sha256 = f.sha256 AND q.outcome NOT IN ('queued', 'failed'))"
+        ),
+        params![OWNER_ID, others],
         |r| r.get(0),
     )?;
-    let mut outcomes =
-        json!({"replaced": 0, "not-better": 0, "other-picture": 0, "unavailable": 0});
+    let mut outcomes = json!({"replaced": 0, "not-better": 0, "other-picture": 0, "unavailable": 0,
+        "queued": 0, "failed": 0});
     {
         let mut s = c.prepare("SELECT outcome, count(*) FROM quality_checks GROUP BY outcome")?;
         let rows = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
@@ -698,7 +853,7 @@ fn summary(c: &mut Connection) -> Result<Value> {
                 "width": r.get::<_, i64>(at)?,
                 "height": r.get::<_, i64>(at + 1)?,
                 "bytes": r.get::<_, i64>(at + 2)?,
-                "extension": Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase(),
+                "extension": extension(&path),
             }),
         })
     };
@@ -730,7 +885,7 @@ fn summary(c: &mut Connection) -> Result<Value> {
     Ok(json!({
         "enabled": enabled(c)?,
         "pictures": pictures + replaced,
-        "compared": compared,
+        "compared": compared + replaced,
         "outcomes": outcomes,
         "recent": recent,
     }))

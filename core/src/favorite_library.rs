@@ -168,9 +168,8 @@ async fn existing(
         if let Some(post) = post.cloned() {
             let (file, id, provider) = (file_id.clone(), id.to_owned(), remote::provider(site));
             db.call(move |c| {
-                Ok(crate::files::save_relations(
-                    c, &file, &provider, &id, &post,
-                )?)
+                crate::files::save_relations(c, &file, &provider, &id, &post)?;
+                crate::best_quality::assess(c, &file, &provider, &id, &post)
             })
             .await?;
         }

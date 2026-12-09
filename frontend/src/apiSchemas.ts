@@ -85,12 +85,12 @@ export const bestQualityStatusSchema = z.object({
   enabled: z.boolean(),
   state: z.enum(['idle', 'waiting', 'checking']),
   nextRoundAt: z.number().int().nullable(),
-  errors: z.number().int().nonnegative(),
   pictures: z.number().int().nonnegative(),
   compared: z.number().int().nonnegative(),
   outcomes: z.object({
     replaced: z.number().int().nonnegative(), 'not-better': z.number().int().nonnegative(),
-    'other-picture': z.number().int().nonnegative(), unavailable: z.number().int().nonnegative()
+    'other-picture': z.number().int().nonnegative(), unavailable: z.number().int().nonnegative(),
+    queued: z.number().int().nonnegative(), failed: z.number().int().nonnegative()
   }),
   recent: z.array(z.object({
     replacedAt: z.string(), provider: z.string().nullable(), fileId: z.string().nullable(),
