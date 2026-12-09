@@ -823,20 +823,9 @@ async fn the_sync_looks_again_only_at_a_post_whose_file_changed() {
     run(json!({"fileExt": "gif"})).await;
     assert!(outcomes(&db).await.is_empty());
 
-    // A post that does not say what its file is goes to the worker once.
-    run(json!({})).await;
-    assert_eq!(read(&db).await.0, "queued");
-    db.call(|c| {
-        c.execute(
-            "UPDATE quality_checks SET outcome = 'not-better', announced = '160x120 lossless 9'",
-            [],
-        )?;
-        Ok(())
-    })
-    .await
-    .unwrap();
-    run(json!({})).await;
-    assert_eq!(read(&db).await.0, "not-better");
+    // A post that does not say what its file is costs the worker a request for nothing.
+    run(json!({"fileExt": "png"})).await;
+    assert!(outcomes(&db).await.is_empty());
 
     // The worker's verdict stays while the post says the same.
     run(listed(160, 120, "png", 9)).await;

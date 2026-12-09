@@ -457,7 +457,7 @@ fn extension(path: &str) -> String {
 /// favorites sync reads the post anyway. A post said to be better is queued for the worker to
 /// download; one that is not is recorded as not better, with no request. A post whose file the
 /// site changed since it was last looked at is looked at again. A post that does not say what
-/// its file is gets queued once, for the worker to ask the site.
+/// its file is, or a video or GIF, is left alone.
 pub(crate) fn assess(
     c: &Connection,
     file_id: &str,
@@ -489,14 +489,8 @@ pub(crate) fn assess(
     if skipped(&local_extension) || skipped(&posted) {
         return Ok(());
     }
+    // Without a size nothing can be compared: the worker would ask the site for nothing.
     let Some(remote) = announced(post) else {
-        c.execute(
-            &format!(
-                "INSERT INTO quality_checks (sha256, provider, remote_id, checked_at, outcome)
-             VALUES (?1, ?2, ?3, {NOW}, 'queued') ON CONFLICT DO NOTHING"
-            ),
-            params![sha, provider, remote_id],
-        )?;
         return Ok(());
     };
     let outcome = if better(remote, quality) {
