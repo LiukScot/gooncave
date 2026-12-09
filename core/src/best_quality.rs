@@ -471,17 +471,24 @@ pub(crate) fn assess(
              WHERE id = ?1 AND media_type = 'IMAGE' AND width > 0 AND height > 0",
             [file_id],
             |r| {
-                let path: String = r.get(1)?;
+                let extension = extension(&r.get::<_, String>(1)?);
                 Ok((
                     r.get::<_, String>(0)?,
-                    Quality::new(r.get(2)?, r.get(3)?, &extension(&path), r.get(4)?),
+                    Quality::new(r.get(2)?, r.get(3)?, &extension, r.get(4)?),
+                    extension,
                 ))
             },
         )
         .optional()?;
-    let Some((sha, quality)) = local else {
+    let Some((sha, quality, local_extension)) = local else {
         return Ok(());
     };
+    // The worker never compares a video or a GIF.
+    let skipped = |ext: &str| gallery_matches::SKIPPED_EXTENSIONS.contains(&ext);
+    let posted = post["fileExt"].as_str().unwrap_or("").to_ascii_lowercase();
+    if skipped(&local_extension) || skipped(&posted) {
+        return Ok(());
+    }
     let Some(remote) = announced(post) else {
         c.execute(
             &format!(

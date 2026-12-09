@@ -819,6 +819,10 @@ async fn the_sync_looks_again_only_at_a_post_whose_file_changed() {
         .unwrap();
     assert!(outcomes(&db).await.is_empty());
 
+    // The worker never compares a GIF, so none is queued.
+    run(json!({"fileExt": "gif"})).await;
+    assert!(outcomes(&db).await.is_empty());
+
     // A post that does not say what its file is goes to the worker once.
     run(json!({})).await;
     assert_eq!(read(&db).await.0, "queued");
