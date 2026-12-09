@@ -424,7 +424,12 @@ fn only_errors_that_say_nothing_about_the_post_count_as_the_site_being_unavailab
         };
         assert!(site_unavailable(&error), "{status}");
     }
-    for message in [NO_ANSWER, LOOKUP_TIMED_OUT, UNREACHABLE] {
+    for message in [
+        NO_ANSWER,
+        LOOKUP_TIMED_OUT,
+        crate::browser::UNREACHABLE,
+        crate::browser::STOPPED,
+    ] {
         assert!(site_unavailable(&remote(message)), "{message}");
     }
     assert!(site_unavailable(&captcha()));

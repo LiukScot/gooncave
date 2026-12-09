@@ -104,7 +104,7 @@ impl Transport {
         )
         .await
         .map_err(|_| remote(LOOKUP_TIMED_OUT))?
-        .map_err(|_| remote(UNREACHABLE))?
+        .map_err(|_| remote(crate::browser::UNREACHABLE))?
         .collect();
         let allowed = |ip: IpAddr| public_ip(ip) || (ip.is_loopback() && self.loopback_allowed());
         if addrs.is_empty() || addrs.iter().any(|a| !allowed(a.ip())) {

@@ -12,12 +12,10 @@ pub(super) const NO_ANSWER: &str =
     "The site's answer was interrupted. Check the post on the original site before retrying.";
 pub(super) const LOOKUP_TIMED_OUT: &str =
     "The site's address lookup timed out. Check your connection and try again.";
-pub(super) const UNREACHABLE: &str =
-    "The site could not be reached. Check your connection and try again.";
 const SITE_FAULT: &str = "The site has a problem of its own and could not answer. Try again later.";
 
 /// Whether `error` says nothing about the post asked for: the site did not answer, is down, has
-/// a fault of its own or asks for a pause. The same request may work later.
+/// a fault of its own or asks for a pause, or the browser that reads it stopped. The same request may work later.
 pub(crate) fn site_unavailable(error: &Error) -> bool {
     match error {
         Error::Refused { .. } => true,
@@ -25,7 +23,8 @@ pub(crate) fn site_unavailable(error: &Error) -> bool {
             OFFLINE,
             NO_ANSWER,
             LOOKUP_TIMED_OUT,
-            UNREACHABLE,
+            crate::browser::UNREACHABLE,
+            crate::browser::STOPPED,
             SITE_FAULT,
         ]
         .contains(&message.as_str()),
