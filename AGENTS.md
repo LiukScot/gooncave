@@ -1,4 +1,4 @@
-version: 37
+version: 38
 - always update version (+1) when editing this file
 
 # Agent instructions
@@ -344,6 +344,7 @@ issues and PRs from being smaller than that cost.
 ## 11. Performance
 
 - Mantieni rapide le richieste che alimentano schermate interattive. Prima di aggiungere query, download o chiamate di rete al percorso principale, prova a riusare i dati già disponibili o ad aggregare il lavoro senza aumentare la latenza. Se il lavoro accessorio è costoso, eseguilo dopo la prima risposta e aggiorna la schermata senza spostare gli elementi già mostrati. Aggiungi una richiesta separata solo quando riuso e aggregazione non possono soddisfare il contratto.
+- Design each feature for the fewest network requests and the least CPU, memory, battery and storage it needs. Before adding a request, a background job or a sync step, look for an existing one that already reads the same data and extend it. Example: Keep the best quality takes each favorite's size from the favorites sync instead of asking the site again. State in the PR which requests or jobs the feature adds and why none could be reused.
 - In ogni schermata, quando arrivano nuovi elementi (anche con "Load more"), non spostare quelli già mostrati né inserire nuovi elementi prima del punto in cui si trova l'utente.
 - Avoid per-item I/O in loops. Batch requests or use a relational join
   when the data source supports it.
