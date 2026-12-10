@@ -246,24 +246,29 @@ export function ExtraSettings({
     TOGGLES.filter(
       (item) => item.group === group && (item.key !== 'deleteAddedPhotos' || photoLibraryAvailable)
     ).map(({ key, label, description, icon }) => (
-      <div key={key} className="list-group-item flex items-center gap-3">
-        <RowIcon icon={icon} />
-        <span className="flex-1 min-w-0">
-          <label className="block font-medium" htmlFor={`extra-${key}`}>
-            {label}
-          </label>
-          <span className="block text-muted-foreground text-xs">
-            {description}
+      <div key={key} className="list-group-item">
+        <div className="flex items-center gap-3">
+          <RowIcon icon={icon} />
+          <span className="flex-1 min-w-0">
+            <label className="block font-medium" htmlFor={`extra-${key}`}>
+              {label}
+            </label>
+            <span className="block text-muted-foreground text-xs">
+              {description}
+            </span>
           </span>
-        </span>
-        <input
-          className="form-check-input shrink-0"
-          type="checkbox"
-          id={`extra-${key}`}
-          name={`extra-${key}`}
-          checked={settings[key]}
-          onChange={() => void toggle(key)}
-        />
+          <input
+            className="form-check-input shrink-0"
+            type="checkbox"
+            id={`extra-${key}`}
+            name={`extra-${key}`}
+            checked={settings[key]}
+            onChange={() => void toggle(key)}
+          />
+        </div>
+        {key === 'keepBestQuality' && settings.keepBestQuality && settings.debugInfo ? (
+          <BestQualityProgress />
+        ) : null}
       </div>
     ));
 
@@ -355,7 +360,6 @@ export function ExtraSettings({
         <TrashToggle />
         <CacheLimit />
         {toggles('data')}
-        {settings.keepBestQuality && settings.debugInfo ? <BestQualityProgress /> : null}
       </ExtraGroup>
       {error ? (
         <div className="text-destructive text-sm mt-2">{error}</div>

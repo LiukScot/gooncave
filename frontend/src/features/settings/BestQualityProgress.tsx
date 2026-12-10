@@ -24,7 +24,7 @@ export function BestQualityProgress() {
   const value = status.data;
   if (status.isError) {
     return (
-      <div className="list-group-item text-destructive text-xs" role="alert">
+      <div className="mt-2 text-destructive text-xs" role="alert">
         Cannot read the progress: {status.error.message}
       </div>
     );
@@ -32,7 +32,7 @@ export function BestQualityProgress() {
   if (!value) return null;
   const { outcomes } = value;
   return (
-    <section className="list-group-item text-xs" aria-labelledby="best-quality-progress-heading">
+    <section className="mt-3 text-xs" aria-labelledby="best-quality-progress-heading">
       <h3 className="font-medium text-sm" id="best-quality-progress-heading">Best quality progress</h3>
       <div className="text-muted-foreground mt-1" role="status" aria-live="polite">
         {stateText(value)} {value.compared} of {value.pictures} pictures compared at least once.
