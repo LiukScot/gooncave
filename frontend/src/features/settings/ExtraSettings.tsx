@@ -139,7 +139,7 @@ const TOGGLES: {
     icon: History,
     group: 'browsing',
     label: 'History',
-    description: 'Lists what you have seen, for History and Unread only. Off deletes it.'
+    description: 'Remembers what you saw. Turning it off deletes it.'
   }
 ];
 
