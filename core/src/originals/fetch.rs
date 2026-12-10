@@ -86,6 +86,14 @@ pub(super) async fn fetch_locked(
         let _writes = db.favorites.writes.lock().await;
         favorite_posts(db, path).await?
     };
+    let ranked = sha.clone();
+    let posts = db
+        .call(move |c| {
+            crate::best_quality::own_copy_first(c, &ranked, posts, |(site, id)| {
+                (booru_favorites::provider(site), id.clone())
+            })
+        })
+        .await?;
     for (site, remote_id) in posts {
         let provider = booru_favorites::provider(&site);
         // Downloaded without the lock, so other favorite changes do not wait for it.

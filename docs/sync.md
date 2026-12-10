@@ -225,6 +225,17 @@ opposite ways. Custom sites in its preferred list travel by address.
   is seen within a day. A favorite on another site is compared once. A
   favorite GoonCave downloads counts as compared with its own post, and a post
   whose site gives no size is never asked again.
+- A post that gives as many pixels in as many bytes as the library file is
+  that file, so it is not better, even when the format of a file known only
+  from sync is unknown.
+- Opening a picture whose original is not on the device downloads it from the
+  sync folder; otherwise from the favorite whose site last said its file is
+  this very file, then from the others. A better copy found by the favorites
+  sync then replaces it at the next comparison round.
+- The progress bar in Extra counts only the pictures this device holds, and
+  the outcomes are those of their posts; the pictures whose original is on
+  another device are compared there. The Replaced row counts the replacements
+  of every device, as the list of the latest ones.
 - A post found by tagging is compared once, then again every 90 days. A post on
   a site turned off waits until the site is on. A comparison that fails is
   tried again after a day; a site that does not answer, is down or asks for a

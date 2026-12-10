@@ -892,6 +892,87 @@ async fn a_freed_favorite_opens_from_its_site_without_a_sync_folder_in_time() {
     );
 }
 
+/// Adds the site `name`, which serves `picture` as its post 7, and makes post 7 a favorite of the
+/// only file of `device`. Returns how many times the picture was downloaded.
+async fn favorite_on(
+    device: &Device,
+    name: &str,
+    picture: Vec<u8>,
+) -> Arc<std::sync::atomic::AtomicUsize> {
+    let downloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let post = json!({"post": {"id": 7, "file": {"url": format!("{base}/file.png"), "ext": "png"}, "tags": {}}});
+    let counted = downloads.clone();
+    let app = Router::new()
+        .route("/posts/{id}", get(move || async move { Json(post) }))
+        .route(
+            "/file.png",
+            get(move || async move {
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                picture
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    device
+        .sql(&format!(
+            "INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,username,api_key,is_preset,enabled,sort_order,site_auto_fav_enabled,created_at,updated_at)
+               VALUES ('{name}','{OWNER_ID}','{name}','e621','{base}','fake-user','fake-key',0,1,0,0,{NOW},{NOW});
+             INSERT INTO favorite_items (user_id,provider,remote_id,file_path,created_at,updated_at)
+               SELECT '{OWNER_ID}','{name}','7',path,{NOW},{NOW} FROM files"
+        ))
+        .await;
+    downloads
+}
+
+#[tokio::test]
+async fn an_online_only_favorite_opens_from_the_site_that_has_this_very_file() {
+    if !allows_local_sites(
+        "originals::tests::an_online_only_favorite_opens_from_the_site_that_has_this_very_file",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (small, large) = (dir.path().join("small.png"), dir.path().join("large.png"));
+    crate::sync::tests::picture(&small, "testsrc=s=64x48");
+    crate::sync::tests::picture(&large, "testsrc=s=128x96");
+    let b = Device::open(&silent().await, &[("small.png", &small)]).await;
+    b.sql("DELETE FROM user_settings WHERE key = 'sync.webdav'")
+        .await;
+    // The site listed first has a better file, which is a different file.
+    let from_large = favorite_on(&b, "largesite", std::fs::read(&large).unwrap()).await;
+    let from_small = favorite_on(&b, "smallsite", std::fs::read(&small).unwrap()).await;
+    let sha = b.value("SELECT sha256 FROM files").await.unwrap();
+    let (bytes, more) = (
+        std::fs::metadata(&small).unwrap().len(),
+        std::fs::metadata(&large).unwrap().len(),
+    );
+    // What the favorites sync recorded when it read both posts.
+    b.sql(&format!(
+        "INSERT INTO quality_checks (sha256, provider, remote_id, checked_at, outcome, announced) VALUES
+           ('{sha}', 'largesite', '7', {NOW}, 'queued', '128x96 lossless {more}'),
+           ('{sha}', 'smallsite', '7', {NOW}, 'not-better', '64x48 lossless {bytes}')"
+    ))
+    .await;
+    let id = b.value("SELECT id FROM files").await.unwrap();
+    free_space_of(&b.db, &Listing::default(), Some(&sha))
+        .await
+        .unwrap();
+
+    fetch(&b.db, &id).await.unwrap();
+
+    use std::sync::atomic::Ordering::Relaxed;
+    assert_eq!(
+        (from_large.load(Relaxed), from_small.load(Relaxed)),
+        (0, 1),
+        "downloads from the site with another file and the one with this file"
+    );
+    assert_eq!(
+        b.value("SELECT location_type FROM files").await.as_deref(),
+        Some("LOCAL")
+    );
+}
+
 #[tokio::test]
 async fn a_returning_original_whose_thumbnail_is_gone_gets_a_new_one() {
     if !allows_local_sites(

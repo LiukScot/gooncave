@@ -89,7 +89,7 @@ impl Quality {
 
 /// Whether `candidate` is better than `current`: more pixels; with as many pixels, a lossless
 /// file over a lossy one; in the same format, a larger file, which is less compressed. A size
-/// nobody knows never wins.
+/// nobody knows never wins, and as many pixels in as many bytes is the same file.
 pub(crate) fn better(candidate: Quality, current: Quality) -> bool {
     let (a, b) = (
         candidate.width * candidate.height,
@@ -97,6 +97,11 @@ pub(crate) fn better(candidate: Quality, current: Quality) -> bool {
     );
     if a != b {
         return a > b;
+    }
+    // As many pixels in as many bytes is the same file: a file known only from sync has no
+    // extension, so its format is unknown.
+    if candidate.bytes.is_some() && candidate.bytes == current.bytes {
+        return false;
     }
     if candidate.lossless != current.lossless {
         return candidate.lossless;
@@ -449,6 +454,60 @@ fn stamp(quality: Quality) -> String {
         },
         quality.bytes.map_or("?".to_owned(), |b| b.to_string())
     )
+}
+
+/// Reads back what [`stamp`] stored.
+fn stamped(text: &str) -> Option<Quality> {
+    let mut parts = text.split(' ');
+    let (width, height) = parts.next()?.split_once('x')?;
+    Some(Quality {
+        width: width.parse().ok()?,
+        height: height.parse().ok()?,
+        lossless: parts.next()? == "lossless",
+        bytes: parts.next()?.parse().ok(),
+    })
+}
+
+/// Orders the favorites of the file `sha`, given as `(provider, remote_id)` by `post`, so those
+/// whose site last said its file is this very file come first (see [`assess`]); the others keep
+/// their order. A file downloaded from another post is a different file, so opening it from
+/// that post would download again.
+pub(crate) fn own_copy_first<T>(
+    c: &Connection,
+    sha: &str,
+    posts: Vec<T>,
+    post: impl Fn(&T) -> (String, String),
+) -> Result<Vec<T>> {
+    // A file only on another device has no extension in its path, so the format is left out.
+    let own: Option<(i64, i64, i64)> = c
+        .query_row(
+            "SELECT width, height, size_bytes FROM files WHERE sha256 = ?1 LIMIT 1",
+            [sha],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let mut s = c.prepare(
+        "SELECT announced FROM quality_checks WHERE sha256 = ?1 AND provider = ?2 AND remote_id = ?3",
+    )?;
+    let (mut first, mut rest) = (Vec::new(), Vec::new());
+    for item in posts {
+        let (provider, remote_id) = post(&item);
+        let said: Option<String> = s
+            .query_row(params![sha, provider, remote_id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        let same = said
+            .as_deref()
+            .and_then(stamped)
+            .is_some_and(|q| own == Some((q.width, q.height, q.bytes.unwrap_or(-1))));
+        if same {
+            first.push(item);
+        } else {
+            rest.push(item);
+        }
+    }
+    first.extend(rest);
+    Ok(first)
 }
 
 fn extension(path: &str) -> String {
@@ -854,6 +913,13 @@ fn summary(c: &mut Connection) -> Result<Value> {
         |r| r.get(0),
     )?;
     let replaced: i64 = c.query_row("SELECT count(*) FROM file_replacements", [], |r| r.get(0))?;
+    // Replacements of pictures whose new file this device holds; the others were another
+    // device's pictures.
+    let replaced_here: i64 = c.query_row(
+        &format!("SELECT count(*) FROM file_replacements WHERE new_sha256 IN (SELECT f.sha256 {ELIGIBLE})"),
+        params![OWNER_ID, others],
+        |r| r.get(0),
+    )?;
     // A queued or failed post has not been compared yet.
     let compared: i64 = c.query_row(
         &format!(
@@ -866,13 +932,23 @@ fn summary(c: &mut Connection) -> Result<Value> {
     let mut outcomes = json!({"replaced": 0, "not-better": 0, "other-picture": 0, "unavailable": 0,
         "queued": 0, "failed": 0, "no-size": 0});
     {
-        let mut s = c.prepare("SELECT outcome, count(*) FROM quality_checks GROUP BY outcome")?;
-        let rows = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        // Only the pictures counted above: the favorites sync also records posts of pictures
+        // whose original is on another device, which that device compares.
+        let mut s = c.prepare(&format!(
+            "SELECT outcome, count(*) FROM quality_checks
+             WHERE outcome <> 'replaced' AND sha256 IN (SELECT f.sha256 {ELIGIBLE})
+             GROUP BY outcome"
+        ))?;
+        let rows = s.query_map(params![OWNER_ID, others], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
         for row in rows {
             let (outcome, count) = row?;
             outcomes[outcome] = json!(count);
         }
     }
+    // Replacements sync, so this counts those of every device, as the list below shows them.
+    outcomes["replaced"] = json!(replaced);
     let copy = |r: &rusqlite::Row, at: usize| -> rusqlite::Result<Value> {
         let path: Option<String> = r.get(at + 3)?;
         Ok(match path {
@@ -912,8 +988,8 @@ fn summary(c: &mut Connection) -> Result<Value> {
     };
     Ok(json!({
         "enabled": enabled(c)?,
-        "pictures": pictures + replaced,
-        "compared": compared + replaced,
+        "pictures": pictures + replaced_here,
+        "compared": compared + replaced_here,
         "outcomes": outcomes,
         "recent": recent,
     }))

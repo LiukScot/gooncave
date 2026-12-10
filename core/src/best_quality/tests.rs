@@ -249,6 +249,52 @@ fn more_pixels_win_then_a_lossless_file_then_a_larger_file() {
     ));
 }
 
+#[test]
+fn a_stored_announcement_reads_back_as_it_was_stored() {
+    for bytes in [Some(1234), None] {
+        let quality = Quality {
+            width: 80,
+            height: 60,
+            lossless: true,
+            bytes,
+        };
+        assert_eq!(stamped(&stamp(quality)), Some(quality));
+    }
+    assert_eq!(stamped("80 lossless 1"), None);
+}
+
+#[tokio::test]
+async fn a_post_of_this_very_file_is_not_better_while_its_original_is_on_another_device() {
+    let (_dir, db) = open();
+    let root = db.library().root.clone();
+    picture(&root.join("one.png"), "testsrc=s=80x60", &[]);
+    library::scan(&db).await.unwrap();
+    let (id, sha) = file(&db, "one.png").await;
+    let bytes = std::fs::metadata(root.join("one.png")).unwrap().len();
+    let remote = sha.clone();
+    db.call(move |c| {
+        // A file known only from sync has no extension in its path.
+        c.execute(
+            "UPDATE files SET location_type = 'REMOTE', path = sha256 WHERE sha256 = ?1",
+            [&remote],
+        )?;
+        assess(
+            c,
+            &id,
+            "e621",
+            "1",
+            &json!({"width": 80.0, "height": 60.0, "fileExt": "png", "fileSize": bytes as f64}),
+        )
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        outcomes(&db).await,
+        [("1".to_owned(), "not-better".to_owned())]
+    );
+}
+
 #[tokio::test]
 async fn a_compressed_upload_is_replaced_by_the_original_from_e621() {
     if !allows_local_sites(
@@ -550,13 +596,23 @@ async fn the_progress_counts_compared_pictures_outcomes_and_the_latest_replaceme
     picture(&root.join("old.png"), "testsrc=s=80x60", &[]);
     picture(&root.join("new.png"), "testsrc=s=160x120", &[]);
     picture(&root.join("other.png"), "testsrc2=s=80x60", &[]);
+    picture(&root.join("online.png"), "testsrc2=s=40x30", &[]);
     library::scan(&db).await.unwrap();
     let (_, old) = file(&db, "old.png").await;
     let (new_id, new) = file(&db, "new.png").await;
     let (other_id, other) = file(&db, "other.png").await;
+    let (_, online) = file(&db, "online.png").await;
     let ids = (new_id.clone(), other_id);
     db.call(move |c| {
         record(c, &old, &new)?;
+        // Another device replaced a picture this one never had.
+        record(c, "elsewhere-old", "elsewhere-new")?;
+        // The favorites sync queued a better post for a picture whose original is not here.
+        c.execute("UPDATE files SET location_type = 'REMOTE' WHERE sha256 = ?1", [&online])?;
+        c.execute(
+            &format!("INSERT INTO quality_checks (sha256, provider, remote_id, checked_at, outcome) VALUES (?1, 'e621', '4', {NOW}, 'queued')"),
+            [&online],
+        )?;
         c.execute(&format!("INSERT INTO trash (sha256, trashed_at) VALUES (?1, {NOW})"), [&old])?;
         for id in [&ids.0, &ids.1] {
             c.execute(
@@ -578,14 +634,19 @@ async fn the_progress_counts_compared_pictures_outcomes_and_the_latest_replaceme
     let progress = db.call(summary).await.unwrap();
 
     assert_eq!(progress["enabled"], false);
-    assert_eq!(progress["pictures"], 3, "the two left and the replaced one");
+    assert_eq!(
+        progress["pictures"], 3,
+        "the two left and the one replaced here"
+    );
     assert_eq!(progress["compared"], 2);
     assert_eq!(
         progress["outcomes"],
-        json!({"replaced": 1, "not-better": 1, "other-picture": 0, "unavailable": 1, "queued": 0, "failed": 0, "no-size": 0})
+        json!({"replaced": 2, "not-better": 1, "other-picture": 0, "unavailable": 1, "queued": 0, "failed": 0, "no-size": 0})
     );
     let recent = progress["recent"].as_array().unwrap();
-    assert_eq!(recent.len(), 1);
+    assert_eq!(recent.len(), 2);
+    let recent = recent.iter().find(|r| r["provider"] == "e621").unwrap();
+    let recent = std::slice::from_ref(recent);
     assert_eq!(recent[0]["provider"], "e621");
     assert_eq!(recent[0]["fileId"], new_id.as_str());
     assert_eq!(
