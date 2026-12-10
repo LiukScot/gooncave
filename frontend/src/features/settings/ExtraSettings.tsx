@@ -103,8 +103,8 @@ const TOGGLES: {
     key: 'deleteAddedPhotos',
     icon: ImageMinus,
     group: 'data',
-    label: 'Delete from Photos after adding',
-    description: 'Removes pictures from Photos once added. iOS keeps them 30 days.'
+    label: 'Delete from iPhone after adding',
+    description: 'Removes pictures from iPhone once added.'
   },
   {
     key: 'keepBestQuality',
