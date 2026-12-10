@@ -111,7 +111,7 @@ const TOGGLES: {
     icon: ImageUpscale,
     group: 'data',
     label: 'Keep the best quality',
-    description: 'Replaces files in library with a better quality version, if found on a provider.'
+    description: 'Replaces files in library with a better quality version, if found on a site.'
   },
   {
     key: 'debugInfo',
