@@ -93,15 +93,20 @@ pub(crate) async fn process(
                     width: stored.width,
                     height: stored.height,
                     duration_ms: stored.duration_ms,
+                    ..media::Probe::default()
                 },
                 thumb: Some(thumb.clone()),
             });
         }
     }
-    let probe = media::probe(&path, kind).await.unwrap_or_else(|error| {
+    let mut probe = media::probe(&path, kind).await.unwrap_or_else(|error| {
         eprintln!("Cannot read size of {}: {error}", path.display());
         media::Probe::default()
     });
+    // A GIF's length is for comparing copies; the Library shows a length on videos only.
+    if kind == MediaKind::Image {
+        probe.duration_ms = None;
+    }
     let phash = match kind {
         MediaKind::Image => media::average_hash(&path)
             .await

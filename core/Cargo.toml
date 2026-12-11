@@ -39,6 +39,10 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"
 
+# Already built for tempfile; reads the free space of a disk.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 notify = { version = "8", default-features = false }
 

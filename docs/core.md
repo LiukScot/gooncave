@@ -491,7 +491,12 @@ advertise favorites support. Sites without saved account
 credentials are skipped by the default import so they can still be used for browsing.
 
 Downloads are streamed to temporary files and published only after their media
-content is validated. Each download is limited to 500 MiB and ends after 25
+content is validated. A download stops when the site sends more than 10% over
+the size it gives for the file, or when the library disk falls under 1 GiB free
+(checked at the start and every 64 MiB); there is no fixed size limit. While it
+downloads, the file is named `.favorite-…` with its extension, and the library
+scan leaves it out; the scan removes one not written for an hour, which a stopped
+download left behind. A download ends after 25
 seconds without data, so a slow one goes on while data keeps coming, for up to
 6 hours. API requests, writes and Explore's media still end after 25 seconds
 in all. Other favorite changes do not wait for a download: when it ends, the

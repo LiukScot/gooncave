@@ -1,7 +1,8 @@
-//! Keeping the best copy of each picture. A post that shows a library picture at a higher
-//! resolution, or at the same resolution with less compression, replaces the library file in
-//! place: its tags, stars, read marks, favorites and Library place move to the new file, and the
-//! old file goes to the trash. See `adr/0008-best-quality-replacements.md`.
+//! Keeping the best copy of each picture, video and GIF. A post that shows a library file at a
+//! higher resolution, or at the same resolution with less compression, replaces the library file
+//! in place: its tags, stars, read marks, favorites and Library place move to the new file, and the
+//! old file goes to the trash. A video or a GIF is replaced only by one of its own format, with the
+//! same length, frames and sound. See `adr/0008-best-quality-replacements.md`.
 
 use crate::{
     booru_engines as engines,
@@ -9,8 +10,9 @@ use crate::{
     booru_http::Transport,
     boorus::{self, Site},
     db::{read_setting, Database, OWNER_ID},
-    favorite_library, gallery_matches,
+    duplicates, favorite_library, gallery_matches,
     library::NOW,
+    media::{self, MediaKind},
     source_store, Result,
 };
 use axum::{extract::State, routing::get, Json, Router};
@@ -18,7 +20,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::{
     path::Path,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, OnceLock,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -48,6 +53,8 @@ struct Live {
     /// Milliseconds since 1970 when the worker looks for new posts, while `idle` with nothing
     /// left to compare.
     next_round_at: Option<u64>,
+    /// The last catch-up left videos or GIFs for Wi-Fi.
+    waiting_wifi: bool,
 }
 
 /// Starts a round at once, when the person turns the option on.
@@ -57,23 +64,148 @@ pub(crate) fn wake() {
     WAKE.notify_one();
 }
 
-static LIVE: Mutex<Live> = Mutex::new(Live {
+const IDLE: Live = Live {
     state: "idle",
     next_round_at: None,
-});
+    waiting_wifi: false,
+};
 
-fn live(change: impl FnOnce(&mut Live)) {
-    change(&mut LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+fn live_state() -> &'static Mutex<Live> {
+    // Each test has its own, so tests running side by side do not read each other's rounds.
+    #[cfg(test)]
+    {
+        thread_local!(static LIVE: &'static Mutex<Live> = Box::leak(Box::new(Mutex::new(IDLE))));
+        LIVE.with(|live| *live)
+    }
+    #[cfg(not(test))]
+    {
+        static LIVE: Mutex<Live> = Mutex::new(IDLE);
+        &LIVE
+    }
 }
 
-/// What decides which of two copies of a picture is better.
+fn live(change: impl FnOnce(&mut Live)) {
+    change(
+        &mut live_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    );
+}
+
+/// Whether this device may download videos and GIFs now: unset where any network will do, as on
+/// desktop. The iPhone sets it from what iOS says about its network (see [`network_changed`]).
+fn unmetered() -> &'static OnceLock<AtomicBool> {
+    // Each test has its own, so one that turns Wi-Fi off does not hold back the others.
+    #[cfg(test)]
+    {
+        thread_local!(static UNMETERED: &'static OnceLock<AtomicBool> = Box::leak(Box::default()));
+        UNMETERED.with(|unmetered| *unmetered)
+    }
+    #[cfg(not(test))]
+    {
+        static UNMETERED: OnceLock<AtomicBool> = OnceLock::new();
+        &UNMETERED
+    }
+}
+
+/// Tells the worker whether the device is on a network that costs nothing per byte: Wi-Fi or a
+/// cable that is not a phone's hotspot, outside Low Data Mode. Once called, videos and GIFs wait
+/// for such a network.
+pub(crate) fn network_changed(unmetered_now: bool) {
+    unmetered()
+        .get_or_init(|| AtomicBool::new(unmetered_now))
+        .store(unmetered_now, Ordering::Relaxed);
+}
+
+fn clips_allowed() -> bool {
+    unmetered()
+        .get()
+        .is_none_or(|unmetered| unmetered.load(Ordering::Relaxed))
+}
+
+/// What a file's extension says about it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Format {
+    Lossy,
+    Lossless,
+    Mp4,
+    WebM,
+    Gif,
+    /// A video in a format no site serves.
+    OtherClip,
+    /// Neither a picture nor a video the library reads, such as a Flash file or a zip of frames.
+    Unsupported,
+    /// A file known only from sync has no extension in its path.
+    Unknown,
+}
+
+impl Format {
+    fn of(extension: &str) -> Self {
+        let extension = extension.to_ascii_lowercase();
+        match extension.as_str() {
+            "" => Self::Unknown,
+            "png" => Self::Lossless,
+            "mp4" | "m4v" => Self::Mp4,
+            "webm" => Self::WebM,
+            "gif" => Self::Gif,
+            _ => match media::detect_kind(&Path::new("file").with_extension(&extension)) {
+                Some(MediaKind::Image) => Self::Lossy,
+                Some(MediaKind::Video) => Self::OtherClip,
+                None => Self::Unsupported,
+            },
+        }
+    }
+
+    /// A video or a GIF: it has frames over time.
+    fn clip(self) -> bool {
+        matches!(self, Self::Mp4 | Self::WebM | Self::Gif | Self::OtherClip)
+    }
+
+    /// How the file is read: a GIF is a picture with frames.
+    fn kind(self) -> MediaKind {
+        match self {
+            Self::Mp4 | Self::WebM | Self::OtherClip => MediaKind::Video,
+            _ => MediaKind::Image,
+        }
+    }
+
+    /// Its word in [`stamp`]; pictures keep the words they had before videos were compared.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Lossy | Self::Unknown => "lossy",
+            Self::Lossless => "lossless",
+            Self::Mp4 => "mp4",
+            Self::WebM => "webm",
+            Self::Gif => "gif",
+            Self::OtherClip => "clip",
+            Self::Unsupported => "other",
+        }
+    }
+
+    /// Whether `self` may replace `other`: any picture format replaces another, but a video or a
+    /// GIF only one of its own format. An unknown format is left to the device that has the file.
+    /// A file the library cannot read replaces nothing.
+    fn replaces(self, other: Self) -> bool {
+        if self == Self::Unsupported || other == Self::Unsupported {
+            return false;
+        }
+        !(self.clip() || other.clip())
+            || self == other
+            || Self::Unknown == self
+            || Self::Unknown == other
+    }
+}
+
+/// What decides which of two copies of a file is better, and whether they can be one clip.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Quality {
     pub(crate) width: i64,
     pub(crate) height: i64,
-    pub(crate) lossless: bool,
+    pub(crate) format: Format,
     /// `None` when a site does not say how large its file is.
     pub(crate) bytes: Option<i64>,
+    /// The length of a video or a GIF, when known.
+    pub(crate) duration_ms: Option<i64>,
 }
 
 impl Quality {
@@ -81,16 +213,50 @@ impl Quality {
         Self {
             width,
             height,
-            lossless: extension.eq_ignore_ascii_case("png"),
+            format: Format::of(extension),
             bytes,
+            duration_ms: None,
+        }
+    }
+
+    fn lasting(self, duration_ms: Option<i64>) -> Self {
+        Self {
+            duration_ms: duration_ms.filter(|ms| *ms > 0),
+            ..self
         }
     }
 }
 
-/// Whether `candidate` is better than `current`: more pixels; with as many pixels, a lossless
-/// file over a lossy one; in the same format, a larger file, which is less compressed. A size
-/// nobody knows never wins, and as many pixels in as many bytes is the same file.
+/// Whether two copies last as long as one clip does; a length nobody knows passes.
+fn same_length(a: Quality, b: Quality) -> bool {
+    match (a.duration_ms, b.duration_ms) {
+        (Some(a), Some(b)) => duplicates::close_durations(a, b),
+        _ => true,
+    }
+}
+
+/// Why `candidate` cannot replace `current`, from what is known of both, or `None` when it may:
+/// another format, another length, or no better.
+fn refusal(candidate: Quality, current: Quality) -> Option<Outcome> {
+    if !candidate.format.replaces(current.format) {
+        Some(Outcome::OtherFormat)
+    } else if !same_length(candidate, current) {
+        Some(Outcome::OtherLength)
+    } else if !better(candidate, current) {
+        Some(Outcome::NotBetter)
+    } else {
+        None
+    }
+}
+
+/// Whether `candidate` is better than `current`: a video or a GIF only in its own format; more
+/// pixels; with as many pixels, a lossless file over a lossy one; in the same format, a larger
+/// file, which is less compressed. A size nobody knows never wins, and as many pixels in as many
+/// bytes is the same file.
 pub(crate) fn better(candidate: Quality, current: Quality) -> bool {
+    if !candidate.format.replaces(current.format) {
+        return false;
+    }
     let (a, b) = (
         candidate.width * candidate.height,
         current.width * current.height,
@@ -103,8 +269,9 @@ pub(crate) fn better(candidate: Quality, current: Quality) -> bool {
     if candidate.bytes.is_some() && candidate.bytes == current.bytes {
         return false;
     }
-    if candidate.lossless != current.lossless {
-        return candidate.lossless;
+    let lossless = |q: Quality| q.format == Format::Lossless;
+    if lossless(candidate) != lossless(current) {
+        return lossless(candidate);
     }
     matches!((candidate.bytes, current.bytes), (Some(a), Some(b)) if a > b)
 }
@@ -254,6 +421,12 @@ pub(crate) enum Outcome {
     Queued,
     /// The post gives no size, so nothing can be compared; it is not asked again.
     NoSize,
+    /// A video or a GIF in another format, which never replaces one.
+    OtherFormat,
+    /// A video or a GIF of another length: another cut of the clip.
+    OtherLength,
+    /// A video with other sound, or with none where the library file has some.
+    OtherSound,
 }
 
 impl Outcome {
@@ -266,6 +439,9 @@ impl Outcome {
             Self::Failed => "failed",
             Self::Queued => "queued",
             Self::NoSize => "no-size",
+            Self::OtherFormat => "other-format",
+            Self::OtherLength => "other-length",
+            Self::OtherSound => "other-sound",
         }
     }
 }
@@ -274,16 +450,26 @@ fn enabled(c: &Connection) -> Result<bool> {
     Ok(read_setting(c, SETTING_KEY, &json!(false))?.as_bool() == Some(true))
 }
 
-/// The pictures this device can replace: images it holds, not in the trash or replaced, that
-/// have a favorite (`?1` is its owner) or, when `?2` (see [`found_posts`]), tags found on a site.
-const ELIGIBLE: &str = "FROM files f JOIN library_folders lf ON lf.id = f.folder_id
-    WHERE lf.type = 'LOCAL' AND f.location_type = 'LOCAL' AND f.media_type = 'IMAGE'
-      AND f.width > 0 AND f.height > 0
+/// The files this device can replace: pictures, videos and GIFs it holds and can read, not in the
+/// trash or replaced, that have a favorite (`?1` is its owner) or, when `?2` (see
+/// [`found_posts`]), tags found on a site.
+fn eligible() -> String {
+    // The iPhone cannot read a frame of a WebM, so it leaves those to a desktop.
+    let unreadable: String = media::unreadable_extensions()
+        .iter()
+        .map(|extension| format!(" AND lower(f.path) NOT LIKE '%.{extension}'"))
+        .collect();
+    format!(
+        "FROM files f JOIN library_folders lf ON lf.id = f.folder_id
+    WHERE lf.type = 'LOCAL' AND f.location_type = 'LOCAL' AND f.media_type IN ('IMAGE', 'VIDEO')
+      AND f.width > 0 AND f.height > 0{unreadable}
       AND f.sha256 NOT IN (SELECT sha256 FROM trash)
       AND f.sha256 NOT IN (SELECT old_sha256 FROM file_replacements)
       AND (EXISTS (SELECT 1 FROM favorite_items fi WHERE fi.user_id = ?1 AND fi.file_path = f.path)
         OR (?2 AND EXISTS (SELECT 1 FROM file_tags t WHERE t.file_id = f.id AND t.source_url IS NOT NULL
-                     AND t.source NOT IN ('MANUAL', 'WD14'))))";
+                     AND t.source NOT IN ('MANUAL', 'WD14'))))"
+    )
+}
 
 /// Whether posts found by tagging may replace a file. Such a post is not a favorite, so it
 /// brings a file no other device can get unless its original goes to the sync folder.
@@ -303,12 +489,18 @@ const DUE: &str = "SELECT CASE
     END
     FROM (SELECT 1) LEFT JOIN quality_checks q ON q.sha256 = ?1 AND q.provider = ?2 AND q.remote_id = ?3";
 
-/// Pictures this device holds that have a post not compared yet, at most [`BATCH`].
-fn waiting(c: &Connection, sites: &[Site]) -> Result<Vec<(Local, Vec<Candidate>)>> {
+/// Files this device holds that have a post not compared yet, at most [`BATCH`], leaving out
+/// the hashes in `skipped`.
+fn waiting(
+    c: &Connection,
+    sites: &[Site],
+    skipped: &std::collections::HashSet<String>,
+) -> Result<Vec<(Local, Vec<Candidate>)>> {
     let others = found_posts(c)?;
     let mut s = c.prepare(&format!(
-        "SELECT f.id, f.sha256, f.path, lf.path, f.width, f.height, f.size_bytes {ELIGIBLE}
-             ORDER BY f.created_at DESC, f.id LIMIT ?3 OFFSET ?4"
+        "SELECT f.id, f.sha256, f.path, lf.path, f.width, f.height, f.size_bytes, f.duration_ms {}
+             ORDER BY f.created_at DESC, f.id LIMIT ?3 OFFSET ?4",
+        eligible()
     ))?;
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -320,7 +512,8 @@ fn waiting(c: &Connection, sites: &[Site]) -> Result<Vec<(Local, Vec<Candidate>)
                 Ok(Local {
                     id: r.get(0)?,
                     sha: r.get(1)?,
-                    quality: Quality::new(r.get(4)?, r.get(5)?, &extension(&path), Some(r.get(6)?)),
+                    quality: Quality::new(r.get(4)?, r.get(5)?, &extension(&path), Some(r.get(6)?))
+                        .lasting(r.get(7)?),
                     path,
                     folder: r.get(3)?,
                 })
@@ -334,13 +527,7 @@ fn waiting(c: &Connection, sites: &[Site]) -> Result<Vec<(Local, Vec<Candidate>)
             if found.len() >= BATCH {
                 break;
             }
-            let skipped = Path::new(&local.path)
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| {
-                    gallery_matches::SKIPPED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())
-                });
-            if skipped || !seen.insert(local.sha.clone()) {
+            if skipped.contains(&local.sha) || !seen.insert(local.sha.clone()) {
                 continue;
             }
             let unchecked = unchecked(c, sites, &local, others)?;
@@ -435,10 +622,11 @@ fn announced(post: &Value) -> Option<Quality> {
     let width = number("width")?;
     let height = number("height")?;
     let extension = post["fileExt"].as_str()?.to_ascii_lowercase();
-    if gallery_matches::SKIPPED_EXTENSIONS.contains(&extension.as_str()) {
-        return None;
-    }
-    Some(Quality::new(width, height, &extension, number("fileSize")))
+    // Sites give the length of a video in seconds.
+    let duration = post["duration"]
+        .as_f64()
+        .map(|seconds| (seconds * 1000.0).round() as i64);
+    Some(Quality::new(width, height, &extension, number("fileSize")).lasting(duration))
 }
 
 /// How a post's announced quality is stored, to notice when the site changes its file.
@@ -447,11 +635,7 @@ fn stamp(quality: Quality) -> String {
         "{}x{} {} {}",
         quality.width,
         quality.height,
-        if quality.lossless {
-            "lossless"
-        } else {
-            "lossy"
-        },
+        quality.format.word(),
         quality.bytes.map_or("?".to_owned(), |b| b.to_string())
     )
 }
@@ -463,8 +647,15 @@ fn stamped(text: &str) -> Option<Quality> {
     Some(Quality {
         width: width.parse().ok()?,
         height: height.parse().ok()?,
-        lossless: parts.next()? == "lossless",
+        format: match parts.next()? {
+            "lossless" => Format::Lossless,
+            "lossy" => Format::Lossy,
+            "clip" => Format::OtherClip,
+            "other" => Format::Unsupported,
+            word => Format::of(word),
+        },
         bytes: parts.next()?.parse().ok(),
+        duration_ms: None,
     })
 }
 
@@ -520,10 +711,10 @@ fn extension(path: &str) -> String {
 
 /// Compares what a favorite's post says about its file with the library file `file_id`, as the
 /// favorites sync reads the post anyway. A post said to be better is queued for the worker to
-/// download; one that is not is recorded as not better, with no request. A post whose file the
-/// site changed since it was last looked at is looked at again. A post that does not say what
-/// its file is gets recorded as giving no size, so the worker does not ask for it. A video or a
-/// GIF is left alone.
+/// download; one that is not, or that is a video or a GIF of another format or length, is
+/// recorded so, with no request. A post whose file the site changed since it was last looked at
+/// is looked at again. A post that does not say what its file is gets recorded as giving no size,
+/// so the worker does not ask for it.
 pub(crate) fn assess(
     c: &Connection,
     file_id: &str,
@@ -533,31 +724,28 @@ pub(crate) fn assess(
 ) -> Result<()> {
     let local = c
         .query_row(
-            "SELECT sha256, path, width, height, size_bytes FROM files
-             WHERE id = ?1 AND media_type = 'IMAGE' AND width > 0 AND height > 0",
+            "SELECT sha256, path, width, height, size_bytes, duration_ms FROM files
+             WHERE id = ?1 AND media_type IN ('IMAGE', 'VIDEO') AND width > 0 AND height > 0",
             [file_id],
             |r| {
-                let extension = extension(&r.get::<_, String>(1)?);
                 Ok((
                     r.get::<_, String>(0)?,
-                    Quality::new(r.get(2)?, r.get(3)?, &extension, r.get(4)?),
-                    extension,
+                    Quality::new(
+                        r.get(2)?,
+                        r.get(3)?,
+                        &extension(&r.get::<_, String>(1)?),
+                        r.get(4)?,
+                    )
+                    .lasting(r.get(5)?),
                 ))
             },
         )
         .optional()?;
-    let Some((sha, quality, local_extension)) = local else {
+    let Some((sha, quality)) = local else {
         return Ok(());
     };
-    // The worker never compares a video or a GIF.
-    let skipped = |ext: &str| gallery_matches::SKIPPED_EXTENSIONS.contains(&ext);
-    let posted = post["fileExt"].as_str().unwrap_or("").to_ascii_lowercase();
-    if skipped(&local_extension) || skipped(&posted) {
-        return Ok(());
-    }
     let outcome = match announced(post) {
-        Some(remote) if better(remote, quality) => Outcome::Queued,
-        Some(_) => Outcome::NotBetter,
+        Some(remote) => refusal(remote, quality).unwrap_or(Outcome::Queued),
         None => Outcome::NoSize,
     };
     remember(c, &sha, provider, remote_id, outcome, announced(post))
@@ -600,51 +788,68 @@ fn remember(
     Ok(())
 }
 
-/// The quality of a downloaded picture, read from the file itself.
-async fn measured(path: &Path, extension: &str) -> Option<Quality> {
-    let owned = path.to_owned();
-    // The downloaded file has no extension yet, so the format comes from its content.
-    let (width, height) = tokio::task::spawn_blocking(move || {
-        image::ImageReader::open(owned)?
-            .with_guessed_format()?
-            .into_dimensions()
-            .map_err(std::io::Error::other)
-    })
-    .await
-    .ok()?
-    .ok()?;
+/// The quality of a file and whether it has sound, read from the file itself as the library
+/// reads it, so a picture turned by EXIF has the size the library gives it.
+async fn measured(path: &Path, extension: &str) -> Option<(Quality, bool)> {
+    let format = Format::of(extension);
+    let probe = media::probe(path, format.kind())
+        .await
+        .map_err(|error| eprintln!("[developer] Cannot measure a copy from a site: {error}"))
+        .ok()?;
     let bytes = tokio::fs::metadata(path).await.ok()?.len() as i64;
-    Some(Quality::new(
-        width.into(),
-        height.into(),
-        extension,
-        Some(bytes),
-    ))
+    let quality = Quality::new(probe.width?, probe.height?, extension, Some(bytes))
+        .lasting(probe.duration_ms);
+    Some((quality, probe.audio))
 }
 
-/// Compares `candidate`'s post with `local` and, when it shows the same picture better, puts it
-/// in the library in place of `local`. Nothing is downloaded unless the site says its file is
-/// better. Also returns what the post says about its file.
+/// Compares `candidate`'s post with `local` and, when it shows the same file better, puts it in
+/// the library in place of `local`. Nothing is downloaded unless the site says its file is
+/// better. Also returns what the post says about its file. `None` when the post must wait for a
+/// later round with nothing recorded: a video or a GIF off Wi-Fi on an iPhone, or a copy the disk
+/// has no room for.
 async fn compare(
     db: &Database,
     t: &Transport,
     site: &Site,
     local: &Local,
     candidate: &Candidate,
-) -> Result<(Outcome, Option<Quality>)> {
+) -> Result<Option<(Outcome, Option<Quality>)>> {
+    if local.quality.format.clip() && !clips_allowed() {
+        return Ok(None);
+    }
     let Some(post) = engines::single(t, site, &candidate.remote_id).await? else {
-        return Ok((Outcome::Unavailable, None));
+        return Ok(Some((Outcome::Unavailable, None)));
     };
     let Some(remote) = announced(&post) else {
-        return Ok((Outcome::NoSize, None));
+        return Ok(Some((Outcome::NoSize, None)));
     };
-    if !better(remote, local.quality) {
-        return Ok((Outcome::NotBetter, Some(remote)));
+    if let Some(outcome) = refusal(remote, local.quality) {
+        return Ok(Some((outcome, Some(remote))));
     }
-    Ok((
+    if !room_for(db, remote, &site.id) {
+        return Ok(None);
+    }
+    Ok(Some((
         upgrade(db, t, site, local, candidate, post).await?,
         Some(remote),
-    ))
+    )))
+}
+
+/// Whether the library disk holds a copy of `remote`'s size and still keeps
+/// [`favorite_library::FREE_SPACE_MARGIN`] free. A disk whose free space cannot be read passes.
+fn room_for(db: &Database, remote: Quality, site: &str) -> bool {
+    let needed = remote.bytes.unwrap_or(0).max(0) as u64 + favorite_library::FREE_SPACE_MARGIN;
+    match favorite_library::free_space(&db.library().root) {
+        Some(free) if free < needed => {
+            eprintln!(
+                "[developer] A better copy from {site} waits for room on the disk: {} MiB free, {} MiB needed",
+                free >> 20,
+                needed >> 20
+            );
+            false
+        }
+        _ => true,
+    }
 }
 
 /// Downloads `post`, said to be better than `local`, and replaces `local` when it is.
@@ -657,25 +862,108 @@ async fn upgrade(
     post: Value,
 ) -> Result<Outcome> {
     let download = favorite_library::fetch(db, t, site, &candidate.remote_id, Some(post)).await?;
-    let Some(remote) = measured(download.file(), download.extension()).await else {
+    let Some((remote, sound)) = measured(download.file(), download.extension()).await else {
         return Ok(Outcome::NotBetter);
     };
-    if !better(remote, local.quality) {
-        return Ok(Outcome::NotBetter);
+    if let Some(outcome) = refusal(remote, local.quality) {
+        return Ok(outcome);
     }
     let original = db
         .library()
         .resolve_file(Path::new(&local.folder), Path::new(&local.path))?;
-    let (Some(theirs), Some(ours)) = (
-        gallery_matches::signature(download.file()).await,
-        gallery_matches::signature(&original).await,
-    ) else {
-        return Ok(Outcome::OtherPicture);
+    let mismatch = if local.quality.format.clip() {
+        clip_mismatch(
+            &original,
+            local.quality.format,
+            download.file(),
+            remote,
+            sound,
+        )
+        .await?
+    } else {
+        picture_mismatch(&original, download.file()).await
     };
-    if !gallery_matches::same_picture(&theirs, &ours) {
-        return Ok(Outcome::OtherPicture);
+    match mismatch {
+        Some(outcome) => Ok(outcome),
+        None => replace(db, site, local, candidate, download).await,
     }
-    replace(db, site, local, candidate, download).await
+}
+
+/// Why the downloaded picture `copy` is not the library picture `original`, or `None` when it is.
+async fn picture_mismatch(original: &Path, copy: &Path) -> Option<Outcome> {
+    let (Some(remote), Some(local)) = (
+        gallery_matches::signature(copy).await,
+        gallery_matches::signature(original).await,
+    ) else {
+        return Some(Outcome::OtherPicture);
+    };
+    (!gallery_matches::same_picture(&remote, &local)).then_some(Outcome::OtherPicture)
+}
+
+/// Why the downloaded clip `copy`, measured as `remote` with or without `sound`, is not the
+/// library clip `original`, or `None` when it is: the same length, the same frames at the same
+/// moments, and the same sound, or sound where `original` has none.
+async fn clip_mismatch(
+    original: &Path,
+    format: Format,
+    copy: &Path,
+    remote: Quality,
+    sound: bool,
+) -> Result<Option<Outcome>> {
+    let kind = format.kind();
+    let own = media::probe(original, kind).await?;
+    let local = Quality {
+        duration_ms: own.duration_ms,
+        ..remote
+    };
+    if !same_length(remote, local) {
+        return Ok(Some(Outcome::OtherLength));
+    }
+    // The same moments in both: within the 2% the lengths may differ, a quarter of each could be
+    // most of a second apart.
+    let seconds = remote
+        .duration_ms
+        .into_iter()
+        .chain(own.duration_ms)
+        .min()
+        .unwrap_or(0) as f64
+        / 1000.0;
+    let options = duplicates::Options::default();
+    let moments = duplicates::clip_moments(seconds, options.video_frames);
+    let size = options.sample_size;
+    let (a, b) = (
+        duplicates::clip_frames(original, kind, &moments, size).await,
+        duplicates::clip_frames(copy, kind, &moments, size).await,
+    );
+    // A frame either file did not give would leave fewer moments to tell two clips apart.
+    if a.len() != moments.len() || !duplicates::same_clip(&a, &b) {
+        return Ok(Some(Outcome::OtherPicture));
+    }
+    // With no length, no window of sound can be placed in both.
+    if own.audio && (!sound || seconds <= 0.0) {
+        return Ok(Some(Outcome::OtherSound));
+    }
+    if own.audio {
+        for moment in &moments {
+            let (start, length) = media::sound_window(*moment, seconds);
+            // A sound this device cannot read would fail the same way after every download, so
+            // the file is kept rather than the copy downloaded again each day.
+            let (a, b) = match (
+                media::sound(original, start, length).await,
+                media::sound(copy, start, length).await,
+            ) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(error), _) | (_, Err(error)) => {
+                    eprintln!("[developer] Cannot read the sound of a clip to compare: {error}");
+                    return Ok(Some(Outcome::OtherSound));
+                }
+            };
+            if !media::same_sound(&media::loudness(&a), &media::loudness(&b)) {
+                return Ok(Some(Outcome::OtherSound));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Saves the better copy, moves `local`'s data to it and moves `local` to the trash.
@@ -691,7 +979,7 @@ async fn replace(
     let (db, site, local, candidate) = (db.clone(), site.clone(), local.clone(), candidate.clone());
     tokio::spawn(async move { swap(&db, &site, &local, &candidate, download).await })
         .await
-        .map_err(|_| crate::Error::Storage("Replacing a library picture was interrupted.".into()))?
+        .map_err(|_| crate::Error::Storage("Replacing a library file was interrupted.".into()))?
 }
 
 async fn swap(
@@ -767,32 +1055,45 @@ struct Round {
 /// Compares the posts due in one round. Returns how many files were replaced.
 #[cfg(test)]
 pub(crate) async fn check(db: &Database, t: &Transport) -> Result<usize> {
-    Ok(round(db, t).await?.replaced)
+    Ok(round(db, t, &mut std::collections::HashSet::new())
+        .await?
+        .replaced)
 }
 
-/// Runs rounds until no post is due, or only posts on sites that do not answer are. Returns how
-/// many files were replaced.
+/// Runs rounds until no post is due, or only posts on sites that do not answer, or that wait for
+/// Wi-Fi or disk space, are. Returns how many files were replaced.
 pub(crate) async fn catch_up(db: &Database, t: &Transport) -> Result<usize> {
+    live(|l| l.waiting_wifi = false);
+    // Files that wait are left out of the next rounds, or a full batch of them would hold back
+    // every file behind it.
+    let mut waiting_files = std::collections::HashSet::new();
     let mut replaced = 0;
     loop {
-        let round = round(db, t).await?;
+        let left_before = waiting_files.len();
+        let round = round(db, t, &mut waiting_files).await?;
         replaced += round.replaced;
-        if round.compared == 0 {
+        if round.compared == 0 && waiting_files.len() == left_before {
             return Ok(replaced);
         }
     }
 }
 
-async fn round(db: &Database, t: &Transport) -> Result<Round> {
+/// One round; `waiting_files` are the hashes of files left for later, which it skips and adds to.
+async fn round(
+    db: &Database,
+    t: &Transport,
+    waiting_files: &mut std::collections::HashSet<String>,
+) -> Result<Round> {
     let _round = ROUND.lock().await;
     let sites = boorus::sites(db).await?;
     let lookup = sites.clone();
+    let skipped = waiting_files.clone();
     let waiting = db
         .call(move |c| {
             if !enabled(c)? {
                 return Ok(Vec::new());
             }
-            waiting(c, &lookup)
+            waiting(c, &lookup, &skipped)
         })
         .await?;
     let (mut compared, mut replaced) = (0, 0);
@@ -817,10 +1118,17 @@ async fn round(db: &Database, t: &Transport) -> Result<Round> {
             }
             live(|l| l.state = "checking");
             let (outcome, remote) = match compare(db, t, site, &local, &candidate).await {
-                Ok(result) => result,
+                Ok(Some(result)) => result,
+                Ok(None) => {
+                    if !clips_allowed() {
+                        live(|l| l.waiting_wifi = true);
+                    }
+                    waiting_files.insert(local.sha.clone());
+                    continue;
+                }
                 Err(error) => {
                     eprintln!(
-                        "[developer] Cannot compare a post of {} with a library picture: {error}",
+                        "[developer] Cannot compare a post of {} with a library file: {error}",
                         site.id
                     );
                     if crate::booru_http::site_unavailable(&error) {
@@ -851,7 +1159,7 @@ async fn round(db: &Database, t: &Transport) -> Result<Round> {
             compared += 1;
             if outcome == Outcome::Replaced {
                 eprintln!(
-                    "[developer] A library picture was replaced by a better copy from {}",
+                    "[developer] A library file was replaced by a better copy from {}",
                     site.id
                 );
                 replaced += 1;
@@ -874,7 +1182,7 @@ pub(crate) async fn watch(db: Database) {
         });
         crate::favorite_links::wait_for_quiet().await;
         if let Err(error) = catch_up(&db, &t).await {
-            eprintln!("[developer] Cannot look for better copies of library pictures: {error}");
+            eprintln!("[developer] Cannot look for better copies of library files: {error}");
         }
         let next = SystemTime::now() + PERIOD;
         live(|l| {
@@ -897,9 +1205,12 @@ pub(crate) fn routes() -> Router<Database> {
 
 async fn status(State(db): State<Database>) -> Result<Json<Value>> {
     let mut summary = db.call(summary).await?;
-    let l = LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let l = live_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     summary["state"] = json!(l.state);
     summary["nextRoundAt"] = json!(l.next_round_at);
+    summary["waitingForWifi"] = json!(l.waiting_wifi);
     Ok(Json(summary))
 }
 
@@ -907,8 +1218,9 @@ async fn status(State(db): State<Database>) -> Result<Json<Value>> {
 /// compared at least once, the outcome of every comparison and the latest replacements.
 fn summary(c: &mut Connection) -> Result<Value> {
     let others = found_posts(c)?;
+    let eligible = eligible();
     let pictures: i64 = c.query_row(
-        &format!("SELECT count(DISTINCT f.sha256) {ELIGIBLE}"),
+        &format!("SELECT count(DISTINCT f.sha256) {eligible}"),
         params![OWNER_ID, others],
         |r| r.get(0),
     )?;
@@ -916,27 +1228,27 @@ fn summary(c: &mut Connection) -> Result<Value> {
     // Replacements of pictures whose new file this device holds; the others were another
     // device's pictures.
     let replaced_here: i64 = c.query_row(
-        &format!("SELECT count(*) FROM file_replacements WHERE new_sha256 IN (SELECT f.sha256 {ELIGIBLE})"),
+        &format!("SELECT count(*) FROM file_replacements WHERE new_sha256 IN (SELECT f.sha256 {eligible})"),
         params![OWNER_ID, others],
         |r| r.get(0),
     )?;
     // A queued or failed post has not been compared yet.
     let compared: i64 = c.query_row(
         &format!(
-            "SELECT count(DISTINCT f.sha256) {ELIGIBLE} AND EXISTS (SELECT 1 FROM quality_checks q
+            "SELECT count(DISTINCT f.sha256) {eligible} AND EXISTS (SELECT 1 FROM quality_checks q
            WHERE q.sha256 = f.sha256 AND q.outcome NOT IN ('queued', 'failed'))"
         ),
         params![OWNER_ID, others],
         |r| r.get(0),
     )?;
     let mut outcomes = json!({"replaced": 0, "not-better": 0, "other-picture": 0, "unavailable": 0,
-        "queued": 0, "failed": 0, "no-size": 0});
+        "queued": 0, "failed": 0, "no-size": 0, "other-format": 0, "other-length": 0, "other-sound": 0});
     {
         // Only the pictures counted above: the favorites sync also records posts of pictures
         // whose original is on another device, which that device compares.
         let mut s = c.prepare(&format!(
             "SELECT outcome, count(*) FROM quality_checks
-             WHERE outcome <> 'replaced' AND sha256 IN (SELECT f.sha256 {ELIGIBLE})
+             WHERE outcome <> 'replaced' AND sha256 IN (SELECT f.sha256 {eligible})
              GROUP BY outcome"
         ))?;
         let rows = s.query_map(params![OWNER_ID, others], |r| {

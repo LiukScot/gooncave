@@ -6,7 +6,7 @@ Accepted on 2026-12-07, for #678.
 
 ## Date
 
-2026-12-07
+2026-12-07, amended 2026-12-11 for #770 (videos and GIFs)
 
 ## Context
 
@@ -61,6 +61,26 @@ Accepted on 2026-12-07, for #678.
   own post when it is saved, and a post that gives no size is recorded so, so
   neither costs the worker a request.
 
+### Videos and GIFs (#770)
+
+- **Same format only.** MP4 replaces MP4, WebM replaces WebM, GIF replaces
+  GIF. A change of codec or container is never a replacement. A file known
+  only from sync has no extension; the device that holds it decides.
+- **Same clip, checked after the download.** The lengths are within 2%
+  (`duplicates::close_durations`), the frames at a quarter, half and three
+  quarters, taken at the same seconds in both, are the same pictures
+  (`duplicates::same_clip`, the duplicate scan's check), and the sound
+  matches: both have a sound track or neither, and the loudness of 2 s around
+  each moment (mono, 8 kHz, 50 ms blocks) differs by at most 2 dB on average.
+  Re-encodes at AAC 64 and 192 kbit/s and Opus differed by at most 1.3 dB in
+  tests, another sound by 3.3 dB or more. A silent copy never replaces one with
+  sound; one with sound may replace a silent one.
+- **No size limit, but room on the disk.** A copy is downloaded only when the
+  disk keeps 1 GiB free after it. Every favorite download is bounded by the
+  size its site gives plus 10%, not by a fixed 500 MiB.
+- **Wi-Fi on iPhone.** Videos and GIFs download only on a network that is
+  not expensive (cellular, a phone's hotspot) or constrained (Low Data Mode).
+
 ## Consequences
 
 - One sync record per replaced file. Older versions keep the new records
@@ -71,7 +91,10 @@ Accepted on 2026-12-07, for #678.
 - A favorite on a site with daily sync costs no request until its post says it
   is better; then it costs one request and a download. Any other compared post
   costs one request, and a post found by tagging costs one more every 90 days.
-- Videos, GIFs and posts whose site gives no size are never replaced.
+- Posts whose site gives no size are never replaced.
+- A video or a GIF costs a full download before its frames and sound can be
+  compared; on iPhone that waits for Wi-Fi, and a copy cut short by the end of
+  a background window starts again at the next round.
 
 ## Rejected alternatives
 
@@ -80,6 +103,14 @@ Accepted on 2026-12-07, for #678.
   file could not be restored.
 - **Redirect records of the old file when they are applied.** A deletion
   record of the old file would then delete the new file's tags and stars.
+- **A size limit for videos.** Clips on these sites often run to gigabytes;
+  a limit would leave exactly the files worth improving. The disk margin and
+  the announced size protect the disk instead.
+- **A single frame of a GIF.** Two GIFs with the same first frame can go on
+  differently; three frames over the clip tell them apart.
+- **Sound as a quality criterion.** A higher audio bitrate says little about
+  the clip and would let a re-dubbed copy with a richer track win; sound only
+  decides whether two copies are the same clip.
 - **Merge through the duplicate policy.** It keeps one of the copies already
   in the library and does not download; it would also delete a copy without
   moving its tags.

@@ -65,3 +65,55 @@ fn timestamps_match_the_reference_format() {
     let time = SystemTime::UNIX_EPOCH + Duration::from_micros(1_700_000_000_123_999);
     assert_eq!(iso_millis(time), "2023-11-14T22:13:20.123Z");
 }
+
+#[tokio::test]
+async fn a_scan_leaves_out_favorites_still_downloading_and_gives_a_gif_no_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let root = database.library().root.clone();
+    let gif = root.join("moving.gif");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=s=32x32:r=10:d=1",
+            "-y",
+        ])
+        .arg(&gif)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let part = |name: &str| root.join(format!("{}{name}", crate::favorite_library::PART_PREFIX));
+    std::fs::copy(&gif, part("a1b2c3.gif")).unwrap();
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    let left_behind = part("d4e5f6.mp4");
+    std::fs::File::create(&left_behind)
+        .unwrap()
+        .set_modified(hour_ago)
+        .unwrap();
+    let transfer = part(&format!("{}.mp4", "ab".repeat(32)));
+    std::fs::File::create(&transfer)
+        .unwrap()
+        .set_modified(hour_ago)
+        .unwrap();
+    scan(&database).await.unwrap();
+    let rows: Vec<(String, Option<i64>)> = database
+        .call(|c| {
+            let mut s = c.prepare("SELECT path, duration_ms FROM files")?;
+            let rows = s
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].0.ends_with("moving.gif"));
+    assert_eq!(rows[0].1, None, "the Library shows no length on a GIF");
+    assert!(part("a1b2c3.gif").exists(), "a download going on stays");
+    assert!(!left_behind.exists(), "a download left behind goes");
+    assert!(transfer.exists(), "an iPhone transfer waits to be adopted");
+}

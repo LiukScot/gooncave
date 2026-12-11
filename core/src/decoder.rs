@@ -24,6 +24,18 @@ pub trait Decoder: Send + Sync {
         max: u32,
     ) -> std::result::Result<RgbImage, String>;
 
+    /// The sound from `start` for `seconds` seconds, mixed to one channel, as 16-bit samples at
+    /// `rate` per second. Fewer samples when the sound ends sooner.
+    fn sound(
+        &self,
+        _path: &Path,
+        _start: f64,
+        _seconds: f64,
+        _rate: u32,
+    ) -> std::result::Result<Vec<i16>, String> {
+        Err("This platform has no sound reader".into())
+    }
+
     /// Encode a bounded, silent GIF preview to a new MP4 file.
     fn motion(&self, _path: &Path, _target: &Path, _crop: bool) -> std::result::Result<(), String> {
         Err("This platform has no motion thumbnail encoder".into())
@@ -138,6 +150,7 @@ mod tests {
                 width: Some(self.width.into()),
                 height: Some(self.height.into()),
                 duration_ms: None,
+                audio: false,
             })
         }
         fn frame(
