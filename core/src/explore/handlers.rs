@@ -114,7 +114,8 @@ pub(super) async fn single(
     let Some(site) = require_site(&db, &q).await? else {
         return Ok(crate::files::not_found("Site"));
     };
-    let Some(post) = cached_post(&db, &Transport::default(), &site, &id).await? else {
+    let Some(post) = cached_post(&db, &Transport::default(), &site, &id, Keep::Fallback).await?
+    else {
         return Ok(crate::files::not_found("Post"));
     };
     let key = media_key(&db).await?;

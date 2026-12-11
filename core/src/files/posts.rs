@@ -117,7 +117,14 @@ pub(super) async fn group_of(
     file_id: &str,
     remote_id: &str,
 ) -> Result<Vec<Value>> {
-    let Some(post) = crate::explore::cached_post(database, transport, site, remote_id).await?
+    let Some(post) = crate::explore::cached_post(
+        database,
+        transport,
+        site,
+        remote_id,
+        crate::cache::Keep::Revalidate(crate::cache::DAY),
+    )
+    .await?
     else {
         return Ok(Vec::new());
     };

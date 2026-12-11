@@ -22,7 +22,9 @@ export type RelatedTarget =
     };
 
 const NO_POSTS: RelatedPost[] = [];
-// Asking again on every open would only repeat a request to a site that rate-limits.
+// Shown at once when the post is opened again. The core keeps the site's group for a day,
+// so asking it again on every open costs no site request and brings back which posts are
+// in the library now: one saved since the last open opens there.
 const KEEP_MS = 60 * 60 * 1000;
 
 export const useRelatedPosts = (
@@ -50,7 +52,7 @@ export const useRelatedPosts = (
     // and asking for one would be a request whose answer is known.
     enabled: !post || Boolean(post.parentId) || post.hasChildren,
     retry: false,
-    staleTime: KEEP_MS,
+    staleTime: 0,
     gcTime: KEEP_MS
   });
   return { posts: query.data ?? NO_POSTS, loading: query.isFetching };
