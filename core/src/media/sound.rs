@@ -78,9 +78,13 @@ pub(crate) fn loudness(samples: &[i16]) -> Vec<f64> {
         .collect()
 }
 
-/// Whether two loudness curves are one sound: on average within [`MAX_LOUDNESS_DIFFERENCE_DB`]
-/// once one is shifted by the few blocks that lines them up best.
+/// Whether two loudness curves are one sound: as long, and on average within
+/// [`MAX_LOUDNESS_DIFFERENCE_DB`] once one is shifted by the few blocks that lines them up best.
 pub(crate) fn same_sound(a: &[f64], b: &[f64]) -> bool {
+    // A track that ends sooner would be compared only where both have sound.
+    if a.len().abs_diff(b.len()) > MAX_SHIFT_BLOCKS {
+        return false;
+    }
     let difference = |a: &[f64], b: &[f64]| {
         let length = a.len().min(b.len());
         (length > 0)

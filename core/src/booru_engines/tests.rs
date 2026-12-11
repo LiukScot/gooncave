@@ -643,6 +643,27 @@ fn only_sites_whose_search_has_the_text_say_what_it_is() {
     assert!(danbooru.get("description").is_none());
 }
 #[test]
+fn e621_and_danbooru_give_the_length_of_a_video() {
+    let e621 = normalize(
+        &site("e621", "https://example.com"),
+        &json!({"id":1,"duration":12.5}),
+    )
+    .unwrap();
+    assert_eq!(e621["duration"], 12.5);
+    let danbooru = normalize(
+        &site("danbooru", "https://example.com"),
+        &json!({"id":1,"media_asset":{"duration":3.0}}),
+    )
+    .unwrap();
+    assert_eq!(danbooru["duration"], 3.0);
+    let gelbooru = normalize(
+        &site("gelbooru", "https://example.com"),
+        &json!({"id":1,"duration":9}),
+    )
+    .unwrap();
+    assert!(gelbooru["duration"].is_null());
+}
+#[test]
 fn only_e621_says_how_many_comments_a_post_has() {
     let post = json!({"id":1,"comment_count":0});
     let e621 = normalize(&site("e621", "https://example.com"), &post).unwrap();

@@ -973,7 +973,10 @@ async fn a_post_on_a_site_turned_off_takes_no_place_in_a_round() {
     .unwrap();
     let sites = boorus::sites(&db).await.unwrap();
 
-    let found = db.call(move |c| waiting(c, &sites)).await.unwrap();
+    let found = db
+        .call(move |c| waiting(c, &sites, &Default::default()))
+        .await
+        .unwrap();
 
     assert!(found.is_empty(), "{found:?}");
 }
@@ -1445,7 +1448,7 @@ async fn off_wifi_videos_wait_with_nothing_recorded_and_go_on_wifi() {
     assert_eq!(catch_up(&db, &transport()).await.unwrap(), 0);
     assert_eq!(outcomes(&db).await, []);
     assert_eq!(downloads.load(Ordering::Relaxed), 0);
-    assert!(LIVE.lock().unwrap().waiting_wifi);
+    assert!(live_state().lock().unwrap().waiting_wifi);
     network_changed(true);
     assert_eq!(catch_up(&db, &transport()).await.unwrap(), 1);
 }
@@ -1483,6 +1486,14 @@ fn a_clip_is_better_only_in_its_own_format() {
     assert!(better(q("m4v", 20), q("mp4", 10)), "m4v is an MP4");
     assert!(!better(q("webm", 20), q("mp4", 10)));
     assert!(!better(q("gif", 20), q("mp4", 10)));
+    assert!(
+        !better(q("swf", 20), q("jpg", 10)),
+        "a Flash file is no picture"
+    );
+    assert!(
+        !better(q("zip", 20), q("", 10)),
+        "nor is a zip of frames, wherever the file is"
+    );
     assert!(
         !better(q("mp4", 20), q("jpg", 10)),
         "a video never replaces a picture"
@@ -1544,4 +1555,56 @@ async fn a_longer_gif_is_refused_once_downloaded_as_the_library_keeps_no_gif_len
         [("1".to_owned(), "other-length".to_owned())]
     );
     assert_eq!(downloads.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn videos_waiting_for_wifi_do_not_hold_back_the_pictures_behind_them() {
+    if !allows_local_sites(
+        "best_quality::tests::videos_waiting_for_wifi_do_not_hold_back_the_pictures_behind_them",
+    ) {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    picture(
+        &root.join("small.png"),
+        "testsrc=s=320x240",
+        &["-vf", "scale=160:120"],
+    );
+    picture(&dir.path().join("large.png"), "testsrc=s=320x240", &[]);
+    library::scan(&db).await.unwrap();
+    // More videos than one round reads, all newer than the picture, so they come first.
+    let video = dir.path().join("video.mp4");
+    clip(&video, PATTERN, "160:120", None);
+    let bytes = std::fs::read(&video).unwrap();
+    for i in 0..=BATCH {
+        let mut copy = bytes.clone();
+        copy.extend_from_slice(&i.to_le_bytes());
+        std::fs::write(root.join(format!("clip-{i}.mp4")), copy).unwrap();
+    }
+    library::scan(&db).await.unwrap();
+    let (site, downloads) = site(
+        &db,
+        HashMap::from([
+            (
+                "1",
+                clip_post(&dir.path().join("large.png"), 320, 240, "png", None),
+            ),
+            ("2", clip_post(&video, 320, 240, "mp4", Some(4.0))),
+        ]),
+    )
+    .await;
+    let old = clip_on_fixture(&db, &site, "small.png", "1").await;
+    for i in 0..=BATCH {
+        clip_on_fixture(&db, &site, &format!("clip-{i}.mp4"), "2").await;
+    }
+    network_changed(false);
+    assert_eq!(catch_up(&db, &transport()).await.unwrap(), 1);
+    assert!(trashed(&db, &old).await);
+    assert_eq!(
+        downloads.load(Ordering::Relaxed),
+        1,
+        "no video is downloaded"
+    );
+    assert!(live_state().lock().unwrap().waiting_wifi);
 }

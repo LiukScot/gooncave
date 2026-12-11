@@ -120,39 +120,48 @@ fn gif_delays(source: &CGImageSource) -> Option<Vec<f64>> {
     if count < 2 {
         return None;
     }
-    (0..count)
-        .map(|index| {
-            // SAFETY: `index` is below the source's count; no options are passed.
-            let properties = unsafe { source.properties_at_index(index, None) }?;
-            // SAFETY: ImageIO property dictionaries are keyed by CFString.
-            let properties: CFRetained<CFDictionary<CFString, CFType>> =
-                unsafe { CFRetained::cast_unchecked(properties) };
-            // SAFETY: the keys are constants exported by ImageIO.
-            let gif = properties
-                .get(unsafe { kCGImagePropertyGIFDictionary })?
-                .downcast::<CFDictionary>()
-                .ok()?;
-            // SAFETY: the GIF dictionary is keyed by CFString too.
-            let gif: CFRetained<CFDictionary<CFString, CFType>> =
-                unsafe { CFRetained::cast_unchecked(gif) };
-            let delay = |key: &CFString| {
-                gif.get(key)
-                    .and_then(|value| value.downcast::<CFNumber>().ok())
-                    .and_then(|number| number.as_f64())
-            };
-            // SAFETY: the keys are constants exported by ImageIO.
-            let delay = unsafe {
-                delay(kCGImagePropertyGIFUnclampedDelayTime)
-                    .or_else(|| delay(kCGImagePropertyGIFDelayTime))
-            }
-            .unwrap_or(0.0);
-            Some(if delay < GIF_MIN_DELAY {
-                GIF_DEFAULT_DELAY
-            } else {
-                delay
+    let gif = |index: usize| {
+        // SAFETY: `index` is below the source's count; no options are passed.
+        let properties = unsafe { source.properties_at_index(index, None) }?;
+        // SAFETY: ImageIO property dictionaries are keyed by CFString.
+        let properties: CFRetained<CFDictionary<CFString, CFType>> =
+            unsafe { CFRetained::cast_unchecked(properties) };
+        // SAFETY: the keys are constants exported by ImageIO.
+        let gif = properties
+            .get(unsafe { kCGImagePropertyGIFDictionary })?
+            .downcast::<CFDictionary>()
+            .ok()?;
+        // SAFETY: the GIF dictionary is keyed by CFString too.
+        let gif: CFRetained<CFDictionary<CFString, CFType>> =
+            unsafe { CFRetained::cast_unchecked(gif) };
+        Some(gif)
+    };
+    // Another picture of several frames, such as an animated PNG, is no GIF.
+    gif(0)?;
+    let delay = |index: usize| {
+        let gif = gif(index)?;
+        let read = |key: &CFString| {
+            gif.get(key)
+                .and_then(|value| value.downcast::<CFNumber>().ok())
+                .and_then(|number| number.as_f64())
+        };
+        // SAFETY: the keys are constants exported by ImageIO.
+        unsafe {
+            read(kCGImagePropertyGIFUnclampedDelayTime)
+                .or_else(|| read(kCGImagePropertyGIFDelayTime))
+        }
+    };
+    // A frame that gives no delay plays for the default one, so the frames after it keep their
+    // place in time.
+    Some(
+        (0..count)
+            .map(|index| {
+                delay(index)
+                    .filter(|delay| *delay >= GIF_MIN_DELAY)
+                    .unwrap_or(GIF_DEFAULT_DELAY)
             })
-        })
-        .collect()
+            .collect(),
+    )
 }
 
 /// The frame of an animated GIF that plays at `seek` seconds; the first for any other picture.
@@ -295,6 +304,9 @@ fn sound(path: &Path, start: f64, seconds: f64, rate: u32) -> Result<Vec<i16>, S
                 continue;
             };
             let length = block.data_length();
+            if length == 0 {
+                continue;
+            }
             let at = bytes.len();
             bytes.resize(at + length, 0u8);
             let destination =

@@ -193,7 +193,8 @@ pub async fn probe(path: &Path, kind: MediaKind) -> Result<Probe> {
             [&stream["duration"], &report["format"]["duration"]]
                 .into_iter()
                 .find_map(|duration| duration.as_str()?.parse::<f64>().ok())
-                .filter(|seconds| *seconds > 0.0)
+                // A GIF of one frame may say 0; a video keeps whatever it says, as it always has.
+                .filter(|seconds| *seconds > 0.0 || kind == MediaKind::Video)
                 .map(|seconds| (seconds * 1000.0).round() as i64)
         })
         .flatten();

@@ -222,7 +222,8 @@ opposite ways. Custom sites in its preferred list travel by address.
   at a quarter, half and three quarters of the clip must be the same pictures,
   and its sound must match: both silent, or the loudness of 2 s around each of
   those moments within 2 dB on average. A copy without sound never replaces
-  one with sound; a copy with sound may replace a silent one. A post whose site
+  one with sound; a copy with sound may replace a silent one. A sound the device
+  cannot read keeps the library file, so the copy is not downloaded again each day. A post whose site
   gives a length more than 2% off (e621, Danbooru) is not downloaded.
 - Posts whose site gives no size are not replaced. Nothing is downloaded unless
   the site says its file is better, and nothing is downloaded when the library

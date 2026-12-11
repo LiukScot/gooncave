@@ -19,6 +19,21 @@ pub(crate) fn cannot_save(error: &Error) -> bool {
 /// library scan leaves such files out.
 pub(crate) const PART_PREFIX: &str = ".favorite-";
 
+/// How long a download's file may go unwritten before it counts as left behind by a download that
+/// stopped without removing it, as when the app is closed: a download ends after 25 s without data.
+const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Whether the file `name`, last written at `modified`, is a favorite's file that a download left
+/// behind. An iPhone transfer, named after the file's hash, is adopted when it ends and is kept.
+pub(crate) fn abandoned_part(name: &str, modified: std::time::SystemTime) -> bool {
+    let Some(rest) = name.strip_prefix(PART_PREFIX) else {
+        return false;
+    };
+    let stem = rest.split('.').next().unwrap_or("");
+    let transfer = stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit());
+    !transfer && modified.elapsed().is_ok_and(|age| age > ABANDONED_AFTER)
+}
+
 /// Room a download leaves on the disk: the system and other apps need some to keep working.
 pub(crate) const FREE_SPACE_MARGIN: u64 = 1 << 30;
 /// Bytes downloaded between two looks at the free space.
@@ -163,7 +178,7 @@ impl Download {
         self.part.as_deref().unwrap_or(&self.plan.target)
     }
 
-    /// The extension of the site's file; the downloaded file has none until it is saved.
+    /// The extension of the site's file, which the downloaded file also has.
     pub(crate) fn extension(&self) -> &str {
         &self.plan.extension
     }
@@ -212,7 +227,7 @@ pub(crate) async fn fetch(
             if limit.is_some_and(|limit| size > limit) {
                 return Err(Error::Remote(TOO_LARGE.into()));
             }
-            if before / SPACE_CHECK_EVERY != size / SPACE_CHECK_EVERY
+            if (before == 0 || before / SPACE_CHECK_EVERY != size / SPACE_CHECK_EVERY)
                 && free_space(&plan.root).is_some_and(|free| free < FREE_SPACE_MARGIN)
             {
                 return Err(Error::Remote(DISK_FULL.into()));

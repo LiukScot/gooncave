@@ -86,11 +86,19 @@ async fn a_scan_leaves_out_favorites_still_downloading_and_gives_a_gif_no_length
         .status()
         .unwrap();
     assert!(status.success());
-    std::fs::copy(
-        &gif,
-        root.join(format!("{}part.gif", crate::favorite_library::PART_PREFIX)),
-    )
-    .unwrap();
+    let part = |name: &str| root.join(format!("{}{name}", crate::favorite_library::PART_PREFIX));
+    std::fs::copy(&gif, part("a1b2c3.gif")).unwrap();
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    let left_behind = part("d4e5f6.mp4");
+    std::fs::File::create(&left_behind)
+        .unwrap()
+        .set_modified(hour_ago)
+        .unwrap();
+    let transfer = part(&format!("{}.mp4", "ab".repeat(32)));
+    std::fs::File::create(&transfer)
+        .unwrap()
+        .set_modified(hour_ago)
+        .unwrap();
     scan(&database).await.unwrap();
     let rows: Vec<(String, Option<i64>)> = database
         .call(|c| {
@@ -105,4 +113,7 @@ async fn a_scan_leaves_out_favorites_still_downloading_and_gives_a_gif_no_length
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].0.ends_with("moving.gif"));
     assert_eq!(rows[0].1, None, "the Library shows no length on a GIF");
+    assert!(part("a1b2c3.gif").exists(), "a download going on stays");
+    assert!(!left_behind.exists(), "a download left behind goes");
+    assert!(transfer.exists(), "an iPhone transfer waits to be adopted");
 }

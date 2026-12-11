@@ -160,14 +160,28 @@ pub(super) fn media_paths(
             if !skip.contains(&path) {
                 media_paths(&path, skip, found)?;
             }
-        } else if file_type.is_file()
-            && media::detect_kind(&path).is_some()
-            // A favorite still downloading: it joins the library when it is saved.
-            && !entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(crate::favorite_library::PART_PREFIX)
+        } else if !file_type.is_file() {
+            continue;
+        } else if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(crate::favorite_library::PART_PREFIX)
         {
+            // A favorite still downloading joins the library when it is saved; one a stopped
+            // download left behind can be gigabytes, so it goes.
+            let name = entry.file_name();
+            if entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|modified| {
+                    crate::favorite_library::abandoned_part(&name.to_string_lossy(), modified)
+                })
+            {
+                if let Err(error) = std::fs::remove_file(&path) {
+                    eprintln!("[developer] Cannot remove a favorite download left behind: {error}");
+                }
+            }
+        } else if media::detect_kind(&path).is_some() {
             found.push(path);
         }
     }

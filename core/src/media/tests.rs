@@ -308,6 +308,10 @@ fn one_sound_matches_itself_a_little_late_but_not_another() {
         .collect();
     assert!(!same_sound(&curve, &other));
     assert!(!same_sound(&curve, &[]), "no sound is not this sound");
+    assert!(
+        !same_sound(&curve, &curve[..20]),
+        "a track that stops halfway is not this one"
+    );
 }
 
 #[test]

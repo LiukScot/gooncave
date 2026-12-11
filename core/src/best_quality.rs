@@ -48,13 +48,12 @@ const PAGE: i64 = 500;
 
 /// What the worker is doing, for the progress panel in Extra.
 struct Live {
-    /// `idle`, `waiting` for the app to be quiet, `checking` a post, or `waiting-wifi` with videos
-    /// and GIFs left that an iPhone downloads only on Wi-Fi.
+    /// `idle`, `waiting` for the app to be quiet, or `checking` a post.
     state: &'static str,
     /// Milliseconds since 1970 when the worker looks for new posts, while `idle` with nothing
     /// left to compare.
     next_round_at: Option<u64>,
-    /// The last round left videos or GIFs for Wi-Fi.
+    /// The last catch-up left videos or GIFs for Wi-Fi.
     waiting_wifi: bool,
 }
 
@@ -65,14 +64,32 @@ pub(crate) fn wake() {
     WAKE.notify_one();
 }
 
-static LIVE: Mutex<Live> = Mutex::new(Live {
+const IDLE: Live = Live {
     state: "idle",
     next_round_at: None,
     waiting_wifi: false,
-});
+};
+
+fn live_state() -> &'static Mutex<Live> {
+    // Each test has its own, so tests running side by side do not read each other's rounds.
+    #[cfg(test)]
+    {
+        thread_local!(static LIVE: &'static Mutex<Live> = Box::leak(Box::new(Mutex::new(IDLE))));
+        LIVE.with(|live| *live)
+    }
+    #[cfg(not(test))]
+    {
+        static LIVE: Mutex<Live> = Mutex::new(IDLE);
+        &LIVE
+    }
+}
 
 fn live(change: impl FnOnce(&mut Live)) {
-    change(&mut LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    change(
+        &mut live_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    );
 }
 
 /// Whether this device may download videos and GIFs now: unset where any network will do, as on
@@ -116,20 +133,26 @@ pub(crate) enum Format {
     Gif,
     /// A video in a format no site serves.
     OtherClip,
+    /// Neither a picture nor a video the library reads, such as a Flash file or a zip of frames.
+    Unsupported,
     /// A file known only from sync has no extension in its path.
     Unknown,
 }
 
 impl Format {
     fn of(extension: &str) -> Self {
-        match extension.to_ascii_lowercase().as_str() {
+        let extension = extension.to_ascii_lowercase();
+        match extension.as_str() {
             "" => Self::Unknown,
             "png" => Self::Lossless,
             "mp4" | "m4v" => Self::Mp4,
             "webm" => Self::WebM,
             "gif" => Self::Gif,
-            "mov" | "mkv" | "avi" | "wmv" | "flv" => Self::OtherClip,
-            _ => Self::Lossy,
+            _ => match media::detect_kind(&Path::new("file").with_extension(&extension)) {
+                Some(MediaKind::Image) => Self::Lossy,
+                Some(MediaKind::Video) => Self::OtherClip,
+                None => Self::Unsupported,
+            },
         }
     }
 
@@ -155,12 +178,17 @@ impl Format {
             Self::WebM => "webm",
             Self::Gif => "gif",
             Self::OtherClip => "clip",
+            Self::Unsupported => "other",
         }
     }
 
     /// Whether `self` may replace `other`: any picture format replaces another, but a video or a
     /// GIF only one of its own format. An unknown format is left to the device that has the file.
+    /// A file the library cannot read replaces nothing.
     fn replaces(self, other: Self) -> bool {
+        if self == Self::Unsupported || other == Self::Unsupported {
+            return false;
+        }
         !(self.clip() || other.clip())
             || self == other
             || Self::Unknown == self
@@ -461,8 +489,13 @@ const DUE: &str = "SELECT CASE
     END
     FROM (SELECT 1) LEFT JOIN quality_checks q ON q.sha256 = ?1 AND q.provider = ?2 AND q.remote_id = ?3";
 
-/// Files this device holds that have a post not compared yet, at most [`BATCH`].
-fn waiting(c: &Connection, sites: &[Site]) -> Result<Vec<(Local, Vec<Candidate>)>> {
+/// Files this device holds that have a post not compared yet, at most [`BATCH`], leaving out
+/// the hashes in `skipped`.
+fn waiting(
+    c: &Connection,
+    sites: &[Site],
+    skipped: &std::collections::HashSet<String>,
+) -> Result<Vec<(Local, Vec<Candidate>)>> {
     let others = found_posts(c)?;
     let mut s = c.prepare(&format!(
         "SELECT f.id, f.sha256, f.path, lf.path, f.width, f.height, f.size_bytes, f.duration_ms {}
@@ -494,7 +527,7 @@ fn waiting(c: &Connection, sites: &[Site]) -> Result<Vec<(Local, Vec<Candidate>)
             if found.len() >= BATCH {
                 break;
             }
-            if !seen.insert(local.sha.clone()) {
+            if skipped.contains(&local.sha) || !seen.insert(local.sha.clone()) {
                 continue;
             }
             let unchecked = unchecked(c, sites, &local, others)?;
@@ -616,7 +649,9 @@ fn stamped(text: &str) -> Option<Quality> {
         height: height.parse().ok()?,
         format: match parts.next()? {
             "lossless" => Format::Lossless,
+            "lossy" => Format::Lossy,
             "clip" => Format::OtherClip,
+            "other" => Format::Unsupported,
             word => Format::of(word),
         },
         bytes: parts.next()?.parse().ok(),
@@ -900,19 +935,29 @@ async fn clip_mismatch(
         duplicates::clip_frames(original, kind, &moments, size).await,
         duplicates::clip_frames(copy, kind, &moments, size).await,
     );
-    if !duplicates::same_clip(&a, &b) {
+    // A frame either file did not give would leave fewer moments to tell two clips apart.
+    if a.len() != moments.len() || !duplicates::same_clip(&a, &b) {
         return Ok(Some(Outcome::OtherPicture));
     }
-    if own.audio && !sound {
+    // With no length, no window of sound can be placed in both.
+    if own.audio && (!sound || seconds <= 0.0) {
         return Ok(Some(Outcome::OtherSound));
     }
-    if own.audio && seconds > 0.0 {
+    if own.audio {
         for moment in &moments {
             let (start, length) = media::sound_window(*moment, seconds);
-            let (a, b) = (
-                media::sound(original, start, length).await?,
-                media::sound(copy, start, length).await?,
-            );
+            // A sound this device cannot read would fail the same way after every download, so
+            // the file is kept rather than the copy downloaded again each day.
+            let (a, b) = match (
+                media::sound(original, start, length).await,
+                media::sound(copy, start, length).await,
+            ) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(error), _) | (_, Err(error)) => {
+                    eprintln!("[developer] Cannot read the sound of a clip to compare: {error}");
+                    return Ok(Some(Outcome::OtherSound));
+                }
+            };
             if !media::same_sound(&media::loudness(&a), &media::loudness(&b)) {
                 return Ok(Some(Outcome::OtherSound));
             }
@@ -1010,33 +1055,45 @@ struct Round {
 /// Compares the posts due in one round. Returns how many files were replaced.
 #[cfg(test)]
 pub(crate) async fn check(db: &Database, t: &Transport) -> Result<usize> {
-    Ok(round(db, t).await?.replaced)
+    Ok(round(db, t, &mut std::collections::HashSet::new())
+        .await?
+        .replaced)
 }
 
-/// Runs rounds until no post is due, or only posts on sites that do not answer are. Returns how
-/// many files were replaced.
+/// Runs rounds until no post is due, or only posts on sites that do not answer, or that wait for
+/// Wi-Fi or disk space, are. Returns how many files were replaced.
 pub(crate) async fn catch_up(db: &Database, t: &Transport) -> Result<usize> {
+    live(|l| l.waiting_wifi = false);
+    // Files that wait are left out of the next rounds, or a full batch of them would hold back
+    // every file behind it.
+    let mut waiting_files = std::collections::HashSet::new();
     let mut replaced = 0;
     loop {
-        let round = round(db, t).await?;
+        let left_before = waiting_files.len();
+        let round = round(db, t, &mut waiting_files).await?;
         replaced += round.replaced;
-        if round.compared == 0 {
+        if round.compared == 0 && waiting_files.len() == left_before {
             return Ok(replaced);
         }
     }
 }
 
-async fn round(db: &Database, t: &Transport) -> Result<Round> {
+/// One round; `waiting_files` are the hashes of files left for later, which it skips and adds to.
+async fn round(
+    db: &Database,
+    t: &Transport,
+    waiting_files: &mut std::collections::HashSet<String>,
+) -> Result<Round> {
     let _round = ROUND.lock().await;
-    live(|l| l.waiting_wifi = false);
     let sites = boorus::sites(db).await?;
     let lookup = sites.clone();
+    let skipped = waiting_files.clone();
     let waiting = db
         .call(move |c| {
             if !enabled(c)? {
                 return Ok(Vec::new());
             }
-            waiting(c, &lookup)
+            waiting(c, &lookup, &skipped)
         })
         .await?;
     let (mut compared, mut replaced) = (0, 0);
@@ -1066,6 +1123,7 @@ async fn round(db: &Database, t: &Transport) -> Result<Round> {
                     if !clips_allowed() {
                         live(|l| l.waiting_wifi = true);
                     }
+                    waiting_files.insert(local.sha.clone());
                     continue;
                 }
                 Err(error) => {
@@ -1147,7 +1205,9 @@ pub(crate) fn routes() -> Router<Database> {
 
 async fn status(State(db): State<Database>) -> Result<Json<Value>> {
     let mut summary = db.call(summary).await?;
-    let l = LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let l = live_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     summary["state"] = json!(l.state);
     summary["nextRoundAt"] = json!(l.next_round_at);
     summary["waitingForWifi"] = json!(l.waiting_wifi);
