@@ -43,6 +43,21 @@ export function UnlockForm({
     return () => window.clearTimeout(timer);
   }, [wait]);
 
+  const waiting = wait > 0;
+  useEffect(() => {
+    if (!waiting) return;
+    // iOS freezes the page's timers while the app is away; the iPhone's clock keeps counting.
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      lockApi
+        .state()
+        .then((state) => setWait(state.wait))
+        .catch((err: unknown) => logDeveloper(`The app lock did not say how long the wait still lasts: ${message(err)}`));
+    };
+    document.addEventListener('visibilitychange', refresh);
+    return () => document.removeEventListener('visibilitychange', refresh);
+  }, [waiting]);
+
   const askBiometry = async () => {
     setError(null);
     try {

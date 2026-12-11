@@ -8,6 +8,8 @@ import { useAppLockStore } from './appLock';
 import { CodeSheet } from './CodeSheet';
 import { UnlockForm } from './UnlockForm';
 
+import { logDeveloper } from '@/lib/windowErrorLog';
+
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args), isTauri: () => true }));
 vi.mock('@/lib/windowErrorLog', () => ({ logDeveloper: vi.fn() }));
@@ -122,6 +124,33 @@ describe('UnlockForm with the code on', () => {
     expect(message()).toBe('Too many wrong codes. Try again in 1 min.');
     for (let second = 0; second < 60; second += 1) await act(async () => vi.advanceTimersByTime(1000));
     expect(button('Unlock').disabled).toBe(false);
+  });
+
+  it('asks the iPhone for the wait left when the app comes back', async () => {
+    invoke.mockResolvedValueOnce({ ok: false, wait: 60 * 60 });
+    await render();
+    await type('0000');
+    await click('Unlock');
+    expect(message()).toBe('Too many wrong codes. Try again in 60 min.');
+    // iOS froze the page's timers while the app was away; the iPhone's clock kept counting.
+    invoke.mockResolvedValueOnce({ code: true, face: false, biometry: 'faceID', wait: 0 });
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    expect(invoke).toHaveBeenLastCalledWith('app_lock', { action: 'state', code: undefined });
+    expect(message()).toBe('Enter your code.');
+    await type('1111');
+    expect(button('Unlock').disabled).toBe(false);
+  });
+
+  it('keeps the keypad blocked when the iPhone does not say the wait left', async () => {
+    invoke.mockResolvedValueOnce({ ok: false, wait: 60 * 60 });
+    await render();
+    await type('0000');
+    await click('Unlock');
+    invoke.mockRejectedValueOnce(new Error('keychain unavailable'));
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    expect(logDeveloper).toHaveBeenCalledWith(expect.stringContaining('keychain unavailable'));
+    await type('1111');
+    expect(button('Unlock').disabled).toBe(true);
   });
 
   it('says a long wait in minutes', async () => {
