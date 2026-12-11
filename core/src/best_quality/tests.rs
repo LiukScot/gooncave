@@ -44,6 +44,10 @@ struct Post {
     width: i64,
     height: i64,
     ext: &'static str,
+    /// The length the site gives, in seconds.
+    duration: Option<f64>,
+    /// The size the site gives, when not the file's own.
+    size: Option<u64>,
 }
 
 /// An e621-like site serving `posts` by id, counting the files downloaded.
@@ -66,7 +70,9 @@ async fn site(db: &Database, posts: HashMap<&'static str, Post>) -> (Site, Arc<A
                     };
                     Ok(axum::Json(json!({"post": {"id": id.parse::<i64>().unwrap(),
                         "file": {"url": format!("{base}/files/{id}.{}", post.ext), "width": post.width,
-                                 "height": post.height, "ext": post.ext, "size": post.bytes.len()},
+                                 "height": post.height, "ext": post.ext,
+                                 "size": post.size.unwrap_or(post.bytes.len() as u64)},
+                        "duration": post.duration,
                         "preview": {"url": format!("{base}/files/{id}.{}", post.ext)},
                         "sample": {"url": format!("{base}/files/{id}.{}", post.ext)},
                         "score": {"total": 1}, "tags": {"general": ["from_e621"]}}})))
@@ -216,11 +222,16 @@ async fn kept(db: &Database, sha: &str) -> (Vec<String>, Option<i64>) {
 
 #[test]
 fn more_pixels_win_then_a_lossless_file_then_a_larger_file() {
-    let q = |width, height, lossless, bytes| Quality {
+    let q = |width, height, lossless: bool, bytes| Quality {
         width,
         height,
-        lossless,
+        format: if lossless {
+            Format::Lossless
+        } else {
+            Format::Lossy
+        },
         bytes,
+        duration_ms: None,
     };
     assert!(better(
         q(200, 100, false, Some(1)),
@@ -251,15 +262,29 @@ fn more_pixels_win_then_a_lossless_file_then_a_larger_file() {
 
 #[test]
 fn a_stored_announcement_reads_back_as_it_was_stored() {
-    for bytes in [Some(1234), None] {
+    for (format, bytes) in [
+        (Format::Lossless, Some(1234)),
+        (Format::Lossy, None),
+        (Format::Mp4, Some(5)),
+        (Format::WebM, Some(5)),
+        (Format::Gif, Some(5)),
+        (Format::OtherClip, Some(5)),
+    ] {
         let quality = Quality {
             width: 80,
             height: 60,
-            lossless: true,
+            format,
             bytes,
+            duration_ms: None,
         };
         assert_eq!(stamped(&stamp(quality)), Some(quality));
     }
+    // What a picture's post stored before videos were compared still reads the same.
+    assert_eq!(
+        stamp(Quality::new(80, 60, "png", Some(1))),
+        "80x60 lossless 1"
+    );
+    assert_eq!(stamp(Quality::new(80, 60, "jpg", Some(1))), "80x60 lossy 1");
     assert_eq!(stamped("80 lossless 1"), None);
 }
 
@@ -321,6 +346,8 @@ async fn a_compressed_upload_is_replaced_by_the_original_from_e621() {
                 width: 160,
                 height: 120,
                 ext: "png",
+                duration: None,
+                size: None,
             },
         )]),
     )
@@ -377,6 +404,8 @@ async fn a_rule34_copy_is_replaced_by_a_larger_e621_duplicate_and_keeps_its_favo
                 width: 320,
                 height: 240,
                 ext: "png",
+                duration: None,
+                size: None,
             },
         )]),
     )
@@ -423,6 +452,8 @@ async fn a_post_that_is_not_better_is_not_downloaded_and_another_picture_is_not_
                     width: 160,
                     height: 120,
                     ext: "png",
+                    duration: None,
+                    size: None,
                 },
             ),
             (
@@ -432,6 +463,8 @@ async fn a_post_that_is_not_better_is_not_downloaded_and_another_picture_is_not_
                     width: 320,
                     height: 240,
                     ext: "png",
+                    duration: None,
+                    size: None,
                 },
             ),
             // A site that says its file is larger than the file it sends.
@@ -442,6 +475,8 @@ async fn a_post_that_is_not_better_is_not_downloaded_and_another_picture_is_not_
                     width: 320,
                     height: 240,
                     ext: "png",
+                    duration: None,
+                    size: None,
                 },
             ),
         ]),
@@ -504,6 +539,8 @@ async fn it_is_off_until_turned_on() {
                 width: 160,
                 height: 120,
                 ext: "png",
+                duration: None,
+                size: None,
             },
         )]),
     )
@@ -641,7 +678,8 @@ async fn the_progress_counts_compared_pictures_outcomes_and_the_latest_replaceme
     assert_eq!(progress["compared"], 2);
     assert_eq!(
         progress["outcomes"],
-        json!({"replaced": 2, "not-better": 1, "other-picture": 0, "unavailable": 1, "queued": 0, "failed": 0, "no-size": 0})
+        json!({"replaced": 2, "not-better": 1, "other-picture": 0, "unavailable": 1, "queued": 0, "failed": 0, "no-size": 0,
+            "other-format": 0, "other-length": 0, "other-sound": 0})
     );
     let recent = progress["recent"].as_array().unwrap();
     assert_eq!(recent.len(), 2);
@@ -696,6 +734,8 @@ async fn catching_up_replaces_what_it_can_and_stops_when_only_failing_posts_are_
                     width: 160,
                     height: 120,
                     ext: "png",
+                    duration: None,
+                    size: None,
                 },
             ),
             // Announced as better, but its file is not a picture: the download fails every time.
@@ -706,6 +746,8 @@ async fn catching_up_replaces_what_it_can_and_stops_when_only_failing_posts_are_
                     width: 320,
                     height: 240,
                     ext: "png",
+                    duration: None,
+                    size: None,
                 },
             ),
         ]),
@@ -792,6 +834,8 @@ async fn the_favorites_sync_decides_which_favorites_are_downloaded_and_sees_a_re
                 width: 320,
                 height: 240,
                 ext: "png",
+                duration: None,
+                size: None,
             },
         )]),
     )
@@ -880,9 +924,9 @@ async fn the_sync_looks_again_only_at_a_post_whose_file_changed() {
         .unwrap();
     assert!(outcomes(&db).await.is_empty());
 
-    // The worker never compares a GIF, so none is queued.
-    run(json!({"fileExt": "gif"})).await;
-    assert!(outcomes(&db).await.is_empty());
+    // A GIF never replaces a picture, so it is not downloaded.
+    run(listed(320, 240, "gif", 1)).await;
+    assert_eq!(read(&db).await.0, "other-format");
 
     // A post that does not say what its file is would cost the worker a request for nothing.
     run(json!({"fileExt": "png"})).await;
@@ -1004,6 +1048,8 @@ async fn a_post_that_gives_no_size_is_asked_once() {
                 width: 0,
                 height: 0,
                 ext: "png",
+                duration: None,
+                size: None,
             },
         )]),
     )
@@ -1033,4 +1079,469 @@ async fn a_post_that_gives_no_size_is_asked_once() {
         .unwrap();
     assert_eq!(checked, "2020-01-01T00:00:00.000Z");
     assert_eq!(downloads.load(Ordering::Relaxed), 0);
+}
+
+/// Speech-like sound: noise that rises and falls a few times a second.
+const SPEECH: &str = "anoisesrc=c=pink:seed=1:d=4,volume='0.2+0.8*abs(sin(2*PI*1.7*t))':eval=frame";
+/// Another sound of the same kind, as a re-dub would have.
+const OTHER_SPEECH: &str =
+    "anoisesrc=c=pink:seed=7:d=4,volume='0.2+0.8*abs(sin(2*PI*2.3*t+1))*abs(sin(2*PI*0.3*t))':eval=frame";
+
+/// Makes a clip in the format `path`'s extension names from the ffmpeg test source `video`, at
+/// `size` and with `sound` when given.
+fn clip(path: &Path, video: &str, size: &str, sound: Option<&str>) {
+    let mut command = Command::new("ffmpeg");
+    command.args(["-v", "error", "-f", "lavfi", "-i", video]);
+    if let Some(sound) = sound {
+        command.args(["-f", "lavfi", "-i", sound, "-shortest"]);
+    }
+    command.args(["-vf", &format!("scale={size}")]);
+    if path.extension().is_some_and(|e| e == "mp4") {
+        command.args(["-pix_fmt", "yuv420p"]);
+    }
+    let status = command.arg("-y").arg(path).status().unwrap();
+    assert!(status.success());
+}
+
+/// Four seconds of moving test pattern.
+const PATTERN: &str = "testsrc=s=320x240:r=10:d=4";
+
+/// A post of the fixture site serving the file at `path`, with the length the site gives.
+fn clip_post(
+    path: &Path,
+    width: i64,
+    height: i64,
+    ext: &'static str,
+    duration: Option<f64>,
+) -> Post {
+    Post {
+        bytes: std::fs::read(path).unwrap(),
+        width,
+        height,
+        ext,
+        duration,
+        size: None,
+    }
+}
+
+/// The library file `name`, with a tag found on the fixture site's post `post`.
+async fn clip_on_fixture(db: &Database, site: &Site, name: &str, post: &str) -> String {
+    let (id, sha) = file(db, name).await;
+    found_on_fixture(db, site, &id, post).await;
+    sha
+}
+
+#[tokio::test]
+async fn a_video_is_replaced_by_a_larger_copy_of_the_same_clip() {
+    if !allows_local_sites(
+        "best_quality::tests::a_video_is_replaced_by_a_larger_copy_of_the_same_clip",
+    ) {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    clip(&root.join("small.mp4"), PATTERN, "160:120", Some(SPEECH));
+    clip(
+        &dir.path().join("large.mp4"),
+        PATTERN,
+        "320:240",
+        Some(SPEECH),
+    );
+    library::scan(&db).await.unwrap();
+    let (site, _) = site(
+        &db,
+        HashMap::from([(
+            "1",
+            clip_post(&dir.path().join("large.mp4"), 320, 240, "mp4", Some(4.0)),
+        )]),
+    )
+    .await;
+    let old = clip_on_fixture(&db, &site, "small.mp4", "1").await;
+    assert_eq!(
+        check(&db, &transport()).await.unwrap(),
+        1,
+        "{:?}",
+        outcomes(&db).await
+    );
+    assert!(trashed(&db, &old).await);
+    assert!(outcomes(&db)
+        .await
+        .contains(&("1".to_owned(), "replaced".to_owned())));
+}
+
+#[tokio::test]
+async fn a_longer_cut_is_refused_before_or_after_the_download() {
+    if !allows_local_sites(
+        "best_quality::tests::a_longer_cut_is_refused_before_or_after_the_download",
+    ) {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    clip(&root.join("cut.mp4"), PATTERN, "160:120", None);
+    clip(
+        &dir.path().join("longer.mp4"),
+        "testsrc=s=320x240:r=10:d=6",
+        "320:240",
+        None,
+    );
+    library::scan(&db).await.unwrap();
+    let (site, downloads) = site(
+        &db,
+        HashMap::from([
+            // The site gives the length: nothing is downloaded.
+            (
+                "1",
+                clip_post(&dir.path().join("longer.mp4"), 320, 240, "mp4", Some(6.0)),
+            ),
+            // The site gives none: the download is measured.
+            (
+                "2",
+                clip_post(&dir.path().join("longer.mp4"), 320, 240, "mp4", None),
+            ),
+        ]),
+    )
+    .await;
+    let (id, sha) = file(&db, "cut.mp4").await;
+    found_on_fixture(&db, &site, &id, "1").await;
+    found_on_fixture(&db, &site, &id, "2").await;
+    assert_eq!(check(&db, &transport()).await.unwrap(), 0);
+    assert_eq!(
+        outcomes(&db).await,
+        [
+            ("1".to_owned(), "other-length".to_owned()),
+            ("2".to_owned(), "other-length".to_owned())
+        ]
+    );
+    assert_eq!(
+        downloads.load(Ordering::Relaxed),
+        1,
+        "only the post with no length is downloaded"
+    );
+    assert!(!trashed(&db, &sha).await);
+}
+
+#[tokio::test]
+async fn a_copy_with_other_sound_is_refused() {
+    if !allows_local_sites("best_quality::tests::a_copy_with_other_sound_is_refused") {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    clip(&root.join("voice.mp4"), PATTERN, "160:120", Some(SPEECH));
+    clip(
+        &dir.path().join("dub.mp4"),
+        PATTERN,
+        "320:240",
+        Some(OTHER_SPEECH),
+    );
+    library::scan(&db).await.unwrap();
+    let (site, _) = site(
+        &db,
+        HashMap::from([(
+            "1",
+            clip_post(&dir.path().join("dub.mp4"), 320, 240, "mp4", Some(4.0)),
+        )]),
+    )
+    .await;
+    let sha = clip_on_fixture(&db, &site, "voice.mp4", "1").await;
+    assert_eq!(check(&db, &transport()).await.unwrap(), 0);
+    assert_eq!(
+        outcomes(&db).await,
+        [("1".to_owned(), "other-sound".to_owned())]
+    );
+    assert!(!trashed(&db, &sha).await);
+}
+
+#[tokio::test]
+async fn a_silent_copy_never_replaces_sound() {
+    if !allows_local_sites("best_quality::tests::a_silent_copy_never_replaces_sound") {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    clip(&root.join("loud.mp4"), PATTERN, "160:120", Some(SPEECH));
+    clip(&dir.path().join("mute.mp4"), PATTERN, "320:240", None);
+    library::scan(&db).await.unwrap();
+    let (site, _) = site(
+        &db,
+        HashMap::from([(
+            "1",
+            clip_post(&dir.path().join("mute.mp4"), 320, 240, "mp4", Some(4.0)),
+        )]),
+    )
+    .await;
+    clip_on_fixture(&db, &site, "loud.mp4", "1").await;
+    assert_eq!(check(&db, &transport()).await.unwrap(), 0);
+    assert_eq!(
+        outcomes(&db).await,
+        [("1".to_owned(), "other-sound".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_copy_with_sound_replaces_a_silent_one() {
+    if !allows_local_sites("best_quality::tests::a_copy_with_sound_replaces_a_silent_one") {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    clip(&root.join("mute.mp4"), PATTERN, "160:120", None);
+    clip(
+        &dir.path().join("loud.mp4"),
+        PATTERN,
+        "320:240",
+        Some(SPEECH),
+    );
+    library::scan(&db).await.unwrap();
+    let (site, _) = site(
+        &db,
+        HashMap::from([(
+            "1",
+            clip_post(&dir.path().join("loud.mp4"), 320, 240, "mp4", Some(4.0)),
+        )]),
+    )
+    .await;
+    clip_on_fixture(&db, &site, "mute.mp4", "1").await;
+    assert_eq!(
+        check(&db, &transport()).await.unwrap(),
+        1,
+        "{:?}",
+        outcomes(&db).await
+    );
+}
+
+#[tokio::test]
+async fn a_clip_in_another_format_is_not_downloaded() {
+    if !allows_local_sites("best_quality::tests::a_clip_in_another_format_is_not_downloaded") {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    clip(&root.join("clip.mp4"), PATTERN, "160:120", None);
+    clip(&dir.path().join("clip.webm"), PATTERN, "320:240", None);
+    library::scan(&db).await.unwrap();
+    let (site, downloads) = site(
+        &db,
+        HashMap::from([(
+            "1",
+            clip_post(&dir.path().join("clip.webm"), 320, 240, "webm", Some(4.0)),
+        )]),
+    )
+    .await;
+    clip_on_fixture(&db, &site, "clip.mp4", "1").await;
+    assert_eq!(check(&db, &transport()).await.unwrap(), 0);
+    assert_eq!(
+        outcomes(&db).await,
+        [("1".to_owned(), "other-format".to_owned())]
+    );
+    assert_eq!(downloads.load(Ordering::Relaxed), 0);
+}
+
+/// A two-second GIF of `size`: one second of the test pattern, then one of `rest`.
+fn gif(path: &Path, size: &str, rest: &str) {
+    let graph = format!(
+        "testsrc=s=320x240:r=10:d=1,format=rgb24[a];color=c={rest}:s=320x240:r=10:d=1,format=rgb24[b];[a][b]concat=n=2:v=1:a=0,scale={size}"
+    );
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i", &graph, "-y"])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[tokio::test]
+async fn a_gif_is_replaced_by_a_larger_copy_but_not_by_one_that_ends_otherwise() {
+    if !allows_local_sites("best_quality::tests::a_gif_is_replaced_by_a_larger_copy_but_not_by_one_that_ends_otherwise") {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    gif(&root.join("kept.gif"), "160:120", "black");
+    gif(&root.join("better.gif"), "160:120", "white");
+    gif(&dir.path().join("other-end.gif"), "320:240", "white");
+    gif(&dir.path().join("same.gif"), "320:240", "white");
+    library::scan(&db).await.unwrap();
+    let (site, _) = site(
+        &db,
+        HashMap::from([
+            (
+                "1",
+                clip_post(&dir.path().join("other-end.gif"), 320, 240, "gif", None),
+            ),
+            (
+                "2",
+                clip_post(&dir.path().join("same.gif"), 320, 240, "gif", None),
+            ),
+        ]),
+    )
+    .await;
+    let kept = clip_on_fixture(&db, &site, "kept.gif", "1").await;
+    let better = clip_on_fixture(&db, &site, "better.gif", "2").await;
+    assert_eq!(
+        check(&db, &transport()).await.unwrap(),
+        1,
+        "{:?}",
+        outcomes(&db).await
+    );
+    let outcomes = outcomes(&db).await;
+    assert!(
+        outcomes.contains(&("1".to_owned(), "other-picture".to_owned())),
+        "{outcomes:?}"
+    );
+    assert!(
+        outcomes.contains(&("2".to_owned(), "replaced".to_owned())),
+        "{outcomes:?}"
+    );
+    assert!(!trashed(&db, &kept).await);
+    assert!(trashed(&db, &better).await);
+}
+
+#[tokio::test]
+async fn a_copy_the_disk_has_no_room_for_waits_with_nothing_recorded() {
+    if !allows_local_sites(
+        "best_quality::tests::a_copy_the_disk_has_no_room_for_waits_with_nothing_recorded",
+    ) {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    picture(&root.join("small.png"), "testsrc=s=160x120", &[]);
+    picture(&dir.path().join("huge.png"), "testsrc=s=320x240", &[]);
+    library::scan(&db).await.unwrap();
+    let mut post = clip_post(&dir.path().join("huge.png"), 320, 240, "png", None);
+    // More than any disk holds.
+    post.size = Some(1 << 60);
+    let (site, downloads) = site(&db, HashMap::from([("1", post)])).await;
+    clip_on_fixture(&db, &site, "small.png", "1").await;
+    assert_eq!(check(&db, &transport()).await.unwrap(), 0);
+    assert_eq!(outcomes(&db).await, []);
+    assert_eq!(downloads.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn off_wifi_videos_wait_with_nothing_recorded_and_go_on_wifi() {
+    if !allows_local_sites(
+        "best_quality::tests::off_wifi_videos_wait_with_nothing_recorded_and_go_on_wifi",
+    ) {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    clip(&root.join("small.mp4"), PATTERN, "160:120", None);
+    clip(&dir.path().join("large.mp4"), PATTERN, "320:240", None);
+    library::scan(&db).await.unwrap();
+    let (site, downloads) = site(
+        &db,
+        HashMap::from([(
+            "1",
+            clip_post(&dir.path().join("large.mp4"), 320, 240, "mp4", Some(4.0)),
+        )]),
+    )
+    .await;
+    clip_on_fixture(&db, &site, "small.mp4", "1").await;
+    network_changed(false);
+    assert_eq!(catch_up(&db, &transport()).await.unwrap(), 0);
+    assert_eq!(outcomes(&db).await, []);
+    assert_eq!(downloads.load(Ordering::Relaxed), 0);
+    assert!(LIVE.lock().unwrap().waiting_wifi);
+    network_changed(true);
+    assert_eq!(catch_up(&db, &transport()).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_favorite_video_post_is_judged_by_format_and_length_without_a_request() {
+    let (_dir, db) = open();
+    let root = db.library().root.clone();
+    clip(&root.join("clip.mp4"), PATTERN, "160:120", None);
+    library::scan(&db).await.unwrap();
+    let (id, _) = file(&db, "clip.mp4").await;
+    let post = |ext: &str, duration: f64| json!({"width": 320.0, "height": 240.0, "fileExt": ext, "fileSize": 9_999_999.0, "duration": duration});
+    db.call(move |c| {
+        assess(c, &id, "e621", "1", &post("webm", 4.0))?;
+        assess(c, &id, "e621", "2", &post("mp4", 9.0))?;
+        assess(c, &id, "e621", "3", &post("mp4", 4.0))?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        outcomes(&db).await,
+        [
+            ("1".to_owned(), "other-format".to_owned()),
+            ("2".to_owned(), "other-length".to_owned()),
+            ("3".to_owned(), "queued".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn a_clip_is_better_only_in_its_own_format() {
+    let q = |extension: &str, width| Quality::new(width, width, extension, Some(1));
+    assert!(better(q("mp4", 20), q("mp4", 10)));
+    assert!(better(q("m4v", 20), q("mp4", 10)), "m4v is an MP4");
+    assert!(!better(q("webm", 20), q("mp4", 10)));
+    assert!(!better(q("gif", 20), q("mp4", 10)));
+    assert!(
+        !better(q("mp4", 20), q("jpg", 10)),
+        "a video never replaces a picture"
+    );
+    assert!(
+        better(q("png", 20), q("jpg", 10)),
+        "pictures still cross formats"
+    );
+    // A file known only from sync has no extension: its own device decides.
+    assert!(better(q("mp4", 20), q("", 10)));
+    assert!(better(q("", 20), q("gif", 10)));
+}
+
+#[test]
+fn lengths_within_two_percent_are_one_clip_and_unknown_lengths_pass() {
+    let q = |ms| Quality::new(1, 1, "mp4", None).lasting(ms);
+    assert!(same_length(q(Some(10_000)), q(Some(10_190))));
+    assert!(!same_length(q(Some(10_000)), q(Some(10_300))));
+    assert!(same_length(q(None), q(Some(10_300))));
+    assert_eq!(q(Some(0)).duration_ms, None, "a zero length is unknown");
+    let (short, long) = (
+        q(Some(4_000)),
+        Quality::new(2, 2, "mp4", None).lasting(Some(6_000)),
+    );
+    assert_eq!(refusal(long, short), Some(Outcome::OtherLength));
+    assert_eq!(
+        refusal(Quality::new(2, 2, "webm", None), short),
+        Some(Outcome::OtherFormat)
+    );
+}
+
+#[tokio::test]
+async fn a_longer_gif_is_refused_once_downloaded_as_the_library_keeps_no_gif_length() {
+    if !allows_local_sites("best_quality::tests::a_longer_gif_is_refused_once_downloaded_as_the_library_keeps_no_gif_length") {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    gif(&root.join("short.gif"), "160:120", "white");
+    let longer = dir.path().join("longer.gif");
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(root.join("short.gif"))
+        .args(["-vf", "loop=10:size=20,scale=320:240", "-y"])
+        .arg(&longer)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    library::scan(&db).await.unwrap();
+    let (site, downloads) = site(
+        &db,
+        HashMap::from([("1", clip_post(&longer, 320, 240, "gif", None))]),
+    )
+    .await;
+    clip_on_fixture(&db, &site, "short.gif", "1").await;
+    assert_eq!(check(&db, &transport()).await.unwrap(), 0);
+    assert_eq!(
+        outcomes(&db).await,
+        [("1".to_owned(), "other-length".to_owned())]
+    );
+    assert_eq!(downloads.load(Ordering::Relaxed), 1);
 }

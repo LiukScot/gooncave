@@ -40,6 +40,13 @@ pub async fn improve(db: &Database) {
     }
 }
 
+/// Tells the core whether the iPhone is on a network that costs nothing per byte: Wi-Fi or a cable
+/// that is not a phone's hotspot, outside Low Data Mode. Once called, Keep the best quality
+/// downloads videos and GIFs only on such a network.
+pub fn network_changed(unmetered: bool) {
+    crate::best_quality::network_changed(unmetered);
+}
+
 /// Whether tagging or moving originals still has work, which a long background window should
 /// let finish.
 pub async fn working(db: &Database) -> bool {

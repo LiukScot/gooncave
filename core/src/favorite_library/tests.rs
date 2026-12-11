@@ -683,3 +683,45 @@ async fn a_downloaded_favorite_counts_as_compared_with_its_own_post() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn a_download_is_bounded_by_the_size_the_site_gives_not_by_a_fixed_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = png(dir.path());
+    let (site, task) = fixture(bytes.clone()).await;
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    register(&db, &site).await;
+    let t = Transport {
+        allow_loopback: true,
+    };
+    let sized = |size: usize| {
+        let mut p = post(&site);
+        p["fileSize"] = json!(size);
+        p
+    };
+    let error = import(&db, &t, &site, "7", Some(sized(bytes.len() / 2)))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().starts_with(TOO_LARGE), "{error}");
+    assert!(saved(&db, &site, "7").await.unwrap().is_none());
+    // A site that rounds its size down a little still gets its file saved.
+    import(&db, &t, &site, "7", Some(sized(bytes.len() * 95 / 100)))
+        .await
+        .unwrap();
+    assert!(saved(&db, &site, "7").await.unwrap().is_some());
+    task.abort();
+}
+
+#[test]
+fn the_limit_leaves_room_for_rounding_and_none_without_a_size() {
+    assert_eq!(download_limit(Some(1000)), Some(1100));
+    assert_eq!(download_limit(None), None);
+}
+
+#[test]
+fn the_free_space_of_the_library_disk_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    assert!(free_space(dir.path()).is_some_and(|free| free > 0));
+    assert_eq!(free_space(&dir.path().join("missing")), None);
+}

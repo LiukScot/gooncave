@@ -200,10 +200,10 @@ opposite ways. Custom sites in its preferred list travel by address.
 ## Keeping the best quality
 
 - With Settings → Extra → Keep the best quality on (it is off by default), each device
-  compares its pictures with the posts they came from: the booru favorites
-  that point at them, and the posts whose tags they have from a site. A post
-  that shows the same picture with more pixels, or as many pixels with less
-  compression, replaces the file.
+  compares its pictures, videos and GIFs with the posts they came from: the
+  booru favorites that point at them, and the posts whose tags they have from a
+  site. A post that shows the same file with more pixels, or as many pixels with
+  less compression, replaces the file.
 - The new file takes the old file's tags, removed tags, stars, read and
   opened marks, found sources, relations, favorites and Library place. The
   old file goes to the trash, or is deleted for good at once when the trash
@@ -216,8 +216,21 @@ opposite ways. Custom sites in its preferred list travel by address.
   old file in the trash, also a star or tag another device gave the old file
   before it heard of the replacement. A file restored from the trash keeps
   what it gets after the restore.
-- Videos, GIFs and posts whose site gives no size are not replaced. Nothing is
-  downloaded unless the site says its file is better.
+- A video or a GIF is replaced only by one of its own format (MP4 by MP4,
+  WebM by WebM, GIF by GIF). After the download its length must be within 2%
+  of the library file's (a GIF's is the sum of its frame delays), its frames
+  at a quarter, half and three quarters of the clip must be the same pictures,
+  and its sound must match: both silent, or the loudness of 2 s around each of
+  those moments within 2 dB on average. A copy without sound never replaces
+  one with sound; a copy with sound may replace a silent one. A post whose site
+  gives a length more than 2% off (e621, Danbooru) is not downloaded.
+- Posts whose site gives no size are not replaced. Nothing is downloaded unless
+  the site says its file is better, and nothing is downloaded when the library
+  disk would keep less than 1 GiB free afterwards; that post waits for a later
+  round with nothing recorded. The iPhone downloads videos and GIFs only on
+  Wi-Fi, not on a phone's hotspot or in Low Data Mode; the progress says so
+  while they wait. The iPhone cannot read WebM, so it leaves WebM files to a
+  desktop.
 - A favorite costs no request of its own: the favorites sync reads its post
   anyway and queues it only when the post says its file is better than the
   library file. A site with daily automatic sync and an account is checked
@@ -232,8 +245,8 @@ opposite ways. Custom sites in its preferred list travel by address.
   sync folder; otherwise from the favorite whose site last said its file is
   this very file, then from the others. A better copy found by the favorites
   sync then replaces it at the next comparison round.
-- The progress bar in Extra counts only the pictures this device holds, and
-  the outcomes are those of their posts; the pictures whose original is on
+- The progress bar in Extra counts only the files this device holds, and
+  the outcomes are those of their posts; the files whose original is on
   another device are compared there. The Replaced row counts the replacements
   of every device, as the list of the latest ones.
 - A post found by tagging is compared once, then again every 90 days. A post on

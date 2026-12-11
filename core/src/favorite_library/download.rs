@@ -15,6 +15,45 @@ pub(crate) fn cannot_save(error: &Error) -> bool {
         if [UNAVAILABLE, NO_FILE, NO_EXTENSION, NOT_MEDIA].iter().any(|m| message.starts_with(m)))
 }
 
+/// The start of the name of a favorite's file while it downloads into the library folder; the
+/// library scan leaves such files out.
+pub(crate) const PART_PREFIX: &str = ".favorite-";
+
+/// Room a download leaves on the disk: the system and other apps need some to keep working.
+pub(crate) const FREE_SPACE_MARGIN: u64 = 1 << 30;
+/// Bytes downloaded between two looks at the free space.
+const SPACE_CHECK_EVERY: u64 = 64 << 20;
+/// How much more than the size it gives a site may send: a site may count a file in round
+/// kilobytes.
+const SIZE_TOLERANCE: f64 = 0.1;
+pub(super) const TOO_LARGE: &str =
+    "The site sent more than the size it gives for this favorite. Retry after checking the original post.";
+pub(super) const DISK_FULL: &str =
+    "The disk is almost full, so the favorite download stopped. Free some space and sync again.";
+
+/// Bytes free for this app on the disk that holds `dir`; `None` where it cannot be read.
+pub(crate) fn free_space(dir: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        rustix::fs::statvfs(dir)
+            .map_err(|error| {
+                eprintln!("[developer] Cannot read the free space of the library disk: {error}");
+            })
+            .ok()
+            .map(|s| s.f_bavail.saturating_mul(s.f_frsize))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+/// The most bytes a site may send for a file it says has `announced` bytes.
+pub(super) fn download_limit(announced: Option<u64>) -> Option<u64> {
+    announced.map(|bytes| bytes + (bytes as f64 * SIZE_TOLERANCE).ceil() as u64)
+}
+
 pub(super) const MISMATCH: &str = "The downloaded favorite does not contain the expected media. Retry after checking the original post.";
 
 /// Where a favorite's file comes from and where it goes in the library.
@@ -143,26 +182,40 @@ pub(crate) async fn fetch(
     let mut part = None;
     if !tokio::fs::try_exists(&plan.target).await? {
         let tmp = tempfile::Builder::new()
-            .prefix(".favorite-")
+            .prefix(PART_PREFIX)
+            // AVFoundation on iPhone opens a video by its extension.
+            .suffix(&format!(".{}", plan.extension))
             .tempfile_in(&plan.root)?;
         let mut file = tokio::fs::File::from_std(tmp.reopen()?);
         let mut response = t
             .download(plan.url.clone(), engines::headers(site, true)?)
             .await?;
-        if response.content_length().is_some_and(|n| n > MAX_DOWNLOAD) {
-            return Err(Error::Remote(
-                "The favorite exceeds the 500 MiB download limit.".into(),
-            ));
+        // No fixed limit: a site that sends more than it says, or a disk that fills, stops it.
+        let limit = download_limit(
+            plan.post["fileSize"]
+                .as_f64()
+                .filter(|n| *n >= 1.0)
+                .map(|n| n as u64),
+        );
+        if response
+            .content_length()
+            .is_some_and(|n| limit.is_some_and(|limit| n > limit))
+        {
+            return Err(Error::Remote(TOO_LARGE.into()));
         }
         let mut size = 0;
         while let Some(chunk) = response.chunk().await.map_err(|_| {
             Error::Remote("The favorite download was interrupted. Retry sync.".into())
         })? {
+            let before = size;
             size += chunk.len() as u64;
-            if size > MAX_DOWNLOAD {
-                return Err(Error::Remote(
-                    "The favorite exceeds the 500 MiB download limit.".into(),
-                ));
+            if limit.is_some_and(|limit| size > limit) {
+                return Err(Error::Remote(TOO_LARGE.into()));
+            }
+            if before / SPACE_CHECK_EVERY != size / SPACE_CHECK_EVERY
+                && free_space(&plan.root).is_some_and(|free| free < FREE_SPACE_MARGIN)
+            {
+                return Err(Error::Remote(DISK_FULL.into()));
             }
             file.write_all(&chunk).await?;
         }

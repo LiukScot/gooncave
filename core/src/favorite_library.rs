@@ -15,7 +15,6 @@ use tokio::io::AsyncWriteExt;
 mod download;
 mod removal;
 pub(crate) use {download::*, removal::*};
-const MAX_DOWNLOAD: u64 = 500 * 1024 * 1024;
 /// Moves favorites saved under a site's own id to the preset key the site now has, since lookups
 /// use that key. A favorite saved under both keys keeps the preset one, pointing at whichever copy is in the
 /// library; the other download stays there for the duplicate finder.

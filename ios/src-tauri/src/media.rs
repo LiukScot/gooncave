@@ -1,14 +1,17 @@
 //! The iPhone's own decoders for the core, which cannot start FFmpeg there: ImageIO for
 //! pictures and AVFoundation for videos.
-use std::path::Path;
+use std::{path::Path, ptr::NonNull};
 
 use gooncave_core::{
     decoder::Decoder,
     media::{MediaKind, Probe},
 };
 use image::RgbImage;
-use objc2::rc::Retained;
-use objc2_av_foundation::{AVAsset, AVAssetImageGenerator, AVMediaTypeVideo};
+use objc2::{rc::Retained, runtime::AnyObject};
+use objc2_av_foundation::{
+    AVAsset, AVAssetImageGenerator, AVAssetReader, AVAssetReaderStatus, AVAssetReaderTrackOutput,
+    AVMediaTypeAudio, AVMediaTypeVideo,
+};
 use objc2_core_foundation::{
     CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize, CFURL,
 };
@@ -16,15 +19,22 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
     CGSizeApplyAffineTransform,
 };
-use objc2_core_media::CMTime;
-use objc2_foundation::{NSString, NSURL};
+use objc2_core_media::{CMTime, CMTimeRange};
+use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 use objc2_image_io::{
-    kCGImagePropertyOrientation, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
+    kCGImagePropertyGIFDelayTime, kCGImagePropertyGIFDictionary,
+    kCGImagePropertyGIFUnclampedDelayTime, kCGImagePropertyOrientation,
+    kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
     kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
     kCGImageSourceThumbnailMaxPixelSize, CGImageSource,
 };
 
 const NO_PICTURE: &str = "no picture in media file";
+/// A GIF frame shorter than this plays for [`GIF_DEFAULT_DELAY`], as FFmpeg reads it on desktop.
+const GIF_MIN_DELAY: f64 = 0.02;
+const GIF_DEFAULT_DELAY: f64 = 0.1;
+/// `kAudioFormatLinearPCM`, the four letters `lpcm`.
+const LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
 
 pub struct Native;
 
@@ -48,9 +58,13 @@ impl Decoder for Native {
         max: u32,
     ) -> Result<RgbImage, String> {
         match kind {
-            MediaKind::Image => pixels(&*image_frame(path, max)?),
+            MediaKind::Image => pixels(&*image_frame(path, seek, max)?),
             MediaKind::Video => video_frame(path, seek, max),
         }
+    }
+
+    fn sound(&self, path: &Path, start: f64, seconds: f64, rate: u32) -> Result<Vec<i16>, String> {
+        objc2::rc::autoreleasepool(|_| sound(path, start, seconds, rate))
     }
 }
 
@@ -89,15 +103,76 @@ fn image_probe(path: &Path) -> Result<Probe, String> {
     if orientation.is_some_and(|orientation| orientation >= 5) {
         std::mem::swap(&mut width, &mut height);
     }
+    let duration_ms =
+        gif_delays(&source).map(|delays| (delays.iter().sum::<f64>() * 1000.0).round() as i64);
     Ok(Probe {
         width,
         height,
-        duration_ms: None,
+        duration_ms,
+        audio: false,
     })
 }
 
-fn image_frame(path: &Path, max: u32) -> Result<CFRetained<CGImage>, String> {
+/// How long each frame of an animated GIF plays, in seconds; `None` for any other picture.
+fn gif_delays(source: &CGImageSource) -> Option<Vec<f64>> {
+    // SAFETY: plain read of an opened source.
+    let count = unsafe { source.count() };
+    if count < 2 {
+        return None;
+    }
+    (0..count)
+        .map(|index| {
+            // SAFETY: `index` is below the source's count; no options are passed.
+            let properties = unsafe { source.properties_at_index(index, None) }?;
+            // SAFETY: ImageIO property dictionaries are keyed by CFString.
+            let properties: CFRetained<CFDictionary<CFString, CFType>> =
+                unsafe { CFRetained::cast_unchecked(properties) };
+            // SAFETY: the keys are constants exported by ImageIO.
+            let gif = properties
+                .get(unsafe { kCGImagePropertyGIFDictionary })?
+                .downcast::<CFDictionary>()
+                .ok()?;
+            // SAFETY: the GIF dictionary is keyed by CFString too.
+            let gif: CFRetained<CFDictionary<CFString, CFType>> =
+                unsafe { CFRetained::cast_unchecked(gif) };
+            let delay = |key: &CFString| {
+                gif.get(key)
+                    .and_then(|value| value.downcast::<CFNumber>().ok())
+                    .and_then(|number| number.as_f64())
+            };
+            // SAFETY: the keys are constants exported by ImageIO.
+            let delay = unsafe {
+                delay(kCGImagePropertyGIFUnclampedDelayTime)
+                    .or_else(|| delay(kCGImagePropertyGIFDelayTime))
+            }
+            .unwrap_or(0.0);
+            Some(if delay < GIF_MIN_DELAY {
+                GIF_DEFAULT_DELAY
+            } else {
+                delay
+            })
+        })
+        .collect()
+}
+
+/// The frame of an animated GIF that plays at `seek` seconds; the first for any other picture.
+fn frame_at(source: &CGImageSource, seek: Option<f64>) -> usize {
+    let (Some(seek), Some(delays)) = (seek, gif_delays(source)) else {
+        return 0;
+    };
+    let mut end = 0.0;
+    for (index, delay) in delays.iter().enumerate() {
+        end += delay;
+        if seek < end {
+            return index;
+        }
+    }
+    delays.len() - 1
+}
+
+fn image_frame(path: &Path, seek: Option<f64>, max: u32) -> Result<CFRetained<CGImage>, String> {
     let source = image_source(path)?;
+    let index = frame_at(&source, seek);
     let yes = CFBoolean::new(true);
     let max = CFNumber::new_i64(max.into());
     // SAFETY: the keys are constants exported by ImageIO.
@@ -111,7 +186,7 @@ fn image_frame(path: &Path, max: u32) -> Result<CFRetained<CGImage>, String> {
     let values: [&CFType; 3] = [yes.as_ref(), yes.as_ref(), max.as_ref()];
     let options = CFDictionary::<CFString, CFType>::from_slices(&keys, &values);
     // SAFETY: the options hold the value types ImageIO documents for these keys.
-    unsafe { source.thumbnail_at_index(0, Some(options.as_ref())) }
+    unsafe { source.thumbnail_at_index(index, Some(options.as_ref())) }
         .ok_or_else(|| "cannot decode the picture".into())
 }
 
@@ -149,7 +224,95 @@ fn video_probe(path: &Path) -> Result<Probe, String> {
         height: Some(height),
         duration_ms: (seconds.is_finite() && seconds > 0.0)
             .then(|| (seconds * 1000.0).round() as i64),
+        audio: audio_track(&asset)?.is_some(),
     })
+}
+
+fn audio_track(
+    asset: &AVAsset,
+) -> Result<Option<Retained<objc2_av_foundation::AVAssetTrack>>, String> {
+    // SAFETY: AVMediaTypeAudio is a constant exported by AVFoundation.
+    let audio = unsafe { AVMediaTypeAudio }.ok_or("AVFoundation is unavailable")?;
+    // Blocks until the header is read, which this background call wants.
+    #[allow(deprecated)]
+    // SAFETY: plain read of the asset's tracks.
+    Ok(unsafe { asset.tracksWithMediaType(audio) }.firstObject())
+}
+
+/// The sound from `start` for `seconds`, mixed to one channel of 16-bit samples at `rate`.
+fn sound(path: &Path, start: f64, seconds: f64, rate: u32) -> Result<Vec<i16>, String> {
+    let asset = asset(path)?;
+    let track = audio_track(&asset)?.ok_or("no sound in media file")?;
+    let describe =
+        |error: Retained<objc2_foundation::NSError>| error.localizedDescription().to_string();
+    // SAFETY: the reader reads `asset`, which outlives it here, on this blocking thread.
+    let reader = unsafe { AVAssetReader::assetReaderWithAsset_error(&asset) }.map_err(describe)?;
+    let keys = [
+        "AVFormatIDKey",
+        "AVSampleRateKey",
+        "AVNumberOfChannelsKey",
+        "AVLinearPCMBitDepthKey",
+        "AVLinearPCMIsFloatKey",
+        "AVLinearPCMIsBigEndianKey",
+        "AVLinearPCMIsNonInterleaved",
+    ]
+    .map(NSString::from_str);
+    let values = [
+        NSNumber::numberWithUnsignedInt(LINEAR_PCM),
+        NSNumber::numberWithDouble(f64::from(rate)),
+        NSNumber::numberWithUnsignedInt(1),
+        NSNumber::numberWithUnsignedInt(16),
+        NSNumber::numberWithBool(false),
+        NSNumber::numberWithBool(false),
+        NSNumber::numberWithBool(false),
+    ];
+    let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
+    let values: Vec<&AnyObject> = values.iter().map(|value| value.as_ref()).collect();
+    let settings = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
+    let mut bytes = Vec::new();
+    // SAFETY: the settings are the linear PCM keys AVFoundation documents; each buffer is copied
+    // into `bytes` before the next is asked for.
+    unsafe {
+        let output = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
+            &track,
+            Some(&settings),
+        );
+        reader.setTimeRange(CMTimeRange {
+            start: CMTime::with_seconds(start, 600),
+            duration: CMTime::with_seconds(seconds, 600),
+        });
+        if !reader.canAddOutput(&output) {
+            return Err("cannot read the sound".into());
+        }
+        reader.addOutput(&output);
+        if !reader.startReading() {
+            return Err(reader
+                .error()
+                .map_or("cannot read the sound".into(), describe));
+        }
+        while let Some(buffer) = output.copyNextSampleBuffer() {
+            let Some(block) = buffer.data_buffer() else {
+                continue;
+            };
+            let length = block.data_length();
+            let at = bytes.len();
+            bytes.resize(at + length, 0u8);
+            let destination =
+                NonNull::new(bytes[at..].as_mut_ptr().cast()).ok_or("empty buffer")?;
+            if block.copy_data_bytes(0, length, destination) != 0 {
+                return Err("cannot copy the sound".into());
+            }
+        }
+        if reader.status() == AVAssetReaderStatus::Failed {
+            return Err(reader
+                .error()
+                .map_or("cannot read the sound".into(), describe));
+        }
+    }
+    Ok(bytes
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .collect())
 }
 
 fn video_frame(path: &Path, seek: Option<f64>, max: u32) -> Result<RgbImage, String> {

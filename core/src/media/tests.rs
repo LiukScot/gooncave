@@ -182,3 +182,142 @@ fn kinds_follow_the_reference_extensions() {
     assert!(!is_strip(Some(500), Some(1000)));
     assert!(!is_strip(None, Some(1000)));
 }
+
+/// Runs ffmpeg with `arguments`, writing `path`.
+fn ffmpeg(arguments: &[&str], path: &Path) {
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-v", "error"])
+        .args(arguments)
+        .arg("-y")
+        .arg(path)
+        .status()
+        .expect("FFmpeg must be installed to run the media tests");
+    assert!(status.success());
+}
+
+#[tokio::test]
+async fn a_gif_has_a_length_and_frames_by_time_and_a_video_says_whether_it_has_sound() {
+    let directory = tempfile::TempDir::new().unwrap();
+    let gif = directory.path().join("two.gif");
+    ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=32x32:r=10:d=1,format=rgb24[a];color=c=white:s=32x32:r=10:d=1,format=rgb24[b];[a][b]concat=n=2:v=1:a=0",
+        ],
+        &gif,
+    );
+    let gif_probe = probe(&gif, MediaKind::Image).await.unwrap();
+    assert!(
+        gif_probe
+            .duration_ms
+            .is_some_and(|ms| (2000..=2300).contains(&ms)),
+        "{gif_probe:?}"
+    );
+    assert!(!gif_probe.audio);
+    let early = signature_frame(&gif, MediaKind::Image, 4, Some(0.5))
+        .await
+        .unwrap();
+    let late = signature_frame(&gif, MediaKind::Image, 4, Some(1.5))
+        .await
+        .unwrap();
+    assert!(early.iter().all(|&v| v < 16) && late.iter().all(|&v| v > 240));
+
+    let still = directory.path().join("still.png");
+    ffmpeg(
+        &["-f", "lavfi", "-i", "color=c=red:s=8x8", "-frames:v", "1"],
+        &still,
+    );
+    assert_eq!(
+        probe(&still, MediaKind::Image).await.unwrap().duration_ms,
+        None,
+        "a picture has no length"
+    );
+
+    let silent = directory.path().join("silent.mp4");
+    ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=32x32:d=1",
+            "-c:v",
+            "mpeg4",
+        ],
+        &silent,
+    );
+    assert!(!probe(&silent, MediaKind::Video).await.unwrap().audio);
+    let loud = directory.path().join("loud.mp4");
+    ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=32x32:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=1",
+            "-c:v",
+            "mpeg4",
+            "-shortest",
+        ],
+        &loud,
+    );
+    assert!(probe(&loud, MediaKind::Video).await.unwrap().audio);
+    let samples = sound(&loud, 0.25, 0.5).await.unwrap();
+    assert!(
+        (3900..=4100).contains(&samples.len()),
+        "half a second at 8 kHz, one channel: {}",
+        samples.len()
+    );
+    assert!(
+        samples.iter().any(|s| s.unsigned_abs() > 1000),
+        "the tone is heard"
+    );
+}
+
+#[test]
+fn loudness_is_per_block_in_decibels_down_to_silence() {
+    let block = SOUND_RATE as usize / 20;
+    let mut samples = vec![0i16; block];
+    samples.extend(std::iter::repeat_n(i16::MAX, block));
+    samples.extend(std::iter::repeat_n(3, block / 2));
+    let curve = loudness(&samples);
+    assert_eq!(curve.len(), 2, "a part block is left out");
+    assert_eq!(curve[0], -60.0);
+    assert!(curve[1].abs() < 0.01, "full scale is 0 dB: {}", curve[1]);
+}
+
+#[test]
+fn one_sound_matches_itself_a_little_late_but_not_another() {
+    let curve: Vec<f64> = (0..40)
+        .map(|i| -30.0 + 20.0 * (f64::from(i) / 3.0).sin())
+        .collect();
+    let late: Vec<f64> = std::iter::once(-30.0)
+        .chain(curve.iter().copied())
+        .collect();
+    assert!(same_sound(&curve, &curve));
+    assert!(
+        same_sound(&curve, &late),
+        "an encoder's padding moves it by a block"
+    );
+    let other: Vec<f64> = (0..40)
+        .map(|i| -30.0 + 20.0 * (f64::from(i) / 2.0).cos())
+        .collect();
+    assert!(!same_sound(&curve, &other));
+    assert!(!same_sound(&curve, &[]), "no sound is not this sound");
+}
+
+#[test]
+fn sound_windows_stay_inside_the_clip() {
+    assert_eq!(sound_window(5.0, 20.0), (4.0, 2.0));
+    assert_eq!(sound_window(0.3, 20.0), (0.0, 2.0));
+    assert_eq!(sound_window(19.9, 20.0), (18.0, 2.0));
+    assert_eq!(
+        sound_window(0.5, 1.2),
+        (0.0, 1.2),
+        "a short clip is compared whole"
+    );
+}

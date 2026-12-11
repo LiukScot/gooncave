@@ -65,3 +65,44 @@ fn timestamps_match_the_reference_format() {
     let time = SystemTime::UNIX_EPOCH + Duration::from_micros(1_700_000_000_123_999);
     assert_eq!(iso_millis(time), "2023-11-14T22:13:20.123Z");
 }
+
+#[tokio::test]
+async fn a_scan_leaves_out_favorites_still_downloading_and_gives_a_gif_no_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let root = database.library().root.clone();
+    let gif = root.join("moving.gif");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=s=32x32:r=10:d=1",
+            "-y",
+        ])
+        .arg(&gif)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::copy(
+        &gif,
+        root.join(format!("{}part.gif", crate::favorite_library::PART_PREFIX)),
+    )
+    .unwrap();
+    scan(&database).await.unwrap();
+    let rows: Vec<(String, Option<i64>)> = database
+        .call(|c| {
+            let mut s = c.prepare("SELECT path, duration_ms FROM files")?;
+            let rows = s
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].0.ends_with("moving.gif"));
+    assert_eq!(rows[0].1, None, "the Library shows no length on a GIF");
+}

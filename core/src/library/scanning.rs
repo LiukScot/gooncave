@@ -160,7 +160,14 @@ pub(super) fn media_paths(
             if !skip.contains(&path) {
                 media_paths(&path, skip, found)?;
             }
-        } else if file_type.is_file() && media::detect_kind(&path).is_some() {
+        } else if file_type.is_file()
+            && media::detect_kind(&path).is_some()
+            // A favorite still downloading: it joins the library when it is saved.
+            && !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(crate::favorite_library::PART_PREFIX)
+        {
             found.push(path);
         }
     }
