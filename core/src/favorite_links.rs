@@ -60,9 +60,16 @@ static STARTED: OnceLock<Instant> = OnceLock::new();
 /// Milliseconds after `STARTED` of the last request the person's screens made.
 static LAST_REQUEST: AtomicU64 = AtomicU64::new(0);
 
-/// Records a request of the app, other than the repair's own progress poll.
+/// Progress polls of open screens, which are not the person using the app.
+fn polled(path: &str) -> bool {
+    ["/favorites/recheck", "/tagging", "/best-quality/status"]
+        .iter()
+        .any(|poll| path.ends_with(poll))
+}
+
+/// Records a request of the app, other than a progress poll.
 pub(crate) fn note_request(path: &str) {
-    if path.ends_with("/favorites/recheck") {
+    if polled(path) {
         return;
     }
     let started = STARTED.get_or_init(Instant::now);

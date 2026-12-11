@@ -13,6 +13,7 @@ import { formatStarCooldown } from '@/features/file-detail/star';
 import { CardVideo } from '@/features/library/CardVideo';
 import { THUMB_SIZE, tileRatio } from '@/features/library/masonry';
 import { formatDuration } from '@/lib/format';
+import { logDeveloper } from '@/lib/windowErrorLog';
 import { useAppMenuStore } from '@/stores/appMenuStore';
 
 const starCount = (stars: number) => `${stars} ${stars === 1 ? 'star' : 'stars'}`;
@@ -124,6 +125,23 @@ function CardBadges({ file }: { file: FileItem }) {
   );
 }
 
+/** Names an element by its test id or first class, never by file names. */
+const describeTarget = (element: Element | null): string => {
+  if (!element) return 'nothing';
+  const named = element.closest('[data-test-id]');
+  const testId = named?.getAttribute('data-test-id');
+  return testId ? `${element.tagName.toLowerCase()} in ${testId}` : `${element.tagName.toLowerCase()}.${element.classList[0] ?? ''}`;
+};
+
+/** Temporary: why a tap on the play button of a Library video opens the file on the iPhone. */
+const logVideoTap = (phase: string, event: React.PointerEvent | React.MouseEvent) => {
+  const under = document.elementFromPoint(event.clientX, event.clientY);
+  logDeveloper(
+    `Video tile ${phase} (${event.type}, ${'pointerType' in event ? event.pointerType : 'mouse'}) at ${Math.round(event.clientX)},${Math.round(event.clientY)}: ` +
+    `target ${describeTarget(event.target as Element)}, element there ${describeTarget(under)}.`
+  );
+};
+
 /** One Gallery tile: its picture, chips and sources, and a video that plays in place. */
 export const GalleryCard = memo(function GalleryCard({
   stack,
@@ -177,6 +195,8 @@ export const GalleryCard = memo(function GalleryCard({
       data-file-id={file.id}
       data-select-key={file.id}
       style={{ '--gallery-thumb-ratio': cardRatio(file) } as React.CSSProperties}
+      onPointerDownCapture={file.mediaType === 'VIDEO' ? (event) => logVideoTap('press', event) : undefined}
+      onClickCapture={file.mediaType === 'VIDEO' ? (event) => logVideoTap('click', event) : undefined}
     >
       {selected ? (
         <span className="selection-check" aria-hidden="true">
@@ -188,7 +208,10 @@ export const GalleryCard = memo(function GalleryCard({
         className="block border-0 bg-transparent p-0 text-left w-full h-full"
         data-test-id="file-card"
         aria-label={cardLabel(file, starsEnabled)}
-        onClick={() => onFileOpen(file)}
+        onClick={() => {
+          if (file.mediaType === 'VIDEO') logDeveloper('Video tile opened its file from the tile button.');
+          onFileOpen(file);
+        }}
       >
         <CardPicture file={file} playing={playing} />
         {file.durationMs && !playing ? (
@@ -211,7 +234,10 @@ export const GalleryCard = memo(function GalleryCard({
           className="explore-video-play gallery-video-play"
           data-test-id="gallery-video-play"
           aria-label={`Play video ${file.path}`}
-          onClick={() => setPlaying(true)}
+          onClick={() => {
+            logDeveloper('Video tile play button started the player.');
+            setPlaying(true);
+          }}
         >
           <Play aria-hidden="true" fill="currentColor" className="size-10 p-2" />
         </button>

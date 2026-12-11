@@ -54,14 +54,11 @@ Download GoonCave from the
 
 ## Development
 
-Install [Node.js](https://nodejs.org/) 24 and
-[Rust](https://www.rust-lang.org/tools/install). The repository selects its
-Rust toolchain automatically. Install [FFmpeg](https://ffmpeg.org/download.html)
-(`ffmpeg` and `ffprobe` on your `PATH`): the core uses it to read pictures and
-videos and to make thumbnails.
-The first Linux x86-64 build downloads Microsoft's 157.2 MB ONNX Runtime
-1.30 package from nuget.org and verifies its pinned SHA-256. The runtime is bundled in the app;
-Python is not required. Model weights download only after tagging is enabled.
+You need [Node.js](https://nodejs.org/) 24, [Rust](https://www.rust-lang.org/tools/install)
+(the repository picks its toolchain) and [FFmpeg](https://ffmpeg.org/download.html),
+with `ffmpeg` and `ffprobe` on your `PATH`.
+
+**In the browser**
 
 ```bash
 npm ci
@@ -69,49 +66,22 @@ npm ci --prefix frontend
 npm run dev
 ```
 
-Open `http://127.0.0.1:4100`. This runs the Rust core and the built React
-interface on the device only. It creates its own database in
-`storage/core/` and reads the library from `storage/library/`; put pictures and videos in
-`storage/library/` to see them in the gallery. Rebuild and restart the
-command after frontend changes.
+Open `http://127.0.0.1:4100`. Put pictures and videos in `storage/library/`;
+the database is in `storage/core/`. Restart the command after frontend changes.
 
-To open the desktop window, install Electron once, then start it:
+**In the desktop window**
 
 ```bash
 npm ci --prefix desktop/electron
 npm run desktop
 ```
 
-The desktop app uses a separate database in its application data directory.
-It opens without login. Its library is the `library` folder inside the app's
-data folder (`~/.var/app/app.gooncave.desktop/data/app.gooncave.desktop/library`
-for the Flatpak). A library from an earlier version, in `~/Pictures/gooncave`,
-moves there on the first start. The gallery shows the pictures and videos you put there,
-subfolders included. Open folder in the gallery opens it in your file manager. To add a file, drag it from your file manager onto
-the app window or paste it outside a text field; links and pictures dragged
-within the app are not added. Add tags in a file's detail view and
-search with booru syntax. Tag vocabulary downloads in the background after
-you add tags; its status and retry button are in Settings → Blacklist. Configure
-booru sites in Settings → Accounts to browse Explore, including pools and related
-posts where the site supports them. Use Sync favorites in Accounts to import
-favorites from e621/e926, Danbooru, Gelbooru/Rule34 and FurAffinity. Explore can
-also add and remove favorites on those sites. Settings → Subscriptions saves
-searches and manages FurAffinity's watchlist. For FurAffinity, press Sign in to
-FurAffinity in Accounts and sign in in the window that opens; when FurAffinity
-asks to check that you are a person, a window shows the check. Subscriptions opens the
-feed where you stopped. On Linux x86-64 computers with AVX2 and on the iPhone,
-Settings → Extra offers automatic WD14 tagging. It is off by default and shows
-the model download (388.7 MB on Linux, 389.0 MB on the iPhone) before you enable
-it. It tags existing and new files; Stop
-tagging keeps completed tags. Duplicate processing and device sync are not
-available yet. The iPhone runs the same model in 32-bit floats on Core ML,
-so every device produces the same tags
-([ADR 0004](adr/0004-flatpak-desktop-and-device-sync.md)).
+The window keeps its own database and library in the app's data folder.
 
-New features go into `core/`. See
-[core architecture, API and verification](docs/core.md).
+The first Linux x86-64 build downloads Microsoft's ONNX Runtime (157.2 MB),
+used for WD14 tagging, and checks its SHA-256.
 
-**Checks:**
+**Checks**
 
 ```bash
 cargo test --locked -p gooncave-core
@@ -121,14 +91,12 @@ npm run test:e2e
 npm run test:speed # screens against their standards, see docs/speed-standards.md
 npm run test:speed-tools
 npm run speed:compare -- origin/main # this checkout against another commit
-npm run test:desktop
+npm run test:desktop # needs the desktop window installed
 ```
 
-`npm run test:desktop` opens the desktop window in Electron; run
-`npm ci --prefix desktop/electron` once first. [What the tests cover](docs/testing.md)
-lists what each suite sees and the checks to make by hand.
-
-Enable the pre-commit hook with `npm run prepare`.
+[What the tests cover](docs/testing.md) lists each suite and the checks to make
+by hand. Enable the pre-commit hook with `npm run prepare`. New features go into
+`core/`: see [core architecture, API and verification](docs/core.md).
 
 ## License
 

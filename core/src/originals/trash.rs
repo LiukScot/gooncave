@@ -91,16 +91,22 @@ pub(crate) async fn delete(db: &Database, id: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// SQL that is false for a row of `files f` replaced by a better copy: its favorites moved to the
+/// copy, and the sites keep them. Another device may still point them at it until its sync pass
+/// moves them.
+const NOT_REPLACED: &str = "f.sha256 NOT IN (SELECT old_sha256 FROM file_replacements)";
+
 /// Removes a deleted file from its booru favorites now rather than when the trash empties, so
 /// the site matches what the person did.
 pub(super) async fn unfavorite(db: &Database, sha: &str) -> Result<()> {
     let lookup = sha.to_owned();
     let paths: Vec<String> = db
         .call(move |c| {
-            let mut s = c.prepare(
+            let mut s = c.prepare(&format!(
                 "SELECT DISTINCT f.path FROM files f
-                 JOIN favorite_items fi ON fi.user_id = ?2 AND fi.file_path = f.path WHERE f.sha256 = ?1",
-            )?;
+                 JOIN favorite_items fi ON fi.user_id = ?2 AND fi.file_path = f.path
+                 WHERE f.sha256 = ?1 AND {NOT_REPLACED}"
+            ))?;
             let rows = s
                 .query_map(params![lookup, OWNER_ID], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
@@ -229,8 +235,20 @@ pub(super) async fn purge_one(db: &Database, folder: Option<&Folder>, sha: &str)
     // Held until the files are gone, so the duplicate policy cannot delete a copy in favor of one
     // of them.
     let writes = db.favorites.writes.lock().await;
-    for (_, path, _, _) in &copies {
-        favorite_library::reverse_before_delete(db, Path::new(path)).await?;
+    let check = sha.to_owned();
+    let replaced: bool = db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM file_replacements WHERE old_sha256 = ?1)",
+                [check],
+                |r| r.get(0),
+            )?)
+        })
+        .await?;
+    if !replaced {
+        for (_, path, _, _) in &copies {
+            favorite_library::reverse_before_delete(db, Path::new(path)).await?;
+        }
     }
     for (_, path, root, location) in &copies {
         if location != "LOCAL" {

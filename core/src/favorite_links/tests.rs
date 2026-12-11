@@ -108,3 +108,12 @@ async fn a_link_to_an_edit_of_the_files_picture_is_dropped_and_the_real_one_stay
     );
     assert_eq!(report["unresolvedFiles"], 1);
 }
+
+#[test]
+fn progress_polls_do_not_count_as_the_person_using_the_app() {
+    assert!(polled("/api/v1/favorites/recheck"));
+    assert!(polled("/api/v1/tagging"));
+    assert!(polled("/api/v1/best-quality/status"));
+    assert!(!polled("/api/v1/files"));
+    assert!(!polled("/api/v1/favorites"));
+}

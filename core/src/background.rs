@@ -32,6 +32,14 @@ pub async fn refresh(db: &Database) {
     }
 }
 
+/// Replaces library pictures with better copies until none is left to compare, when the person
+/// turned it on. For a long window: the better copies are full files.
+pub async fn improve(db: &Database) {
+    if let Err(error) = crate::best_quality::catch_up(db, &Transport::default()).await {
+        eprintln!("[developer] The background search for better copies failed: {error}");
+    }
+}
+
 /// Whether tagging or moving originals still has work, which a long background window should
 /// let finish.
 pub async fn working(db: &Database) -> bool {

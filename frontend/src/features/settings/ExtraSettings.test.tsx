@@ -90,3 +90,38 @@ it('saves the cache size where the slider is let go, not at each size passed on 
   expect(saved).toEqual([{ cacheLimitGb: 5 }]);
   container.remove();
 });
+
+it('shows the cache space and the best quality progress only with Debug info on', async () => {
+  let settings = { ...EXTRA_SETTINGS_DEFAULTS, keepBestQuality: true };
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    requests.push(url);
+    if (url.endsWith('/tagging')) {
+      return Response.json({ available: false, enabled: false, model: 'fixture', modelBytes: 0,
+        downloadedBytes: 0, total: 0, completed: 0, failed: 0, error: null, state: 'idle' });
+    }
+    if (url.endsWith('/cache')) return Response.json({ bytes: 930_300_000 });
+    if (url.includes('/best-quality/status')) return Response.json({ error: 'not in this test' }, { status: 500 });
+    if (init?.method === 'PUT') settings = { ...settings, ...JSON.parse(String(init.body)) };
+    return new Response(JSON.stringify(settings));
+  }));
+  const container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await act(async () => root?.render(<QueryClientProvider client={client}><ConfirmProvider><ExtraSettings /></ConfirmProvider></QueryClientProvider>));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(container.textContent).toContain('Debug info');
+  expect(container.textContent).not.toContain('used.');
+  expect(requests.some((url) => url.endsWith('/cache') || url.includes('/best-quality/status'))).toBe(false);
+
+  await act(async () => container.querySelector<HTMLInputElement>('#extra-debugInfo')?.click());
+  for (let attempt = 0; attempt < 20 && !container.textContent?.includes('used.'); attempt += 1) {
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  }
+  expect(settings.debugInfo).toBe(true);
+  expect(container.textContent).toContain('930.3 MB used.');
+  expect(requests.some((url) => url.includes('/best-quality/status'))).toBe(true);
+  container.remove();
+});

@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 
 import { postLinkTarget } from './postLink';
 
-import { api, type LibraryAwarePost } from '@/api';
+import { api, type ExplorePost } from '@/api';
 import { useBooruSites } from '@/hooks/booru-sites';
 
 /**
@@ -13,7 +13,7 @@ import { useBooruSites } from '@/hooks/booru-sites';
  * keeps it and asks again once they arrive, rather than searching it as a tag.
  */
 export const useOpenPostLink = (
-  open: (post: LibraryAwarePost) => void
+  open: (post: ExplorePost) => void
 ): ((value: string) => 'search' | 'opened' | 'waiting') => {
   const sites = useBooruSites().data;
   return useCallback(

@@ -5,12 +5,12 @@ import {
   type ExploreComment,
   type FileCommentSource,
   type ExplorePost,
-  type LibraryAwarePost,
   type PoolNavigator,
   type PoolPage,
   type RelatedPost,
   type ExploreSearchResponse,
   type SubscriptionFeedResponse,
+  exploreTotalsSchema,
 } from './apiSchemas';
 
 const matchPost = (post: ExplorePost) =>
@@ -51,6 +51,28 @@ export const apiExplore = {
       params.signal ? { signal: params.signal } : undefined
     );
     return handle<ExploreSearchResponse>(res);
+  },
+  exploreTotals: async (params: {
+    tags: string[];
+    sort: ExploreSort;
+    window: ExploreWindow;
+    /** Any date inside the period, YYYY-MM-DD. */
+    date?: string;
+    siteIds: string[];
+    signal?: AbortSignal;
+  }) => {
+    const query = new URLSearchParams({
+      tags: params.tags.join(' '),
+      sort: params.sort,
+      window: params.window,
+      sites: params.siteIds.join(',')
+    });
+    if (params.date) query.set('date', params.date);
+    const res = await apiFetch(
+      `${API_BASE}/explore/totals?${query.toString()}`,
+      params.signal ? { signal: params.signal } : undefined
+    );
+    return exploreTotalsSchema.parse(await handle<unknown>(res));
   },
   exploreSubscriptions: async (params: {
     siteIds?: string[];
@@ -286,7 +308,7 @@ export const apiExplore = {
       `${API_BASE}/explore/post?${params.toString()}`,
       signal ? { signal } : undefined
     );
-    return handle<{ post: LibraryAwarePost }>(res);
+    return handle<{ post: ExplorePost }>(res);
   },
   /** One page of a pool, in reading order. */
   poolPage: async (
