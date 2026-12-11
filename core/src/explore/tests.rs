@@ -246,3 +246,62 @@ fn pool_order_accepts_sparse_ids_and_rejects_invented_positions() {
     assert_eq!(p.ids, vec!["7", "3", "12"]);
     assert!(pool(&json!({"id":3,"name":"set","post_ids":["../secret"]})).is_err());
 }
+
+#[tokio::test]
+async fn a_kept_group_shows_favorites_made_and_removed_here_since() {
+    use crate::library::NOW;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let site = Site {
+        id: "site-a".into(),
+        name: "Test".into(),
+        engine: "e621".into(),
+        base: "https://e621.net".into(),
+        username: None,
+        key: None,
+        cookie: None,
+        enabled: true,
+        public: Value::Null,
+    };
+    // The site's answer, kept from before either choice: nothing favorited but post 3.
+    let kept = json!([
+        {"remoteId":"1","previewUrl":"https://cdn.example.com/1.jpg","fileUrl":"https://cdn.example.com/1.jpg","favorited":false},
+        {"remoteId":"2","previewUrl":"https://cdn.example.com/2.jpg","fileUrl":"https://cdn.example.com/2.jpg","favorited":false},
+        {"remoteId":"3","previewUrl":"https://cdn.example.com/3.jpg","fileUrl":"https://cdn.example.com/3.jpg","favorited":true}
+    ]);
+    cache::put(
+        &db,
+        "relations:site-a:2:1:false",
+        "relations",
+        "application/json",
+        kept.to_string().as_bytes(),
+    )
+    .await
+    .unwrap();
+    let provider = crate::booru_favorites::provider(&site);
+    db.call(move |c| {
+        c.execute_batch(&format!("
+            INSERT INTO folders (id, user_id, path, type, status, created_at, updated_at)
+              VALUES ('d', '{OWNER_ID}', '/library', 'LOCAL', 'ACTIVE', {NOW}, {NOW});
+            INSERT INTO active_library_folders (id) VALUES ('d');
+            INSERT INTO files (id, folder_id, path, size_bytes, mtime, sha256, media_type, location_type, created_at, updated_at)
+              VALUES ('saved', 'd', '/library/1.jpg', 1, {NOW}, 'sha', 'IMAGE', 'LOCAL', {NOW}, {NOW});
+            INSERT INTO favorite_items (user_id, provider, remote_id, file_path, source_url, created_at, updated_at)
+              VALUES ('{OWNER_ID}', '{provider}', '1', '/library/1.jpg', 'https://e621.net/posts/1', {NOW}, {NOW});"))?;
+        crate::favorites::decline(c, "site-a", "3", true)
+    })
+    .await
+    .unwrap();
+    let posts = group(
+        &db,
+        &Transport::default(),
+        &site,
+        "2",
+        Some("1".into()),
+        false,
+    )
+    .await
+    .unwrap();
+    let favorited: Vec<_> = posts.iter().map(|p| p["favorited"].clone()).collect();
+    assert_eq!(favorited, [json!(true), json!(false), json!(false)]);
+}
