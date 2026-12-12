@@ -173,12 +173,14 @@ export function OpenItemSections({
   pools,
   related,
   relatedExpected,
+  savedOpenInLibrary,
   onOpenRelated,
   texts
 }: {
   pools: readonly PoolNavigator[];
   related: { posts: readonly RelatedPost[]; loading: boolean };
   relatedExpected: boolean;
+  savedOpenInLibrary: boolean;
   onOpenRelated: (post: RelatedPost) => void;
   texts: React.ComponentProps<typeof SourceTextSection>;
 }): React.ReactElement {
@@ -191,6 +193,7 @@ export function OpenItemSections({
           posts={related.posts}
           loading={related.loading}
           expected={relatedExpected}
+          savedOpenInLibrary={savedOpenInLibrary}
           onOpen={onOpenRelated}
         />
       ) : null}

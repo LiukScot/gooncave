@@ -379,7 +379,16 @@ test('a parent post favorited from its child still shows the favorite after leav
     enabled: true, username: 'fixture', hasApiKey: true, hasSessionCookie: false,
     engineCredentialSchema: 'username+apikey', sortOrder: 0
   }] } }));
-  await page.route('**/explore/favorite', (route) => route.fulfill({ json: { ok: true, fileId: 'fixture-file', voteError: null } }));
+  // The core answers the strip from a copy of the site's group, with the favorite made here since.
+  let favorited = false;
+  await page.route('**/explore/favorite', (route) => {
+    favorited = true;
+    return route.fulfill({ json: { ok: true, fileId: 'fixture-file', voteError: null } });
+  });
+  await page.route('**/explore/post-relations?*', (route) => route.fulfill({ json: { posts: [
+    { ...fixturePost('9', { favorited, libraryFileId: favorited ? 'fixture-file' : null }), isParent: true, isCurrent: false, localFileId: null },
+    { ...fixturePost('1', { parentId: '9' }), isParent: false, isCurrent: true, localFileId: null }
+  ] } }));
   await page.goto('/app/explore');
   const openChild = async () => {
     await page.getByRole('button', { name: 'Open post 1 from Fixture', exact: false }).click();

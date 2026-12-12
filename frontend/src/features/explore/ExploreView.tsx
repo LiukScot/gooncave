@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import { ExploreFeedGrid } from './ExploreFeedGrid';
 import { ExploreFeedNotices, ExploreFeedStatus } from './ExploreFeedStatus';
-import { feedDaysOf, feedTitle, loadedCount, periodNoteWindow } from './exploreGrid';
+import { feedDaysOf, feedTitle, periodNoteWindow } from './exploreGrid';
 import { ExploreOpenPost } from './ExploreOpenPost';
 import { ExploreReadFooter } from './ExploreReadFooter';
 import { exploreNarrowing, ExploreSearchPanel } from './ExploreSearchPanel';
@@ -122,7 +122,7 @@ export function ExploreView({
         <div className="page-chrome">
           <PageTitle
             icon={<TitleIcon className="page-title-icon" aria-hidden="true" />}
-            count={loadedCount(ctl.posts.length, ctl.hasMore)}
+            count={ctl.countLabel}
             barAction={
               ctl.sort === 'subscribed' ? (
                 <Link to="/app/settings/subscriptions" className="btn btn-link page-header-bar-action">

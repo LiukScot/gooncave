@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import {
+  Bug,
   Columns3,
   Ellipsis,
   FastForward,
   HardDrive,
   History,
   ImageMinus,
+  ImageUpscale,
   Layers,
   MoveVertical,
   Pointer,
@@ -17,6 +19,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { AutomaticTagging } from './AutomaticTagging';
+import { BestQualityProgress } from './BestQualityProgress';
 import { TrashToggle } from './TrashSettings';
 
 
@@ -100,8 +103,22 @@ const TOGGLES: {
     key: 'deleteAddedPhotos',
     icon: ImageMinus,
     group: 'data',
-    label: 'Delete from Photos after adding',
-    description: 'Removes pictures from Photos once added. iOS keeps them 30 days.'
+    label: 'Delete from iPhone after adding',
+    description: 'Removes pictures from iPhone once added.'
+  },
+  {
+    key: 'keepBestQuality',
+    icon: ImageUpscale,
+    group: 'data',
+    label: 'Keep the best quality',
+    description: 'Replaces files in library with a better quality version, if found on a site.'
+  },
+  {
+    key: 'debugInfo',
+    icon: Bug,
+    group: 'data',
+    label: 'Debug info',
+    description: 'Show debug info on several options, like background usage, errors, etc.'
   },
   {
     key: 'pullFullscreen',
@@ -122,7 +139,7 @@ const TOGGLES: {
     icon: History,
     group: 'browsing',
     label: 'History',
-    description: 'Lists what you have seen, for History and Unread only. Off deletes it.'
+    description: 'Remembers what you saw. Turning it off deletes it.'
   }
 ];
 
@@ -133,7 +150,8 @@ function CacheLimit() {
   const updateSettings = useUpdateExtraSettings();
   const usage = useQuery({
     queryKey: queryKeys.settings.cacheUsage(),
-    queryFn: () => api.getCacheUsage()
+    queryFn: () => api.getCacheUsage(),
+    enabled: settings.debugInfo
   });
   // Saved when the thumb is let go: every position passed on the way would trim the cache.
   const [draft, setDraft] = useState<number | null>(null);
@@ -148,10 +166,12 @@ function CacheLimit() {
     updateSettings.mutate(
       { cacheLimitGb: gb },
       // A smaller limit frees space at once.
-      { onSuccess: () => void usage.refetch() }
+      { onSuccess: () => { if (settings.debugInfo) void usage.refetch(); } }
     );
   };
-  const used = usage.data
+  const used = !settings.debugInfo
+    ? ''
+    : usage.data
     ? `${formatBytes(usage.data.bytes)} used.`
     : usage.isError
       ? 'The space used could not be read.'
@@ -226,24 +246,29 @@ export function ExtraSettings({
     TOGGLES.filter(
       (item) => item.group === group && (item.key !== 'deleteAddedPhotos' || photoLibraryAvailable)
     ).map(({ key, label, description, icon }) => (
-      <div key={key} className="list-group-item flex items-center gap-3">
-        <RowIcon icon={icon} />
-        <span className="flex-1 min-w-0">
-          <label className="block font-medium" htmlFor={`extra-${key}`}>
-            {label}
-          </label>
-          <span className="block text-muted-foreground text-xs">
-            {description}
+      <div key={key} className="list-group-item">
+        <div className="flex items-center gap-3">
+          <RowIcon icon={icon} />
+          <span className="flex-1 min-w-0">
+            <label className="block font-medium" htmlFor={`extra-${key}`}>
+              {label}
+            </label>
+            <span className="block text-muted-foreground text-xs">
+              {description}
+            </span>
           </span>
-        </span>
-        <input
-          className="form-check-input shrink-0"
-          type="checkbox"
-          id={`extra-${key}`}
-          name={`extra-${key}`}
-          checked={settings[key]}
-          onChange={() => void toggle(key)}
-        />
+          <input
+            className="form-check-input shrink-0"
+            type="checkbox"
+            id={`extra-${key}`}
+            name={`extra-${key}`}
+            checked={settings[key]}
+            onChange={() => void toggle(key)}
+          />
+        </div>
+        {key === 'keepBestQuality' && settings.keepBestQuality && settings.debugInfo ? (
+          <BestQualityProgress />
+        ) : null}
       </div>
     ));
 

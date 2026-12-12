@@ -68,16 +68,16 @@ pub(crate) async fn sync_now(db: &Database) -> Result<()> {
     }
     Ok(())
 }
+/// Whether the favorites of `site` get a full sync every day, which reads every saved post.
+pub(crate) fn synced_daily(site: &Site) -> bool {
+    site.public["siteAutoSyncMidnight"] == true && remote::require(site, false).is_ok()
+}
 /// Starts `mode` for the sites with automatic sync on; a sync already running makes it skip this turn.
 pub(crate) async fn sync_automatic(db: &Database, mode: Mode) -> Result<()> {
     let sites = boorus::sites(db)
         .await?
         .into_iter()
-        .filter(|s| {
-            s.enabled
-                && s.public["siteAutoSyncMidnight"] == true
-                && remote::require(s, false).is_ok()
-        })
+        .filter(|s| s.enabled && synced_daily(s))
         .collect::<Vec<_>>();
     if !sites.is_empty() {
         begin(db, sites, mode)?;

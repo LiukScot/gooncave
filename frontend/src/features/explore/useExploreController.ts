@@ -1,6 +1,7 @@
 import { useLocation, useNavigate } from '@tanstack/react-router';
 import { useCallback, useState } from 'react';
 
+import { resultCount } from './exploreGrid';
 import { readExploreQuery } from './exploreSnapshot';
 import { explorePostKey } from './navSequence';
 import { shiftAnchor, todayIso } from './popularPeriod';
@@ -14,6 +15,7 @@ import { useExploreSearch } from './useExploreSearch';
 import { useExploreSequence } from './useExploreSequence';
 import { useExploreSites } from './useExploreSites';
 import { useHistoryFilter } from './useHistoryFilter';
+import { useSearchTotals } from './useSearchTotals';
 import { useTagChoice } from './useTagSubscriptionAction';
 import { useUnreadFilter } from './useUnreadFilter';
 
@@ -187,6 +189,8 @@ export function useExploreController({
     query
   });
 
+  const totals = useSearchTotals({ sort, tagQuery, popularWindow, popularDate, activeSiteIds, sitesReady });
+
   useWindowScrollScreen(
     selectedPost
       ? { kind: 'detail', key: explorePostKey(selectedPost) }
@@ -323,6 +327,8 @@ export function useExploreController({
     stepPeriod,
 
     posts,
+    /** The count beside the page title. */
+    countLabel: resultCount({ sort, posts, hasMore, totals }),
     siteErrors,
     slowSites,
     loading,

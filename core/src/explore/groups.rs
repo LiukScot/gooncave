@@ -49,6 +49,12 @@ pub(crate) async fn group(
     for p in &mut posts {
         p["isParent"] = json!(p["remoteId"] == root);
         p["isCurrent"] = json!(p["remoteId"] == id);
+        // The site's answer above may be a day old: a favorite made or removed here since wins.
+        if p["favoriteDeclined"] == true {
+            p["favorited"] = json!(false);
+        } else if !p["libraryFileId"].is_null() {
+            p["favorited"] = json!(true);
+        }
     }
     Ok(posts)
 }

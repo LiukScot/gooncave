@@ -58,3 +58,52 @@ test('a Gallery file known to have relatives holds their place before they arriv
     if (file.path.endsWith(related) || file.path.endsWith(lone)) await page.request.delete(`/files/${file.id}`);
   }
 });
+
+test('a child saved after its strip was seen opens in the Library', async ({ page }) => {
+  const stamp = `${Date.now()}`;
+  const [parent, child] = [`parent-${stamp}.png`, `child-${stamp}.png`];
+  await page.goto('/app/gallery');
+  await uploadSampleImages(page, [parent], { base64: uniquePng(parent) });
+  await uploadSampleImages(page, [child], { base64: uniquePng(child) });
+  const { files } = (await (await page.request.get('/files?limit=500')).json()) as { files: { id: string; path: string }[] };
+  const idOf = (name: string) => files.find((file) => file.path.endsWith(name))!.id;
+  const [parentId, childId] = [idOf(parent), idOf(child)];
+
+  await page.route(/\/files\?/, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { files: { id: string; hasRelations: boolean }[] };
+    for (const file of body.files) file.hasRelations = file.id === parentId || file.id === childId;
+    await route.fulfill({ response, json: body });
+  });
+  let childSaved = false;
+  const post = (remoteId: string, libraryFileId: string | null, isParent: boolean, isCurrent: boolean) => ({
+    remoteId, siteId: 'fixture', siteName: 'Fixture', engine: 'e621', previewUrl: '/favicon.png',
+    sampleUrl: null, fileUrl: '/favicon.png', width: 10, height: 10, tags: [], parentId: isParent ? null : '1',
+    hasChildren: isParent, poolIds: [], isParent, isCurrent, localFileId: null, libraryFileId
+  });
+  await page.route(/\/files\/[^/]+\/relations/, async (route) => {
+    const viewing = /\/files\/([^/]+)\/relations/.exec(route.request().url())![1];
+    await route.fulfill({ json: { posts: [
+      post('1', parentId, true, viewing === parentId),
+      post('2', childSaved ? childId : null, false, viewing === childId)
+    ] } });
+  });
+  await page.reload();
+
+  const tile = page.locator('[data-test-id="file-card"]').and(page.locator(`[aria-label*="${parent}"]`));
+  const current = page.locator('.file-detail-panel-current');
+  const childButton = current.locator('button.file-detail-relation', { hasText: '#2' });
+  await tile.click({ position: { x: 8, y: 8 } });
+  await expect(childButton).toHaveAttribute('title', 'Open post 2 in explore');
+  await page.getByRole('button', { name: 'Back to library' }).click();
+
+  // The child is saved meanwhile, as a favorite synced from the site would be.
+  childSaved = true;
+  await tile.click({ position: { x: 8, y: 8 } });
+  await expect(childButton).toHaveAttribute('title', 'Open post 2 in your library');
+  await childButton.click();
+  await expect(page).toHaveURL(new RegExp(`/app/gallery\\?.*fileId=${childId}`));
+
+  await page.request.delete(`/files/${parentId}`);
+  await page.request.delete(`/files/${childId}`);
+});

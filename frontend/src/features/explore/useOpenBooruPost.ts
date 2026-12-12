@@ -3,7 +3,7 @@ import { useCallback } from 'react';
 
 import { explorePostKey } from './navSequence';
 
-import type { ExploreFeed, LibraryAwarePost } from '@/api';
+import type { ExploreFeed, ExplorePost } from '@/api';
 import { useExploreUiStore } from '@/stores/exploreUiStore';
 
 /**
@@ -16,7 +16,7 @@ import { useExploreUiStore } from '@/stores/exploreUiStore';
  */
 const useShowPostInExplore = (
   anchors: boolean
-): ((post: LibraryAwarePost) => void) => {
+): ((post: ExplorePost) => void) => {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (state) => state.pathname });
   const setPendingPost = useExploreUiStore((state) => state.setPendingPost);
@@ -24,7 +24,7 @@ const useShowPostInExplore = (
     (state) => state.setExcursionNav
   );
   return useCallback(
-    (post: LibraryAwarePost) => {
+    (post: ExplorePost) => {
       setPendingPost({ post, anchors });
       if (pathname === '/app/gallery') {
         setExcursionNav(useExploreUiStore.getState().galleryBridge);
@@ -45,29 +45,35 @@ const useShowPostInExplore = (
 };
 
 /**
- * Opens a post the reader is looking *aside* to — a pool navigator's Prev or
- * Next. Their place in whatever they were reading does not move, so the
- * arrows carry on from beside the post they had actually opened, however
- * many pages of the pool they turned.
+ * Opens a post the reader looks *aside* to from a detail view: a pool's Prev or Next, or a
+ * parent or child in the related-posts strip. Their place in what they were reading does not
+ * move, so the arrows carry on from beside the post they had actually opened.
  *
- * Stays in explore's detail view even for a page already in the library: a
- * reader turning the page of a comic wants the page, not a jump into the
- * gallery. Gallery's own pool navigator is the exception: it shows saved
- * pages in Gallery.
+ * From a Library file, a post already saved opens its saved copy beside the file, and the
+ * arrows keep counting from the file the reader opened. Any other post, and every post opened
+ * from explore, shows in explore's detail view: a reader turning the page of a comic in explore
+ * wants the page, not a jump into the Library.
  */
-export const useOpenExcursionPost = (): ((post: LibraryAwarePost) => void) =>
-  useShowPostInExplore(false);
-
-/**
- * Opens a booru post as an excursion in explore, even when a saved copy
- * exists. Keeping one detail shape means Back and Prev/Next can return to
- * the exact gallery sequence that launched the excursion.
- *
- * Used by the related-posts strip, which hands the reader posts that are not
- * in the current results.
- */
-export const useOpenBooruPost = (): ((post: LibraryAwarePost) => void) =>
-  useShowPostInExplore(false);
+export const useOpenNearbyPost = (): ((post: ExplorePost) => Promise<void>) => {
+  const showInExplore = useShowPostInExplore(false);
+  const pathname = useLocation({ select: (state) => state.pathname });
+  const openLibraryAside = useExploreUiStore((state) => state.openLibraryAside);
+  return useCallback(
+    async (post: ExplorePost) => {
+      const fileId = post.libraryFileId;
+      const opened =
+        pathname === '/app/gallery' &&
+        fileId &&
+        openLibraryAside !== null &&
+        (await openLibraryAside(fileId).catch((err: Error) => {
+          console.warn(`[library] could not open the saved copy of ${post.remoteId}: ${err.message}`);
+          return false;
+        }));
+      if (!opened) showInExplore(post);
+    },
+    [openLibraryAside, pathname, showInExplore]
+  );
+};
 
 /**
  * Opens a page from the pool gallery, with the pool as the sequence the
@@ -76,8 +82,8 @@ export const useOpenBooruPost = (): ((post: LibraryAwarePost) => void) =>
  */
 export const useOpenPoolPage = (): ((
   pool: { siteId: string; poolId: string; postIds: string[] },
-  posts: LibraryAwarePost[],
-  post: LibraryAwarePost
+  posts: ExplorePost[],
+  post: ExplorePost
 ) => void) => {
   const showAsPlace = useShowPostInExplore(true);
   const setPoolContext = useExploreUiStore((state) => state.setPoolContext);
@@ -94,11 +100,11 @@ export const useOpenPoolPage = (): ((
  * Opens a post found by pasting its link into Gallery's search. It is pushed over the gallery,
  * which stays where it was: Back, the back button and the swipe all return to it.
  */
-export const useOpenPostOverGallery = (): ((post: LibraryAwarePost) => void) => {
+export const useOpenPostOverGallery = (): ((post: ExplorePost) => void) => {
   const navigate = useNavigate();
   const router = useRouter();
   return useCallback(
-    (post: LibraryAwarePost) => {
+    (post: ExplorePost) => {
       const store = useExploreUiStore.getState();
       store.setPendingPost({ post, anchors: false });
       store.setExcursionNav({

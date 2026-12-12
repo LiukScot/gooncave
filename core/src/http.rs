@@ -175,6 +175,7 @@ impl Server {
         let syncing = tokio::spawn(crate::sync::watch(self.database.clone()));
         let originals = tokio::spawn(crate::originals::watch(self.database.clone()));
         let repair = tokio::spawn(crate::favorite_links::watch(self.database.clone()));
+        let upgrades = tokio::spawn(crate::best_quality::watch(self.database.clone()));
         let closing = self.database.clone();
         let scanner = tokio::spawn(crate::library::watch(self.database));
         let _workers = Workers(
@@ -190,6 +191,7 @@ impl Server {
                 &syncing,
                 &originals,
                 &repair,
+                &upgrades,
                 &scanner,
             ]
             .map(|worker| worker.abort_handle())
@@ -278,6 +280,7 @@ fn routes(database: Database) -> Router {
         .merge(crate::favorites::routes())
         .merge(crate::subscriptions::routes())
         .merge(crate::subscription_feed::routes())
+        .merge(crate::best_quality::routes())
         // Upload routes raise this with their own, inner limit.
         .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(database)
@@ -341,9 +344,13 @@ async fn update_settings(
         Error::Invalid("Send valid JSON settings with Content-Type application/json.".into())
     })?;
     let limit_changed = section == "extra" && patch.get("cacheLimitGb").is_some();
+    let best_quality_on = section == "extra" && patch.get("keepBestQuality") == Some(&json!(true));
     let updated = database
         .call(move |connection| settings::update(connection, &section, patch))
         .await?;
+    if best_quality_on {
+        crate::best_quality::wake();
+    }
     // The new limit is saved either way; the next write trims again.
     if limit_changed {
         if let Err(error) = crate::cache::evict(&database).await {

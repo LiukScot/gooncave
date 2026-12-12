@@ -18,17 +18,19 @@ pub(crate) async fn cached_search(
     .await?;
     serde_json::from_value(found).map_err(|_| Error::Storage("A cached search is damaged.".into()))
 }
-/// `booru_engines::single`, asked of the site every time because it says whether the owner
-/// favorited or voted the post; the saved copy answers when the site cannot be reached.
+/// `booru_engines::single`, kept as `keep` says. `Keep::Fallback` when the caller needs whether
+/// the owner favorited or voted the post; `Keep::Revalidate` for what rarely changes, like its
+/// parent and whether it has children.
 pub(crate) async fn cached_post(
     db: &Database,
     t: &Transport,
     site: &Site,
     id: &str,
+    keep: Keep,
 ) -> Result<Option<Value>> {
     let key = format!("post:{}:{id}", site.id);
     let (t, site, id) = (t.clone(), site.clone(), id.to_owned());
-    let post = cache::remember(db, &key, Keep::Fallback, move || async move {
+    let post = cache::remember(db, &key, keep, move || async move {
         Ok(json!(booru_engines::single(&t, &site, &id).await?))
     })
     .await?;

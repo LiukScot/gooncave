@@ -106,7 +106,7 @@ pub(crate) async fn adopt(
         tokio::fs::rename(part, &target).await?;
     }
     let download = fetch(db, t, site, id, None).await?;
-    save(db, site, id, download).await
+    save(db, site, id, download, true).await
 }
 
 /// What [`fetch`] got from the site, for [`save`]. Dropping it removes the downloaded file.
@@ -116,6 +116,18 @@ pub(crate) struct Download {
     pub(super) tagged: Value,
     /// `None` when the file was already in its place.
     pub(super) part: Option<tempfile::TempPath>,
+}
+
+impl Download {
+    /// The downloaded file, wherever it waits.
+    pub(crate) fn file(&self) -> &Path {
+        self.part.as_deref().unwrap_or(&self.plan.target)
+    }
+
+    /// The extension of the site's file; the downloaded file has none until it is saved.
+    pub(crate) fn extension(&self) -> &str {
+        &self.plan.extension
+    }
 }
 
 /// Downloads the favorite's file from the site next to its place in the library. It changes

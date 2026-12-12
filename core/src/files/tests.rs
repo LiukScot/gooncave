@@ -367,12 +367,16 @@ async fn opening_a_file_asks_e621_for_each_thing_once() {
 #[tokio::test]
 async fn a_file_saved_from_a_post_with_a_parent_lists_the_whole_group() {
     use axum::{extract::Request, response::IntoResponse, routing::any, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let post = |id: u32, parent: Option<u32>, children: bool| {
         json!({"id": id, "file": {"url": format!("https://cdn.example.com/{id}.jpg"), "width": 10, "height": 10, "ext": "jpg"},
                    "preview": {"url": format!("https://cdn.example.com/{id}.jpg")}, "score": {"total": 1}, "tags": {"general": ["x"]},
                    "relationships": {"parent_id": parent, "has_children": children}})
     };
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
     let app = Router::new().fallback(any(move |request: Request| async move {
+        counted.fetch_add(1, Ordering::SeqCst);
         if request.uri().path() == "/posts/101.json" {
             return axum::Json(json!({"post": post(101, Some(100), false)})).into_response();
         }
@@ -448,6 +452,29 @@ async fn a_file_saved_from_a_post_with_a_parent_lists_the_whole_group() {
     );
     assert_eq!(body["posts"][1]["isCurrent"], true);
     assert_eq!(body["posts"][0]["isParent"], true);
+    assert_eq!(body["posts"][2]["libraryFileId"], Value::Null);
+
+    // The strip is asked again on every open, so a post saved since shows as saved, and the
+    // site is not asked again within the day.
+    database
+        .call(|c| {
+            c.execute_batch(&format!("
+                INSERT INTO files (id, folder_id, path, size_bytes, mtime, sha256, media_type, location_type, created_at, updated_at)
+                  VALUES ('sibling', 'd', '/library/c.jpg', 1, {NOW}, 'sha3', 'IMAGE', 'LOCAL', {NOW}, {NOW});
+                INSERT INTO favorite_items (user_id, provider, remote_id, file_path, source_url, created_at, updated_at)
+                  VALUES ('{OWNER_ID}', 'e621-test', '102', '/library/c.jpg', 'https://e621.net/posts/102', {NOW}, {NOW});"))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let before = requests.load(Ordering::SeqCst);
+    let (_, body) = ask("f").await;
+    assert_eq!(body["posts"][2]["libraryFileId"], "sibling");
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        before,
+        "the second open is answered from the copy"
+    );
     let (_, body) = ask("lonely").await;
     assert_eq!(
         body["posts"],

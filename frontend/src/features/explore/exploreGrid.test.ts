@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { feedDaysOf, feedTitle, loadedCount, parentIdsOf, periodNoteWindow, postSourceIcon } from './exploreGrid';
+import { feedDaysOf, feedTitle, parentIdsOf, periodNoteWindow, postSourceIcon, resultCount } from './exploreGrid';
 
 import { LIBRARY_SITE_ID, type ExplorePost } from '@/api';
 
@@ -29,14 +29,47 @@ it('splits Subscriptions into one grid per day', () => {
   expect(days.map((day) => day.posts.map((p) => p.remoteId))).toEqual([['1'], ['2']]);
 });
 
-it('titles each feed and counts what loaded so far', () => {
+it('titles each feed', () => {
   expect(feedTitle('subscribed')[0]).toBe('Subscriptions');
   expect(feedTitle('history')[0]).toBe('History');
   expect(feedTitle('hot')[0]).toBe('Explore');
-  expect(loadedCount(0, true)).toBeUndefined();
-  expect(loadedCount(1, false)).toBe('1 post');
-  expect(loadedCount(1, true)).toBe('1+ posts');
-  expect(loadedCount(40, false)).toBe('40 posts');
+});
+
+describe('resultCount', () => {
+  const loaded = (siteId: string, count: number) => Array.from({ length: count }, () => ({ siteId }));
+  const posts = [...loaded('gelbooru', 30), ...loaded('e621', 18)];
+  const count = (totals: Record<string, number | null> | null, hasMore = true) =>
+    resultCount({ sort: 'new', posts, hasMore, totals });
+
+  it('sums what each site says the search finds, not what loaded', () => {
+    expect(count({ gelbooru: 48_213, danbooru: 1_200 })).toBe(`${(49_413).toLocaleString()} posts`);
+  });
+
+  it('counts the loaded posts of a site without a total and adds + while more can load', () => {
+    expect(count({ gelbooru: 50_000, e621: null })).toBe(`${(50_018).toLocaleString()}+ posts`);
+    expect(count({ gelbooru: 50_000, e621: null }, false)).toBe(`${(50_018).toLocaleString()} posts`);
+  });
+
+  it('falls back to the loaded posts when no site gives a total', () => {
+    expect(count({ e621: null })).toBe('48+ posts');
+    expect(count({})).toBe('48+ posts');
+    expect(resultCount({ sort: 'new', posts: [], hasMore: false, totals: { e621: null } })).toBeUndefined();
+  });
+
+  it('says nothing until the totals answer', () => {
+    expect(count(null)).toBeUndefined();
+  });
+
+  it('counts the loaded posts when the totals could not be read', () => {
+    expect(count({})).toBe('48+ posts');
+  });
+
+  it('shows no count on Subscriptions and the loaded posts on History', () => {
+    expect(resultCount({ sort: 'subscribed', posts, hasMore: true, totals: { gelbooru: 9 } })).toBeUndefined();
+    expect(resultCount({ sort: 'history', posts, hasMore: true, totals: null })).toBe('48+ posts');
+    expect(resultCount({ sort: 'history', posts: loaded('e621', 1), hasMore: false, totals: null })).toBe('1 post');
+    expect(resultCount({ sort: 'history', posts: [], hasMore: false, totals: null })).toBeUndefined();
+  });
 });
 
 it('names the library for a Gallery file and the post’s site otherwise', () => {

@@ -27,7 +27,7 @@ import {
   type FileTagRefreshStatus
 } from '@/api';
 import { FileComments } from '@/features/explore/ExploreComments';
-import { useOpenBooruPost } from '@/features/explore/useOpenBooruPost';
+import { useOpenNearbyPost } from '@/features/explore/useOpenBooruPost';
 import { usePoolNavigators } from '@/features/pools/usePoolNavigators';
 import { withShortcutHint } from '@/features/shortcuts/shortcuts';
 import { useShortcuts } from '@/features/shortcuts/useShortcuts';
@@ -181,7 +181,7 @@ export function FileDetailPanel(props: Props): React.ReactElement {
   // The booru group this file's post belongs to. Read on open: the grid only
   // knows *that* there is one, never which posts are in it.
   const related = useRelatedPosts({ kind: 'file', fileId: selectedFile.id });
-  const openBooruPost = useOpenBooruPost();
+  const openNearby = useOpenNearbyPost();
   // The pools this file's post is a page of, read on open like the group
   // above: nothing local knows about a booru's reading order.
   const pools = usePoolNavigators({ kind: 'file', fileId: selectedFile.id });
@@ -252,7 +252,8 @@ export function FileDetailPanel(props: Props): React.ReactElement {
       pools={pools.pools}
       related={related}
       relatedExpected={Boolean(selectedFile.hasRelations)}
-      onOpenRelated={openBooruPost}
+      savedOpenInLibrary
+      onOpenRelated={(post) => void openNearby(post)}
       texts={sourceTexts}
     />
   );

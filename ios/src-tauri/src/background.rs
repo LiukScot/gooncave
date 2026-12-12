@@ -132,6 +132,9 @@ extern "C" fn launched(long: bool) {
     *pass = Some(RUNTIME.spawn(async {
         let database = opened().await;
         background::refresh(&database).await;
+        if LONG.load(Ordering::Relaxed) {
+            background::improve(&database).await;
+        }
         while LONG.load(Ordering::Relaxed) && background::working(&database).await {
             tokio::time::sleep(POLL).await;
         }

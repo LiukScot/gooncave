@@ -103,6 +103,7 @@ const sections = (relatedExpected: boolean) => (
     pools={[]}
     related={{ posts: [], loading: true }}
     relatedExpected={relatedExpected}
+    savedOpenInLibrary
     onOpenRelated={vi.fn()}
     texts={{ sources: [], failed: false, retrying: false, onRetry: vi.fn() }}
   />

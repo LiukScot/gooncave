@@ -277,6 +277,7 @@ export function ExploreDetailPanel({
         pools={pools.pools}
         related={related}
         relatedExpected={Boolean(post.parentId) || post.hasChildren}
+        savedOpenInLibrary={false}
         onOpenRelated={onOpenRelated}
         texts={postTexts}
       />

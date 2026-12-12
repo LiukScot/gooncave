@@ -293,7 +293,7 @@ async fn kept_look(db: &Database, key: &str) -> Option<(String, Vec<u8>)> {
     ))
 }
 
-async fn signature(path: &Path) -> Option<Vec<u8>> {
+pub(crate) async fn signature(path: &Path) -> Option<Vec<u8>> {
     media::signature_frame(path, MediaKind::Image, SIGNATURE_SIZE, None)
         .await
         .map_err(|error| {

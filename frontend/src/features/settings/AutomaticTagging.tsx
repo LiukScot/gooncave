@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { Tags } from 'lucide-react';
 
 import { api } from '@/api';
+import { useExtraSettings } from '@/hooks/settings';
 import { useErrorToast } from '@/lib/useErrorToast';
 
 const STATUS_KEY = ['tagging'] as const;
@@ -10,6 +11,7 @@ const bytes = (value: number) => `${new Intl.NumberFormat(undefined, { maximumFr
 
 export function AutomaticTagging() {
   const client = useQueryClient();
+  const { debugInfo } = useExtraSettings();
   const status = useQuery({ queryKey: STATUS_KEY, queryFn: api.getTaggingStatus, refetchInterval: 2000 });
   const toggle = useMutation({
     mutationFn: api.setTaggingEnabled,
@@ -44,15 +46,16 @@ export function AutomaticTagging() {
           This device cannot run the tagging model. It needs the iPhone app or a Linux computer with AVX2. <Link to="/app/gallery" search={{ fileId: undefined, fs: undefined }}>Open the Library to add tags by hand</Link>.
         </p>
       ) : value ? (
-        <div className="text-muted-foreground text-xs mt-2" role="status" aria-live="polite">
+        <div className="text-muted-foreground text-xs mt-2 empty:hidden" role="status" aria-live="polite">
           {value.state === 'downloading' ? `Downloading model: ${bytes(value.downloadedBytes)} of ${bytes(value.modelBytes)}.` :
             value.state === 'loading' ? 'Loading model. Your library stays available.' :
             value.state === 'starting' ? 'Starting automatic tagging…' :
-            value.enabled ? `${value.completed} of ${value.total} files tagged. ${value.state === 'ready' ? 'Waiting for new files.' : ''}` : 'Automatic tagging is off. Existing tags are kept.'}
+            !value.enabled ? 'Automatic tagging is off. Existing tags are kept.' :
+            debugInfo ? `${value.completed} of ${value.total} files tagged. ${value.state === 'ready' ? 'Waiting for new files.' : ''}` : null}
           {value.failed > 0 ? ` ${value.failed} files could not be tagged. Turn tagging off and on to retry.` : null}
           {value.enabled && busy ? (
             <progress className="progress mt-2" aria-label="Model download" max={value.modelBytes} value={value.downloadedBytes} />
-          ) : value.enabled && value.total > 0 ? (
+          ) : debugInfo && value.enabled && value.total > 0 ? (
             <progress className="progress mt-2" aria-label="Files tagged" max={value.total} value={value.completed} />
           ) : null}
         </div>

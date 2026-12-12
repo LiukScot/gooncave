@@ -191,18 +191,15 @@ async fn catalog_configuration_and_credentials_survive_restart_without_exposing_
         "date=2026-02-30",
         "window=unknown",
     ] {
-        assert_eq!(
-            request(
-                &server,
-                "GET",
-                &format!("/explore/posts?{query}"),
-                Value::Null
-            )
-            .await
-            .0,
-            400,
-            "{query}"
-        );
+        for route in ["/explore/posts", "/explore/totals"] {
+            assert_eq!(
+                request(&server, "GET", &format!("{route}?{query}"), Value::Null)
+                    .await
+                    .0,
+                400,
+                "{route}?{query}"
+            );
+        }
     }
     assert_eq!(
         request(
@@ -218,6 +215,8 @@ async fn catalog_configuration_and_credentials_survive_restart_without_exposing_
     let (status, body) = request(&server, "GET", "/explore/posts", Value::Null).await;
     assert_eq!(status, 200);
     assert_eq!(body["posts"], json!([]));
+    let (status, body) = request(&server, "GET", "/explore/totals?tags=canine", Value::Null).await;
+    assert_eq!((status, body), (200, json!({"totals": {}})));
 }
 
 #[tokio::test]

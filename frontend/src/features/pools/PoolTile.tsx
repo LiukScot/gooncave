@@ -23,7 +23,7 @@ export function PoolTile({
         className="border-0 bg-transparent p-0 text-left w-full h-full"
         data-test-id="pool-tile"
         aria-label={`Open page ${post.position} of the pool${
-          post.localFileId ? ', in your library' : ''
+          post.libraryFileId ? ', in your library' : ''
         }`}
         onClick={onOpen}
       >
@@ -55,7 +55,7 @@ export function PoolTile({
       <span className="gallery-chip gallery-chip-bottom left-2">
         {post.position}
       </span>
-      {post.localFileId ? (
+      {post.libraryFileId ? (
         <span className="gallery-chip right-2" title="In your library">
           saved
         </span>

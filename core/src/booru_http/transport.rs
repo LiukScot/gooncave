@@ -68,7 +68,7 @@ impl Transport {
             }
             // A lost response may follow a successful write; never repeat a mutation automatically.
             let sent = Instant::now();
-            let response = request.send().await.map_err(|_| remote("The site's answer was interrupted. Check the post on the original site before retrying."))?;
+            let response = request.send().await.map_err(|_| remote(NO_ANSWER))?;
             note_response(&target, &response, sent);
             // A CAPTCHA means the site did not run the write, so sending it again is safe. A 429
             // is not sent again here: the site is pausing (see `pausing`).
@@ -103,10 +103,8 @@ impl Transport {
             tokio::net::lookup_host((host.trim_matches(['[', ']']), port)),
         )
         .await
-        .map_err(|_| {
-            remote("The site's address lookup timed out. Check your connection and try again.")
-        })?
-        .map_err(|_| remote("The site could not be reached. Check your connection and try again."))?
+        .map_err(|_| remote(LOOKUP_TIMED_OUT))?
+        .map_err(|_| remote(crate::browser::UNREACHABLE))?
         .collect();
         let allowed = |ip: IpAddr| public_ip(ip) || (ip.is_loopback() && self.loopback_allowed());
         if addrs.is_empty() || addrs.iter().any(|a| !allowed(a.ip())) {

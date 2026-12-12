@@ -73,7 +73,7 @@ iPhone build and validation documentation.
   Files, and adds what the person picks. It needs no app group.
 - A file whose name the library already has is added with a number, as
   `Video (2).mov`.
-- Extra → "Delete from Photos after adding" makes the button open the photo
+- Extra → "Delete from iPhone after adding" makes the button open the photo
   picker of `PhotoLibrary/` instead. After adding, iOS asks the person to
   confirm and deletes the originals; they stay in Recently Deleted for 30 days.
   The option asks for access to the photo library the first time.

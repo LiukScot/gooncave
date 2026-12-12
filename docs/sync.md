@@ -96,6 +96,7 @@ The table maps each table of the current database
 | `tag_aliases` with source `custom` | Yes | `antecedent` | Stamped by the sync |
 | `wd14_results` | Yes; a deleted result is not removed on other devices | File + `model` | Stamped by the sync |
 | `trash` (deleted files and when they were deleted) | Yes | File | Stamped by the sync |
+| `file_replacements` (a file replaced by a better copy of the same picture) | Yes | Old file | Stamped by the sync |
 
 ### Never synced
 
@@ -106,10 +107,11 @@ The table maps each table of the current database
 | `folders`, `scans`, `files.path`, `files.thumb_path`, `files.folder_id` | Paths and folders exist only on one device. |
 | `file_signatures` | Duplicate-check data each device computes from its own files. |
 | `sync_folder_originals` | What this device last saw in the folder. |
+| `quality_checks` | The posts this device compared or queued for Keep the best quality, with what each post said about its file. |
 | Records of a file no other device can open | The file was not synced; see Media files. |
 | `duplicate_policy_runs`, `duplicate_policy_actions`, `duplicate_policy_requests` | Job history on one device. |
 | `users`, `sessions`, `meta` | Accounts and login are removed. |
-| `user_settings` keys not listed above (grid columns, the cache size, WD14, the sync connection) | Chosen per device. |
+| `user_settings` keys not listed above (grid columns, the cache size, WD14, Debug info, the sync connection) | Chosen per device. |
 | `cache_entries`, `cache_usage` and the `cache/` folder | What this device loaded from the sites; each device fills its own. |
 | Appearance (mode, accent, quick buttons) | Chosen per device; stored in the browser's local storage, not in the database. |
 
@@ -194,6 +196,54 @@ opposite ways. Custom sites in its preferred list travel by address.
 - A file whose original the app removes from disk itself is deleted for good
   at once, with the trash on or off: a copy removed by the duplicate policy,
   or the downloaded copy of a favorite removed on its booru.
+
+## Keeping the best quality
+
+- With Settings → Extra → Keep the best quality on (it is off by default), each device
+  compares its pictures with the posts they came from: the booru favorites
+  that point at them, and the posts whose tags they have from a site. A post
+  that shows the same picture with more pixels, or as many pixels with less
+  compression, replaces the file.
+- The new file takes the old file's tags, removed tags, stars, read and
+  opened marks, found sources, relations, favorites and Library place. The
+  old file goes to the trash, or is deleted for good at once when the trash
+  is off.
+- A post that is not a favorite of the person replaces a file only while this
+  device uploads its originals or no sync folder is connected: other devices
+  could not get the new file otherwise.
+- The replacement syncs as a `replaced` record from the old file to the new
+  one. A device that applies it moves to the new file what still reaches the
+  old file in the trash, also a star or tag another device gave the old file
+  before it heard of the replacement. A file restored from the trash keeps
+  what it gets after the restore.
+- Videos, GIFs and posts whose site gives no size are not replaced. Nothing is
+  downloaded unless the site says its file is better.
+- A favorite costs no request of its own: the favorites sync reads its post
+  anyway and queues it only when the post says its file is better than the
+  library file. A site with daily automatic sync and an account is checked
+  this way every day, so a post whose file the site replaced with a better one
+  is seen within a day. A favorite on another site is compared once. A
+  favorite GoonCave downloads counts as compared with its own post, and a post
+  whose site gives no size is never asked again.
+- A post that gives as many pixels in as many bytes as the library file is
+  that file, so it is not better, even when the format of a file known only
+  from sync is unknown.
+- Opening a picture whose original is not on the device downloads it from the
+  sync folder; otherwise from the favorite whose site last said its file is
+  this very file, then from the others. A better copy found by the favorites
+  sync then replaces it at the next comparison round.
+- The progress bar in Extra counts only the pictures this device holds, and
+  the outcomes are those of their posts; the pictures whose original is on
+  another device are compared there. The Replaced row counts the replacements
+  of every device, as the list of the latest ones.
+- A post found by tagging is compared once, then again every 90 days. A post on
+  a site turned off waits until the site is on. A comparison that fails is
+  tried again after a day; a site that does not answer, is down or asks for a
+  pause is left until the next round, with nothing recorded.
+- Each device compares while GoonCave is open and has not been used for a few
+  seconds, at most one post a second, until nothing is left; then it looks for
+  new posts every 30 minutes. The iPhone app also compares in the long
+  background window iOS gives while the phone charges.
 
 ## Removing a site
 

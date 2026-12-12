@@ -19,13 +19,13 @@ vi.mock('@tanstack/react-router', () => ({
     select({ pathname, search })
 }));
 
-const showPost = vi.fn();
+const openNearby = vi.fn(async () => undefined);
 const explorePost = vi.fn();
 let pathname = '/app/explore';
 let search: { feed?: string } = {};
 
 vi.mock('@/features/explore/useOpenBooruPost', () => ({
-  useOpenExcursionPost: () => showPost
+  useOpenNearbyPost: () => openNearby
 }));
 
 vi.mock('@/api', () => ({
@@ -97,33 +97,16 @@ describe('PoolNavigators', () => {
     });
   };
 
-  it('opens a saved page in Gallery when turning pages from a Gallery file', async () => {
-    pathname = '/app/gallery';
-    explorePost.mockResolvedValue({ post: { remoteId: '3', localFileId: 'f3' } });
-    const openLibraryAside = vi.fn(async () => true);
-    useExploreUiStore.setState({ openLibraryAside });
+  it('opens the next page through the nearby-post rule', async () => {
+    const page = { remoteId: '3', libraryFileId: 'f3' };
+    explorePost.mockResolvedValue({ post: page });
     const container = document.createElement('div');
     root = createRoot(container);
     act(() => root?.render(<PoolNavigators pools={[pool]} />));
 
     await clickNext(container);
 
-    expect(openLibraryAside).toHaveBeenCalledWith('f3');
-    expect(showPost).not.toHaveBeenCalled();
-  });
-
-  it('opens a page that is not saved in Explore, even from Gallery', async () => {
-    pathname = '/app/gallery';
-    explorePost.mockResolvedValue({ post: { remoteId: '3', localFileId: null } });
-    const openLibraryAside = vi.fn(async () => true);
-    useExploreUiStore.setState({ openLibraryAside });
-    const container = document.createElement('div');
-    root = createRoot(container);
-    act(() => root?.render(<PoolNavigators pools={[pool]} />));
-
-    await clickNext(container);
-
-    expect(openLibraryAside).not.toHaveBeenCalled();
-    expect(showPost).toHaveBeenCalled();
+    expect(explorePost).toHaveBeenCalledWith('site', '3');
+    expect(openNearby).toHaveBeenCalledWith(page);
   });
 });

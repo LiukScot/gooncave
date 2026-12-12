@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import React, { useState } from 'react';
 
 import { api, type PoolNavigator } from '@/api';
-import { useOpenExcursionPost } from '@/features/explore/useOpenBooruPost';
+import { useOpenNearbyPost } from '@/features/explore/useOpenBooruPost';
 import { useExploreUiStore } from '@/stores/exploreUiStore';
 
 /**
@@ -17,11 +17,10 @@ export function PoolNavigators({
 }: {
   pools: readonly PoolNavigator[];
 }): React.ReactElement | null {
-  const showPost = useOpenExcursionPost();
+  const openNearby = useOpenNearbyPost();
   const pathname = useLocation({ select: (state) => state.pathname });
   const feed = useLocation({ select: (state) => (state.search as { feed?: string }).feed });
   const galleryExcursion = useExploreUiStore((state) => state.excursionNav);
-  const openLibraryAside = useExploreUiStore((state) => state.openLibraryAside);
   const setPoolOrigin = useExploreUiStore((state) => state.setPoolOrigin);
   // The neighbouring page is read on demand, so the button says it is busy
   // rather than looking ignored for the length of one booru request.
@@ -31,20 +30,7 @@ export function PoolNavigators({
     setPendingId(remoteId);
     try {
       const { post } = await api.explorePost(siteId, remoteId);
-      // Turning pages from a Gallery file stays in Gallery when the page is
-      // saved; the arrows keep counting from the file the reader opened.
-      if (
-        pathname === '/app/gallery' &&
-        post.localFileId &&
-        openLibraryAside &&
-        (await openLibraryAside(post.localFileId).catch((err: Error) => {
-          console.warn(`[pools] could not open the saved page: ${err.message}`);
-          return false;
-        }))
-      ) {
-        return;
-      }
-      showPost(post);
+      await openNearby(post);
     } catch (err) {
       console.warn(
         `[pools] could not open ${remoteId}: ${(err as Error).message}`

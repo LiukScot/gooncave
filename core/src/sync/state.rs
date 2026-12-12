@@ -133,6 +133,7 @@ pub(super) const FILE_BATCH: usize = 256;
 pub(super) fn every_file(c: &Connection) -> Result<Vec<String>> {
     let mut statement = c.prepare(&format!(
         "SELECT sha256 FROM files UNION SELECT sha256 FROM wd14_results UNION SELECT sha256 FROM trash
+         UNION SELECT old_sha256 FROM file_replacements
          UNION SELECT json_extract(record_key, '$[0]') FROM sync_records
            WHERE kind IN ({}) AND applied = 1 AND data IS NOT NULL",
         vec!["?"; FILE_KINDS.len()].join(",")

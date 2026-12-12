@@ -639,3 +639,47 @@ async fn a_file_the_system_downloaded_becomes_the_favorite_without_a_second_down
     assert!(saved(&db, &site, "8").await.unwrap().is_none());
     task.abort();
 }
+#[tokio::test]
+async fn a_downloaded_favorite_counts_as_compared_with_its_own_post() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = png(dir.path());
+    let (site, task) = fixture(bytes.clone()).await;
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    register(&db, &site).await;
+    let t = Transport {
+        allow_loopback: true,
+    };
+    let mut sized = post(&site);
+    sized["width"] = json!(64);
+    sized["height"] = json!(64);
+    sized["fileExt"] = json!("png");
+    sized["fileSize"] = json!(bytes.len());
+    import(&db, &t, &site, "7", Some(sized)).await.unwrap();
+    let mut unsized_post = post(&site);
+    unsized_post["remoteId"] = json!("9");
+    unsized_post["fileUrl"] = json!(format!("{}/file.png?other", site.base));
+    import(&db, &t, &site, "9", Some(unsized_post))
+        .await
+        .unwrap();
+
+    let checks: Vec<(String, String, bool)> = db
+        .call(|c| {
+            let mut s = c.prepare(
+                "SELECT remote_id, outcome, announced IS NOT NULL FROM quality_checks ORDER BY remote_id",
+            )?;
+            let rows = s
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        checks,
+        [
+            ("7".to_owned(), "not-better".to_owned(), true),
+            ("9".to_owned(), "no-size".to_owned(), false)
+        ]
+    );
+    task.abort();
+}

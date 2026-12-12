@@ -107,6 +107,7 @@ const FILE_KINDS: &[&str] = &[
     "relation",
     "read_file",
     "opened_file",
+    "replaced",
 ];
 /// Kinds whose key starts with a site that [`Sites::post_site`] finds under any name.
 const POST_KINDS: &[&str] = &["read_post", "pool", "favorite_choice"];
@@ -120,6 +121,7 @@ const FILE_TABLES: &[(&str, &str)] = &[
     ("file_post_relations", BY_FILE_ID),
     ("wd14_results", "{row}.sha256"),
     ("trash", "{row}.sha256"),
+    ("file_replacements", "{row}.old_sha256"),
     // A file whose original reaches the folder, or that becomes a booru favorite, can share the
     // records it kept back.
     ("sync_folder_originals", "{row}.sha256"),
@@ -182,6 +184,7 @@ const KINDS: &[&str] = &[
     "relation",
     "read_file",
     "opened_file",
+    "replaced",
     "read_post",
     "favorite_choice",
     "favorite",
@@ -260,6 +263,11 @@ fn connection(c: &Connection) -> Result<Option<Saved>> {
         username: saved["username"].as_str().ok_or_else(invalid)?.to_owned(),
         password: saved["password"].as_str().ok_or_else(invalid)?.to_owned(),
     }))
+}
+
+/// Whether a sync folder is connected.
+pub(crate) fn connected(c: &Connection) -> Result<bool> {
+    Ok(connection(c)?.is_some())
 }
 
 /// The connected sync folder, if any.

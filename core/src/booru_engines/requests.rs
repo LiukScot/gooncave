@@ -476,6 +476,42 @@ pub(crate) async fn search(t: &Transport, site: &Site, s: &Search) -> Result<Vec
         })
         .collect()
 }
+/// How many posts `s` finds on `site`, on engines that say: Gelbooru and Rule34 with the post
+/// list (`<posts count>`), Danbooru through `/counts/posts.json`. `None` elsewhere, and when the
+/// site gives no number.
+pub(crate) async fn total(t: &Transport, site: &Site, s: &Search) -> Result<Option<u64>> {
+    if !matches!(site.engine.as_str(), "gelbooru" | "danbooru") {
+        return Ok(None);
+    }
+    let mut tags = s.tags.clone();
+    tags.extend(sort_tags(t, site, s, period(s)).await?);
+    if site.engine == "danbooru" {
+        let mut url = endpoint(site, "/counts/posts.json")?;
+        url.query_pairs_mut().append_pair("tags", &tags.join(" "));
+        let v = t.json(url, headers(site, false)?).await?;
+        return Ok(v["counts"]["posts"].as_u64());
+    }
+    let mut url = endpoint(site, "/index.php")?;
+    gel_auth(site, &mut url);
+    url.query_pairs_mut()
+        .append_pair("tags", &tags.join(" "))
+        .append_pair("limit", "1");
+    Ok(xml_count(&t.text(url, headers(site, false)?).await?))
+}
+/// The `count` attribute of a Gelbooru XML post list's `<posts>`.
+pub(super) fn xml_count(xml: &str) -> Option<u64> {
+    use quick_xml::{events::Event, Reader};
+    let mut reader = Reader::from_str(xml);
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "posts" => {
+                return gel_attributes(&e)?.get("count")?.as_str()?.parse().ok();
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
 pub(super) fn shimmie(site: &Site, xml: &str) -> Result<Vec<Value>> {
     let posts = xml_posts(xml)?;
     posts["post"]

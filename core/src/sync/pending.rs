@@ -58,6 +58,10 @@ pub(super) async fn apply_pending_in_steps(db: &Database) -> Result<usize> {
         pass = next;
         if done {
             remove_freed_thumbnails(db).await?;
+            // Outside the pass, so what moves counts as a change to upload.
+            if pass.applied > 0 {
+                db.call(crate::best_quality::realign).await?;
+            }
             return Ok(pass.applied);
         }
     }

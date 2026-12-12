@@ -32,6 +32,7 @@ export function RelatedPostsSection({
   posts,
   loading,
   expected,
+  savedOpenInLibrary,
   onOpen
 }: {
   posts: readonly RelatedPost[];
@@ -43,6 +44,8 @@ export function RelatedPostsSection({
    * under the reader's eyes and pushing the tags down.
    */
   expected: boolean;
+  /** Whether `onOpen` opens a post already saved as its Library file rather than in explore. */
+  savedOpenInLibrary: boolean;
   /** Opens one inside GoonCave: the library file, or the post in explore. */
   onOpen: (post: RelatedPost) => void;
 }): React.ReactElement | null {
@@ -79,7 +82,7 @@ export function RelatedPostsSection({
                   title={
                     post.isCurrent
                       ? `Post ${post.remoteId} — the one you are looking at`
-                      : post.localFileId
+                      : savedOpenInLibrary && post.libraryFileId
                         ? `Open post ${post.remoteId} in your library`
                         : `Open post ${post.remoteId} in explore`
                   }
