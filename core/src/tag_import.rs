@@ -98,13 +98,10 @@ fn attempted_before(c: &Connection, seconds: i64) -> Result<bool> {
     )?)
 }
 
-/// Queues again an import that a closed process interrupted, and a failed one at least 5 minutes
-/// old: the network has often changed since.
+/// Queues again an import that a closed process interrupted. A failed one keeps its wait: iOS
+/// restarts the core each time the app opens, which would otherwise download the exports each time.
 fn resume(c: &Connection) -> Result<()> {
-    let state = meta(c, "state")?;
-    if state.as_deref() == Some("running")
-        || (state.as_deref() == Some("failed") && attempted_before(c, RETRY_DELAYS_SECONDS[0])?)
-    {
+    if meta(c, "state")?.as_deref() == Some("running") {
         set_meta(c, "state", "queued")?;
     }
     Ok(())

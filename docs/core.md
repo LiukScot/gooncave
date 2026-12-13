@@ -279,8 +279,8 @@ The first tag starts the public vocabulary import in the background. Later
 imports run when the saved vocabulary is at least seven days old. The app shows
 no vocabulary setting. After a failed import the next attempt waits 5 minutes,
 then 15 minutes, 1 hour, 6 hours and then a day for each further failure in a
-row; a successful import resets the count. Opening the app retries a failed
-import at once when the last attempt is at least 5 minutes old. Each failure
+row; a successful import resets the count. Opening the app does not skip the
+wait: iOS restarts the core each time the app opens. Each failure
 writes a `[developer]` line with the count and the next wait to the log on
 Settings → Report issue. Closing the app
 cancels downloads; an interrupted import is retried on the next start.

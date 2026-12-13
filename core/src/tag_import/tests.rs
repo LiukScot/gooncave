@@ -312,27 +312,20 @@ fn counts_failures_in_a_row_until_an_import_succeeds() {
 }
 
 #[test]
-fn a_restart_queues_an_interrupted_import_and_a_failed_one_after_five_minutes() {
+fn a_restart_queues_an_interrupted_import_and_leaves_a_failed_one_to_its_wait() {
     let c = Connection::open_in_memory().unwrap();
     c.execute_batch("CREATE TABLE tag_db_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         .unwrap();
-    let state = |state: &str, minutes_ago: i64| {
+    let state = |state: &str| {
         set_meta(&c, "state", state).unwrap();
-        c.execute(
-            "INSERT INTO tag_db_meta (key,value) VALUES ('attempted_at',datetime('now',?1))
-            ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [format!("-{minutes_ago} minutes")],
-        )
-        .unwrap();
         resume(&c).unwrap();
         meta(&c, "state").unwrap().unwrap()
     };
-    assert_eq!(state("running", 0), "queued");
-    assert_eq!(state("failed", 6), "queued");
+    assert_eq!(state("running"), "queued");
     assert_eq!(
-        state("failed", 1),
+        state("failed"),
         "failed",
-        "a failure that just happened waits for its turn"
+        "opening the app does not skip the wait after a failure"
     );
-    assert_eq!(state("ready", 60), "ready");
+    assert_eq!(state("ready"), "ready");
 }
