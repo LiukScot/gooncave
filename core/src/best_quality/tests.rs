@@ -905,6 +905,8 @@ async fn a_favorite_saved_from_its_post_is_replaced_when_the_site_replaces_the_f
                 width: 320,
                 height: 240,
                 ext: "png",
+                duration: None,
+                size: None,
             },
         )]),
     )

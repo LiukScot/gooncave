@@ -64,6 +64,11 @@ Accepted on 2026-12-07, for #678.
   replaced file later. A downloaded favorite is recorded as compared with its
   own post when it is saved, and a post that gives no size is recorded so, so
   neither costs the worker a request.
+- **Favorites compared before the fix of PR #769 are compared again.** Until
+  then a favorite GoonCave saved itself was compared with its own file and
+  recorded as not better. Migration `0048_quality_checks_recheck_favorites.sql`
+  deletes every favorite's `not-better` row, so each is compared once more: by
+  the favorites sync where it decides, at one request otherwise.
 
 ### Videos and GIFs (#770)
 
