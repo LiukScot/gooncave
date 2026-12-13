@@ -92,14 +92,29 @@ async fn the_local_port_is_saved_and_reused() {
     .await
     .unwrap();
     let bind = || Server::bind(db.clone(), 0, Frontend::Directory(dir.path().into()));
-    let first = bind().await.unwrap();
+    // A process another test starts at this moment holds a copy of a just-closed listener until
+    // it runs its program, so a port closed a moment ago may stay taken for that instant.
+    let reopen = || async {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match bind().await {
+                Err(Error::Storage(message))
+                    if message.contains("in use") && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                other => break other.unwrap(),
+            }
+        }
+    };
+    let first = reopen().await;
     let origin = first.origin.clone();
     assert!(
         matches!(bind().await, Err(Error::Storage(message)) if message.contains("in use")),
         "a second copy must not take another port"
     );
     drop(first);
-    assert_eq!(bind().await.unwrap().origin, origin);
+    assert_eq!(reopen().await.origin, origin);
     db.call(|c| Ok(c.execute("UPDATE meta SET value='0' WHERE key='core.http_port'", [])?))
         .await
         .unwrap();

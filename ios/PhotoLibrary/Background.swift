@@ -1,4 +1,5 @@
 import BackgroundTasks
+import Network
 import UIKit
 
 // The app loads this library at startup; see src-tauri/src/background.rs. Everything here runs
@@ -8,6 +9,8 @@ import UIKit
 public typealias Signal = @convention(c) () -> Void
 /// Starts a pass of the core; true for a processing task, which may run for minutes.
 public typealias Launched = @convention(c) (Bool) -> Void
+/// Tells the Rust core whether the network costs nothing per byte.
+public typealias NetworkChanged = @convention(c) (Bool) -> Void
 /// Adds a line to the app log through the Rust core, unless logs are off.
 public typealias Log = @convention(c) (UnsafePointer<CChar>) -> Void
 
@@ -94,6 +97,20 @@ public func backgroundRegister(
         left()
     }
     continuedStopped = cancelled
+}
+
+/// Watches the network for the life of the app.
+private let networkMonitor = NWPathMonitor()
+
+/// Calls `changed` with whether the network costs nothing per byte, now and on every change: Wi-Fi
+/// or a cable, but not a phone's hotspot (expensive) or Low Data Mode (constrained). The core
+/// downloads videos and GIFs to keep the best quality only then.
+@_cdecl("gooncave_network_watch")
+public func networkWatch(_ changed: NetworkChanged) {
+    networkMonitor.pathUpdateHandler = { path in
+        changed(path.status == .satisfied && !path.isExpensive && !path.isConstrained)
+    }
+    networkMonitor.start(queue: .main)
 }
 
 /// The pass ended: tells iOS the launched tasks are done and schedules the next ones.

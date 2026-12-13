@@ -23,6 +23,7 @@ impl Decoder for Pictures {
                 width: Some(40),
                 height: Some(30),
                 duration_ms: None,
+                audio: false,
             }),
             MediaKind::Video => Err("Cannot Open".into()),
         }

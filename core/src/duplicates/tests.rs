@@ -423,3 +423,17 @@ fn a_png_and_a_jpeg_of_one_picture_at_one_size_are_copies_and_a_retouch_is_not()
     let retouched = Signature::Image(retouched);
     assert!(!same_file_picture((&a, &png), (&b, &retouched), threshold));
 }
+
+#[test]
+fn clips_are_sampled_at_even_moments_and_lengths_match_within_two_percent() {
+    assert_eq!(clip_moments(8.0, 3), vec![2.0, 4.0, 6.0]);
+    assert_eq!(
+        clip_moments(0.0, 3),
+        vec![1.0],
+        "an unknown length is sampled 1 s in"
+    );
+    assert_eq!(clip_moments(8.0, 0), vec![4.0]);
+    assert!(close_durations(10_000, 9_800));
+    assert!(close_durations(9_800, 10_000));
+    assert!(!close_durations(10_000, 9_700));
+}

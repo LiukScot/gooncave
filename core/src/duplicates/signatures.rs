@@ -160,15 +160,57 @@ pub(super) fn same_picture(a: &Signature, b: &Signature, threshold: f64) -> bool
 pub(super) fn same_rescaled_picture(a: &Signature, b: &Signature) -> bool {
     match (a, b) {
         (Signature::Image(a), Signature::Image(b)) => gallery_matches::same_picture(a, b),
-        (Signature::Video(a), Signature::Video(b)) => {
-            !a.is_empty()
-                && a.len() == b.len()
-                && a.iter()
-                    .zip(b)
-                    .all(|(x, y)| gallery_matches::same_picture(x, y))
-        }
+        (Signature::Video(a), Signature::Video(b)) => same_clip(a, b),
         _ => false,
     }
+}
+
+/// Whether the frames of two clips, taken at the same moments, show one clip at any size: as many
+/// frames, each one the same picture.
+pub(crate) fn same_clip(a: &[Vec<u8>], b: &[Vec<u8>]) -> bool {
+    !a.is_empty()
+        && a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| gallery_matches::same_picture(x, y))
+}
+
+/// Whether two durations, in any one unit, are those of one clip: within
+/// [`MAX_DURATION_DIFFERENCE`] of the longer one.
+pub(crate) fn close_durations(a: i64, b: i64) -> bool {
+    let (shorter, longer) = (a.min(b), a.max(b));
+    (longer - shorter) as f64 <= longer as f64 * MAX_DURATION_DIFFERENCE
+}
+
+/// The moments, in seconds, at which a clip of `seconds` is sampled: `count` points spread evenly
+/// inside it (¼, ½ and ¾ for three), or 1 s in when its length is unknown.
+pub(crate) fn clip_moments(seconds: f64, count: u32) -> Vec<f64> {
+    let count = count.max(1);
+    if seconds > 0.0 {
+        (1..=count)
+            .map(|i| seconds * f64::from(i) / f64::from(count + 1))
+            .collect()
+    } else {
+        vec![1.0]
+    }
+}
+
+/// `size`×`size` grayscale samples of a clip at each of `moments`. A moment past the last frame
+/// yields nothing; the others still stand for the clip. `kind` is how the file is read: a GIF is
+/// an image with frames.
+pub(crate) async fn clip_frames(
+    path: &Path,
+    kind: MediaKind,
+    moments: &[f64],
+    size: u32,
+) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    for moment in moments {
+        if let Ok(frame) = media::signature_frame(path, kind, size, Some(*moment)).await {
+            frames.push(frame);
+        }
+    }
+    frames
 }
 
 /// Sizes of one media type, each with its file count, joined while each shape is within
@@ -239,15 +281,12 @@ pub(super) fn near_duration_pairs(
         .filter_map(|(i, d)| d.filter(|d| *d > 0).map(|d| (d, i)))
         .collect();
     order.sort_unstable();
-    let close = |shorter: i64, longer: i64| {
-        (longer - shorter) as f64 <= longer as f64 * MAX_DURATION_DIFFERENCE
-    };
     let mut pairs = Vec::new();
     for offset in 1..order.len() {
         let mut any = false;
         for window in order.windows(offset + 1) {
             let ((shorter, a), (longer, b)) = (window[0], window[offset]);
-            if !close(shorter, longer) {
+            if !close_durations(shorter, longer) {
                 continue;
             }
             any = true;
@@ -359,24 +398,11 @@ pub(super) async fn build_signature(
                 .ok()
                 .and_then(|probe| probe.duration_ms)
                 .or(file.duration_ms);
-            let seconds = duration_ms.unwrap_or(0) as f64 / 1000.0;
-            let count = options.video_frames.max(1);
-            let stamps: Vec<f64> = if seconds > 0.0 {
-                (1..=count)
-                    .map(|i| seconds * f64::from(i) / f64::from(count + 1))
-                    .collect()
-            } else {
-                vec![1.0]
-            };
-            let mut frames = Vec::new();
-            for stamp in stamps {
-                // A stamp past the last frame yields nothing; the others still make a signature.
-                if let Ok(frame) =
-                    media::signature_frame(&path, MediaKind::Video, size, Some(stamp)).await
-                {
-                    frames.push(frame);
-                }
-            }
+            let moments = clip_moments(
+                duration_ms.unwrap_or(0) as f64 / 1000.0,
+                options.video_frames,
+            );
+            let frames = clip_frames(&path, MediaKind::Video, &moments, size).await;
             (!frames.is_empty()).then_some(Signature::Video(frames))
         }
     }

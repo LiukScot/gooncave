@@ -185,19 +185,27 @@ pub async fn probe(path: &Path, kind: MediaKind) -> Result<Probe> {
     if kind == MediaKind::Image && orientation(path) >= 5 {
         std::mem::swap(&mut width, &mut height);
     }
-    let duration_ms = match kind {
-        MediaKind::Image => None,
-        // The picture's own length: a longer sound track lengthens the file's, so two copies of
-        // one clip that differ only in their sound would take their frames at different moments.
-        MediaKind::Video => [&stream["duration"], &report["format"]["duration"]]
-            .into_iter()
-            .find_map(|duration| duration.as_str()?.parse::<f64>().ok())
-            .map(|seconds| (seconds * 1000.0).round() as i64),
-    };
+    // The picture's own length: a longer sound track lengthens the file's, so two copies of one
+    // clip that differ only in their sound would take their frames at different moments. A GIF's
+    // is the sum of its frame delays.
+    let duration_ms = (kind == MediaKind::Video || is_gif(path) || stream["codec_name"] == "gif")
+        .then(|| {
+            [&stream["duration"], &report["format"]["duration"]]
+                .into_iter()
+                .find_map(|duration| duration.as_str()?.parse::<f64>().ok())
+                // A GIF of one frame may say 0; a video keeps whatever it says, as it always has.
+                .filter(|seconds| *seconds > 0.0 || kind == MediaKind::Video)
+                .map(|seconds| (seconds * 1000.0).round() as i64)
+        })
+        .flatten();
+    let audio = report["streams"]
+        .as_array()
+        .is_some_and(|streams| streams.iter().any(|stream| stream["codec_type"] == "audio"));
     Ok(Probe {
         width,
         height,
         duration_ms,
+        audio,
     })
 }
 
