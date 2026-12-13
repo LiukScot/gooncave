@@ -385,6 +385,12 @@ pub(crate) fn normalize(site: &Site, p: &Value) -> Result<Value> {
  "rating":if e=="philomena"{Value::Null}else{fallback(&p["rating"],&p["safety"]).clone()},"md5":md5,"createdAt":timestamp(created),"uploader":uploader,"tags":tags(e,p)?,"sourceUrls":sources,
  "favCount":number(favs),"fileSize":number(size),"fileExt":if ext.is_null(){extension(&file)}else{ext.clone()},"parentId":parent(par)?,"hasChildren":boolean(children),"poolIds":pools,
  "favorited":fallback(fallback(&p["is_favorited"],&p["stats"]["is_favorited"]),&p["ownFavorite"]).as_bool(),"voted":fallback(fallback(&p["vote"],&p["stats"]["vote"]),&p["ownScore"]).as_i64().filter(|v|(-1..=1).contains(v))});
+    // The length of a video in seconds, where the site gives one.
+    post["duration"] = match e {
+        "e621" => number(&p["duration"]),
+        "danbooru" => number(&p["media_asset"]["duration"]),
+        _ => Value::Null,
+    };
     // Only where a search answer has the text: elsewhere its absence tells the app to ask for it.
     match e {
         "e621" => {

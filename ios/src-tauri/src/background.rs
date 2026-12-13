@@ -23,6 +23,7 @@ type Register = unsafe extern "C" fn(Launched, Signal, Signal, Signal, Log);
 type Finish = unsafe extern "C" fn(bool);
 type Begin = unsafe extern "C" fn(*const c_char, *const c_char);
 type Progress = unsafe extern "C" fn(u64, u64);
+type NetworkWatch = unsafe extern "C" fn(extern "C" fn(bool));
 
 const LIBRARY: &str = "Frameworks/libGoonCavePhotos.dylib";
 const POLL: Duration = Duration::from_secs(1);
@@ -55,11 +56,14 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
 /// Loads the Swift library and hands iOS the launch handlers of the background tasks. iOS
 /// requires this before the app finishes launching, so it runs before the window is built.
 pub fn register() {
+    // Until iOS says what the network is, videos and GIFs wait, as off Wi-Fi.
+    background::network_changed(false);
     let path = PathBuf::from(NSBundle::mainBundle().bundlePath().to_string()).join(LIBRARY);
     // SAFETY: the library is the one this app's build embeds; it only defines these functions.
     let loaded = unsafe {
         Library::new(&path).and_then(|library| {
             let register = *library.get::<Register>(b"gooncave_background_register\0")?;
+            let watch = *library.get::<NetworkWatch>(b"gooncave_network_watch\0")?;
             let swift = Swift {
                 finish: *library.get::<Finish>(b"gooncave_background_finish\0")?,
                 uploaded: *library
@@ -69,14 +73,18 @@ pub fn register() {
                 end: *library.get::<Finish>(b"gooncave_continued_end\0")?,
                 _library: library,
             };
-            Ok((register, swift))
+            Ok((register, watch, swift))
         })
     };
     match loaded {
-        Ok((register, swift)) => {
+        Ok((register, watch, swift)) => {
             if SWIFT.set(swift).is_ok() {
-                // SAFETY: `register` is the Swift function loaded above; the callbacks live forever.
-                unsafe { register(launched, expired, cancelled, left, log) };
+                // SAFETY: `register` and `watch` are the Swift functions loaded above; the
+                // callbacks live forever.
+                unsafe {
+                    register(launched, expired, cancelled, left, log);
+                    watch(network_changed);
+                }
                 eprintln!("[developer] Background tasks are registered");
             }
         }
@@ -110,6 +118,11 @@ async fn follow_manual_syncs(database: Database) {
         }
         unsafe { (swift.end)(true) };
     }
+}
+
+/// What iOS says about the network, for Keep the best quality.
+extern "C" fn network_changed(unmetered: bool) {
+    background::network_changed(unmetered);
 }
 
 /// A line of the Swift library for the app log.

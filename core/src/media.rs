@@ -14,9 +14,10 @@ mod frames;
 pub use frames::average_hash;
 mod probe;
 pub use probe::{content_matches, probe};
+mod sound;
 mod thumbnails;
 pub use thumbnails::thumbnail;
-pub(crate) use {frames::*, probe::*, thumbnails::*};
+pub(crate) use {frames::*, probe::*, sound::*, thumbnails::*};
 
 const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "avif",
@@ -137,7 +138,10 @@ pub fn is_strip(width: Option<i64>, height: Option<i64>) -> bool {
 pub struct Probe {
     pub width: Option<i64>,
     pub height: Option<i64>,
+    /// Videos and animated GIFs only.
     pub duration_ms: Option<i64>,
+    /// Whether the file has a sound track.
+    pub audio: bool,
 }
 
 #[cfg(test)]

@@ -126,9 +126,11 @@ pub(super) async fn enqueue(db: &Database, transfers: &dyn Transfers, sha: &str)
             .collect();
         headers.push(("user-agent".into(), USER_AGENT.into()));
         let provider = booru_favorites::provider(&site);
-        let destination = plan
-            .target
-            .with_file_name(format!(".favorite-{sha}.{}", plan.extension));
+        let destination = plan.target.with_file_name(format!(
+            "{}{sha}.{}",
+            crate::favorite_library::PART_PREFIX,
+            plan.extension
+        ));
         let key = format!("{FAVORITE_KEY}{sha}:{provider}:{remote_id}");
         hand_over(
             db,
