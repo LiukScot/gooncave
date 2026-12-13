@@ -125,8 +125,8 @@ pub(crate) fn move_file_data(c: &Connection, old: &str, new: &str) -> Result<boo
     // `?1` is the old hash, `?2` the new one; `n` is every copy of the new file.
     const OLD_IDS: &str = "(SELECT id FROM files WHERE sha256 = ?1)";
     let statements = [
-        "INSERT OR IGNORE INTO file_tags (file_id, tag, category, source, score, source_url, created_at, updated_at)
-         SELECT n.id, t.tag, t.category, t.source, t.score, t.source_url, t.created_at, t.updated_at
+        "INSERT OR IGNORE INTO file_tags (file_id, tag, canonical_tag, category, source, score, source_url, created_at, updated_at)
+         SELECT n.id, t.tag, t.canonical_tag, t.category, t.source, t.score, t.source_url, t.created_at, t.updated_at
          FROM file_tags t JOIN files o ON o.id = t.file_id AND o.sha256 = ?1 JOIN files n ON n.sha256 = ?2".to_owned(),
         "INSERT OR IGNORE INTO file_tag_suppressions (file_id, tag, created_at)
          SELECT n.id, s.tag, s.created_at
@@ -656,7 +656,8 @@ async fn upgrade(
     candidate: &Candidate,
     post: Value,
 ) -> Result<Outcome> {
-    let download = favorite_library::fetch(db, t, site, &candidate.remote_id, Some(post)).await?;
+    let download =
+        favorite_library::fetch_replacement(db, t, site, &candidate.remote_id, post).await?;
     let Some(remote) = measured(download.file(), download.extension()).await else {
         return Ok(Outcome::NotBetter);
     };

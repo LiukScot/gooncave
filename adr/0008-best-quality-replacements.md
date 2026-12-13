@@ -30,9 +30,13 @@ Accepted on 2026-12-07, for #678.
   checked as the same picture when their tags were copied). It downloads a
   post only when the site says its file has more pixels, or as many pixels
   as a lossless file or a larger file, and replaces the picture only when the
-  downloaded file is better and looks the same.
+  downloaded file is better and looks the same. The better file is always
+  downloaded, under a free name (`favorite-<site>-<post>-2.<ext>`, …) when the
+  library already has a file at the post's place, which is often the file
+  being replaced (`favorite_library::fetch_replacement`).
 - **Move the data, then trash the old file.** The rows keyed by the old file
-  move to the new one in one transaction (`best_quality::move_file_data`).
+  move to the new one in one transaction (`best_quality::move_file_data`),
+  tags with the canonical form search matches them by.
   Of two stars or two read marks, the later one stays. The old file goes to
   the trash, so the original can be restored for 14 days; with the trash off
   it is deleted at once, like any deleted file.

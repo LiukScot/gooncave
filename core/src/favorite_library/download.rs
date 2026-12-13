@@ -140,6 +140,37 @@ pub(crate) async fn fetch(
     post: Option<Value>,
 ) -> Result<Download> {
     let plan = plan(db, t, site, id, post).await?;
+    fetch_planned(db, t, site, id, plan).await
+}
+
+/// Downloads the post's file as a better copy of a library file. The library may hold a file at
+/// the post's place already, often the very file being replaced, so the copy gets a free name.
+pub(crate) async fn fetch_replacement(
+    db: &Database,
+    t: &Transport,
+    site: &Site,
+    id: &str,
+    post: Value,
+) -> Result<Download> {
+    let mut plan = plan(db, t, site, id, Some(post)).await?;
+    let mut n = 2;
+    while tokio::fs::try_exists(&plan.target).await? {
+        let name = format!("favorite-{}-{id}-{n}.{}", site_hash(site), plan.extension);
+        plan.target = db
+            .library()
+            .resolve_file(&plan.root, &plan.root.join(name))?;
+        n += 1;
+    }
+    fetch_planned(db, t, site, id, plan).await
+}
+
+async fn fetch_planned(
+    db: &Database,
+    t: &Transport,
+    site: &Site,
+    id: &str,
+    plan: Plan,
+) -> Result<Download> {
     let mut part = None;
     if !tokio::fs::try_exists(&plan.target).await? {
         let tmp = tempfile::Builder::new()

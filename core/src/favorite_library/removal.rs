@@ -48,7 +48,7 @@ pub(crate) async fn remove_local(db: &Database, site: &Site, id: &str) -> Result
     Ok(removed)
 }
 
-pub(super) fn site_hash(site: &Site) -> String {
+pub(crate) fn site_hash(site: &Site) -> String {
     Sha256::digest(site.id.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
