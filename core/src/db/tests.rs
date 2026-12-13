@@ -248,3 +248,31 @@ fn tags_from_far_fluffle_matches_are_removed_unless_a_trusted_match_backs_them()
     assert_eq!(tags("backed"), vec!["text", "undertale"]);
     assert_eq!(relations("backed"), 1);
 }
+
+#[test]
+fn favorites_compared_as_not_better_are_compared_again() {
+    let position = MIGRATIONS
+        .iter()
+        .position(|(name, _)| name.starts_with("0048_"))
+        .unwrap();
+    let mut connection = Connection::open_in_memory().unwrap();
+    migrate(&mut connection, &MIGRATIONS[..position]).unwrap();
+    // fav: a favorite recorded as not better; failed: a favorite with another outcome; found: a
+    // post found by tagging, not a favorite.
+    connection.execute_batch("
+            INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at) VALUES
+              ('u', 'E621', 'fav', '/a.png', '', ''), ('u', 'E621', 'failed', '/b.png', '', '');
+            INSERT INTO quality_checks (sha256, provider, remote_id, checked_at, outcome) VALUES
+              ('a', 'E621', 'fav', '', 'not-better'), ('b', 'E621', 'failed', '', 'failed'),
+              ('c', 'E621', 'found', '', 'not-better');
+        ").unwrap();
+    migrate(&mut connection, MIGRATIONS).unwrap();
+    let left: String = connection
+        .query_row(
+            "SELECT group_concat(remote_id, ', ') FROM (SELECT remote_id FROM quality_checks ORDER BY remote_id)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, "failed, found");
+}

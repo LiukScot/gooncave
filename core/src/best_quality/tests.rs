@@ -144,9 +144,9 @@ async fn found_on_fixture(db: &Database, site: &Site, id: &str, post: &str) {
     );
     db.call(move |c| {
         c.execute(
-            &format!("INSERT OR IGNORE INTO file_tags (file_id, tag, category, source, source_url, created_at, updated_at)
-             VALUES (?1, 'found_' || ?3, 'general', ?4, ?2, {NOW}, {NOW}),
-                    (?1, 'my_tag', 'general', 'MANUAL', NULL, {NOW}, {NOW})"),
+            &format!("INSERT OR IGNORE INTO file_tags (file_id, tag, canonical_tag, category, source, source_url, created_at, updated_at)
+             VALUES (?1, 'found_' || ?3, 'found_' || ?3, 'general', ?4, ?2, {NOW}, {NOW}),
+                    (?1, 'my_tag', 'my_tag', 'general', 'MANUAL', NULL, {NOW}, {NOW})"),
             params![id, url, post, source],
         )?;
         c.execute(
@@ -198,12 +198,12 @@ async fn trashed(db: &Database, sha: &str) -> bool {
     .unwrap()
 }
 
-/// The tags and the star of the copies of `sha`.
+/// The tags of the copies of `sha`, as search finds them, and their star.
 async fn kept(db: &Database, sha: &str) -> (Vec<String>, Option<i64>) {
     let sha = sha.to_owned();
     db.call(move |c| {
         let mut s = c.prepare(
-            "SELECT DISTINCT t.tag FROM file_tags t JOIN files f ON f.id = t.file_id WHERE f.sha256 = ?1 ORDER BY t.tag",
+            "SELECT DISTINCT t.canonical_tag FROM file_tags t JOIN files f ON f.id = t.file_id WHERE f.sha256 = ?1 ORDER BY t.canonical_tag",
         )?;
         let tags = s
             .query_map([&sha], |r| r.get(0))?
@@ -579,7 +579,7 @@ async fn data_that_reaches_a_replaced_file_late_moves_to_the_new_one() {
             params![old_id, new_id, OWNER_ID],
         )?;
         c.execute(
-            &format!("INSERT INTO file_tags (file_id, tag, category, source, created_at, updated_at) VALUES (?1, 'late', 'general', 'MANUAL', {NOW}, {NOW})"),
+            &format!("INSERT INTO file_tags (file_id, tag, canonical_tag, category, source, created_at, updated_at) VALUES (?1, 'late', 'late', 'general', 'MANUAL', {NOW}, {NOW})"),
             [&old_id],
         )?;
         Ok(())
@@ -615,7 +615,7 @@ async fn data_that_reaches_a_replaced_file_late_moves_to_the_new_one() {
     db.call(move |c| {
         c.execute("DELETE FROM trash WHERE sha256 = ?1", [&old])?;
         c.execute(
-            &format!("INSERT INTO file_tags (file_id, tag, category, source, created_at, updated_at) VALUES (?1, 'restored', 'general', 'MANUAL', {NOW}, {NOW})"),
+            &format!("INSERT INTO file_tags (file_id, tag, canonical_tag, category, source, created_at, updated_at) VALUES (?1, 'restored', 'restored', 'general', 'MANUAL', {NOW}, {NOW})"),
             [&old_id],
         )?;
         Ok(())
@@ -886,6 +886,54 @@ async fn the_favorites_sync_decides_which_favorites_are_downloaded_and_sees_a_re
     assert_eq!(check(&db, &transport()).await.unwrap(), 1);
     assert_eq!(downloads.load(Ordering::Relaxed), 1);
     assert!(trashed(&db, &saved_sha).await);
+}
+
+#[tokio::test]
+async fn a_favorite_saved_from_its_post_is_replaced_when_the_site_replaces_the_file() {
+    if !allows_local_sites("best_quality::tests::a_favorite_saved_from_its_post_is_replaced_when_the_site_replaces_the_file") {
+        return;
+    }
+    let (dir, db) = open_on().await;
+    let root = db.library().root.clone();
+    picture(&dir.path().join("large.png"), "testsrc=s=320x240", &[]);
+    let (site, downloads) = site(
+        &db,
+        HashMap::from([(
+            "1",
+            Post {
+                bytes: std::fs::read(dir.path().join("large.png")).unwrap(),
+                width: 320,
+                height: 240,
+                ext: "png",
+                duration: None,
+                size: None,
+            },
+        )]),
+    )
+    .await;
+    // The name GoonCave gives a favorite of the post, which is also where the better copy would go.
+    let name = format!("favorite-{}-1.png", favorite_library::site_hash(&site));
+    picture(&root.join(&name), "testsrc=s=320x240,scale=160:120", &[]);
+    library::scan(&db).await.unwrap();
+    let (saved_id, saved_sha) = file(&db, &name).await;
+    db.call(move |c| {
+        c.execute(
+            &format!("INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at)
+             SELECT ?1, 'fixture', '1', path, {NOW}, {NOW} FROM files WHERE id = ?2"),
+            params![OWNER_ID, saved_id],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(check(&db, &transport()).await.unwrap(), 1);
+    assert_eq!(downloads.load(Ordering::Relaxed), 1);
+    assert!(trashed(&db, &saved_sha).await);
+    assert!(
+        root.join(&name).exists(),
+        "the old file stays until the trash empties"
+    );
 }
 
 #[tokio::test]
