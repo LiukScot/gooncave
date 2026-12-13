@@ -1656,3 +1656,23 @@ async fn videos_waiting_for_wifi_do_not_hold_back_the_pictures_behind_them() {
     );
     assert!(live_state().lock().unwrap().waiting_wifi);
 }
+
+#[tokio::test]
+async fn a_file_s_favorites_are_looked_up_by_its_path() {
+    let (_dir, db) = open();
+    let plan = db
+        .call(|c| {
+            let mut s = c.prepare(&format!("EXPLAIN QUERY PLAN {FAVORITES}"))?;
+            let rows = s
+                .query_map(params![OWNER_ID, "a.png"], |r| r.get::<_, String>(3))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows.join("; "))
+        })
+        .await
+        .unwrap();
+    // Reading the owner's whole favorites index per file held the database for most of a minute.
+    assert!(
+        plan.contains("USING INDEX idx_favorite_items_file_path"),
+        "{plan}"
+    );
+}
