@@ -218,7 +218,7 @@ test('a lock read late does not lock again an app the person just unlocked', asy
     (window as unknown as { gooncaveLock: Lock }).gooncaveLock.stateFails = false;
   });
   await awayFor(page, 1);
-  await expect(page.getByRole('checkbox', { name: 'Code' })).toBeChecked();
+  await expect(page.getByRole('switch', { name: 'Code' })).toBeChecked();
   await expect(lock).toBeHidden();
 });
 
@@ -230,7 +230,7 @@ test('keys typed on the lock do not reach the code sheet under it', async ({ pag
   await page.keyboard.type('1234');
   await page.keyboard.press('Enter');
   await expect(lock).toBeHidden();
-  await page.getByRole('checkbox', { name: 'Code' }).click();
+  await page.getByRole('switch', { name: 'Code' }).click();
   const off = page.getByRole('dialog', { name: 'Turn off the code' });
   await expect(off).toBeVisible();
   await off.getByRole('button', { name: 'Cancel' }).focus();
@@ -248,7 +248,7 @@ test('keys typed on the lock do not reach the code sheet under it', async ({ pag
 test('Extra leaves Face ID off and says why when Face ID fails while turning it on', async ({ page }) => {
   await iphone(page, {});
   await page.goto('/app/settings/extra');
-  const face = page.getByRole('checkbox', { name: 'Face ID' });
+  const face = page.getByRole('switch', { name: 'Face ID' });
   // click, not check: check() insists the box ends up ticked, and here it must not.
   await face.click();
   await expect(page.getByRole('alert')).toHaveText('Face ID did not work, so it stays off.');
@@ -259,11 +259,11 @@ test('Extra leaves Face ID off and says why when Face ID fails while turning it 
 test('Extra turns Face ID on alone after Face ID works, and off only after Face ID', async ({ page }) => {
   await iphone(page, { faceWorks: true });
   await page.goto('/app/settings/extra');
-  const face = page.getByRole('checkbox', { name: 'Face ID' });
+  const face = page.getByRole('switch', { name: 'Face ID' });
   await face.check();
   await expect(face).toBeChecked();
   expect(await lockState(page)).toMatchObject({ face: true, code: null, biometricAsks: 1 });
-  await expect(page.getByRole('checkbox', { name: 'Code' })).not.toBeChecked();
+  await expect(page.getByRole('switch', { name: 'Code' })).not.toBeChecked();
 
   await face.click();
   await page.getByRole('button', { name: 'Unlock with Face ID' }).click();
@@ -274,7 +274,7 @@ test('Extra turns Face ID on alone after Face ID works, and off only after Face 
 test('Extra turns the code on with a repeated code and off only after the code', async ({ page }) => {
   await iphone(page, {});
   await page.goto('/app/settings/extra');
-  const toggle = page.getByRole('checkbox', { name: 'Code' });
+  const toggle = page.getByRole('switch', { name: 'Code' });
   await toggle.click();
   const sheet = page.getByRole('dialog', { name: 'Choose a code' });
   await enterCode(sheet, '5678');
@@ -309,12 +309,12 @@ test('Extra turns the code on with a repeated code and off only after the code',
 test('Cancel closes the code sheet and changes nothing', async ({ page }) => {
   await iphone(page, {});
   await page.goto('/app/settings/extra');
-  await page.getByRole('checkbox', { name: 'Code' }).click();
+  await page.getByRole('switch', { name: 'Code' }).click();
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await page.getByRole('checkbox', { name: 'Code' }).click();
+  await page.getByRole('switch', { name: 'Code' }).click();
   await page.getByRole('button', { name: 'Cancel' }).press('Enter');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByRole('checkbox', { name: 'Code' })).not.toBeChecked();
+  await expect(page.getByRole('switch', { name: 'Code' })).not.toBeChecked();
   await expect(page.locator('#root')).toHaveJSProperty('inert', false);
 });
