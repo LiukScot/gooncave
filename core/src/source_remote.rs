@@ -16,13 +16,44 @@ pub(crate) const SAUCE_DAILY_LIMIT: &str =
     "SauceNAO's daily search limit is reached. Try again later.";
 pub(crate) const SAUCE_SHORT_LIMIT: &str =
     "SauceNAO allows only a few searches every 30 seconds. Wait a moment, then try again.";
+pub(crate) const UNREACHABLE: &str =
+    "Image search could not be reached. Check your connection and try again.";
+pub(crate) const OFFLINE: &str = "Image search is offline or under maintenance. Try again later.";
+
+/// The searches SauceNAO says are left in its 30-second window (`short`) and in its day (`long`).
+/// Fluffle reports none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Quota {
+    pub short: Option<i64>,
+    pub long: Option<i64>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Answer {
+    pub matches: Vec<Match>,
+    pub quota: Quota,
+}
+
+fn quota(header: &serde_json::Value) -> Quota {
+    let left = |name: &str| {
+        let value = &header[name];
+        value
+            .as_i64()
+            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+            .filter(|left| *left >= 0)
+    };
+    Quota {
+        short: left("short_remaining"),
+        long: left("long_remaining"),
+    }
+}
 
 pub(crate) async fn search(
     transport: &Transport,
     provider: &str,
     key: Option<&str>,
     image: Vec<u8>,
-) -> Result<Vec<Match>> {
+) -> Result<Answer> {
     let address = match provider {
         "SAUCENAO" => SAUCENAO,
         "FLUFFLE" => FLUFFLE,
@@ -44,7 +75,7 @@ pub(crate) async fn upload(
     provider: &str,
     key: Option<&str>,
     image: Vec<u8>,
-) -> Result<Vec<Match>> {
+) -> Result<Answer> {
     if image.is_empty() || image.len() > 2 * 1024 * 1024 {
         return Err(Error::Invalid(
             "Image search needs a prepared image smaller than 2 MiB.".into(),
@@ -79,11 +110,7 @@ pub(crate) async fn upload(
         .multipart(form)
         .send()
         .await
-        .map_err(|_| {
-            booru_http::remote(
-                "Image search could not be reached. Check your connection and try again.",
-            )
-        })?;
+        .map_err(|_| booru_http::remote(UNREACHABLE))?;
     if response.status().as_u16() == 429 && provider == "SAUCENAO" {
         // SauceNAO names the exhausted window in the message and sends no reset time.
         let body = read(response).await.unwrap_or_default();
@@ -104,9 +131,7 @@ pub(crate) async fn upload(
             }
             429 => REQUEST_LIMIT,
             400 | 415 | 422 => "Image search could not read this image. Try another file.",
-            502..=504 | 520..=530 => {
-                "Image search is offline or under maintenance. Try again later."
-            }
+            502..=504 | 520..=530 => OFFLINE,
             _ => "Image search could not finish. Try again later.",
         }));
     }
@@ -119,7 +144,10 @@ pub(crate) async fn upload(
             "SauceNAO could not search this image. Check your API key or try again later.",
         ));
     }
-    source_matches::parse(provider, &value)
+    Ok(Answer {
+        matches: source_matches::parse(provider, &value)?,
+        quota: quota(&value["header"]),
+    })
 }
 
 async fn read(mut response: reqwest::Response) -> Result<Vec<u8>> {

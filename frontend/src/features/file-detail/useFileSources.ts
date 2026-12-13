@@ -6,6 +6,7 @@ import type { FetchState, ProviderMeta } from './fileDetailTypes';
 import { buildProviderHighlights, canonicalizeSourceKey } from './sections';
 
 import { api, type ProviderRun, type SourceSettings } from '@/api';
+import { useExtraSettings } from '@/hooks/settings';
 import { queryKeys } from '@/lib/query-keys';
 import { logDeveloper } from '@/lib/windowErrorLog';
 
@@ -24,9 +25,11 @@ export function useFileSources(
 ) {
   const queryClient = useQueryClient();
   const [scan, setScan] = useState<(FetchState & { fileId: string }) | null>(null);
+  // A queued file's place costs the core a read of the whole queue: only Debug info shows it.
+  const { debugInfo } = useExtraSettings();
   const providersQuery = useQuery({
-    queryKey: queryKeys.files.providers(fileId ?? ''),
-    queryFn: () => api.getProviders(fileId as string),
+    queryKey: [...queryKeys.files.providers(fileId ?? ''), debugInfo],
+    queryFn: () => api.getProviders(fileId as string, debugInfo),
     enabled: Boolean(fileId)
   });
   const providersError = providersQuery.error;

@@ -1,4 +1,6 @@
 use super::*;
+use axum::{routing::get, Json};
+use serde_json::json;
 use std::io::Write;
 fn export(dir: &Path, name: &str, text: &str) {
     let file = std::fs::File::create(dir.join(format!("{name}.csv.gz"))).unwrap();
@@ -280,4 +282,57 @@ fn categories_follow_each_site_s_codes() {
     assert_eq!(category("7", false), None);
     assert_eq!(category("8", true), Some("lore"));
     assert_eq!(category("9", true), None);
+}
+
+#[test]
+fn waits_longer_after_each_failure_in_a_row_up_to_a_day() {
+    let waits: Vec<i64> = (0..8).map(retry_delay).collect();
+    assert_eq!(
+        waits,
+        [300, 300, 900, 3600, 21600, 86400, 86400, 86400],
+        "no failure and the first failure wait 5 minutes, then 15 minutes, 1 hour, 6 hours, then a day"
+    );
+}
+
+#[test]
+fn counts_failures_in_a_row_until_an_import_succeeds() {
+    let mut c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE tag_db_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .unwrap();
+    assert_eq!(record_failure(&mut c).unwrap(), 1);
+    assert_eq!(record_failure(&mut c).unwrap(), 2);
+    assert_eq!(meta(&c, "state").unwrap().as_deref(), Some("failed"));
+    assert_eq!(failures(&c).unwrap(), 2);
+    c.execute(
+        "DELETE FROM tag_db_meta WHERE key IN ('failures','error')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(record_failure(&mut c).unwrap(), 1);
+}
+
+#[test]
+fn a_restart_queues_an_interrupted_import_and_a_failed_one_after_five_minutes() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE tag_db_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .unwrap();
+    let state = |state: &str, minutes_ago: i64| {
+        set_meta(&c, "state", state).unwrap();
+        c.execute(
+            "INSERT INTO tag_db_meta (key,value) VALUES ('attempted_at',datetime('now',?1))
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [format!("-{minutes_ago} minutes")],
+        )
+        .unwrap();
+        resume(&c).unwrap();
+        meta(&c, "state").unwrap().unwrap()
+    };
+    assert_eq!(state("running", 0), "queued");
+    assert_eq!(state("failed", 6), "queued");
+    assert_eq!(
+        state("failed", 1),
+        "failed",
+        "a failure that just happened waits for its turn"
+    );
+    assert_eq!(state("ready", 60), "ready");
 }

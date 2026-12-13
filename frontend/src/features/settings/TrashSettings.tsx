@@ -3,6 +3,7 @@ import { Trash2 } from 'lucide-react';
 
 import { API_BASE, api } from '@/api';
 import { useConfirm } from '@/components/confirm-dialog';
+import { Switch } from '@/components/ui/switch';
 import { basenameFromPath } from '@/lib/format';
 import { queryKeys } from '@/lib/query-keys';
 import { useErrorToast } from '@/lib/useErrorToast';
@@ -43,7 +44,7 @@ export function TrashToggle() {
             </span>
           ) : null}
         </span>
-        <input className="form-check-input shrink-0" type="checkbox" id="extra-trash" name="trash"
+        <Switch className="shrink-0" id="extra-trash" name="trash"
           checked={settings.data?.enabled ?? true} disabled={!settings.data || update.isPending}
           onChange={() => settings.data && update.mutate(!settings.data.enabled)} />
     </div>

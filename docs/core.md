@@ -230,7 +230,6 @@ allowlist is enabled.
 | `POST /read-marks`, `DELETE /read-marks?scope=` | Scope `file`, `post` or `opened` (a file opened in the Library); 1–500 keys of 1–256 characters. For `post`, optional `posts` maps a key to the post Explore showed; the core keeps its own fields (no tags), and a copy that is not that post is left out of History |
 | `GET /read-marks/history?sites=&cursor=&limit=` | Read posts that have a saved copy and files opened in the Library (`siteId` `library`), newest first: `{posts, nextCursor}`; `limit` 1–100, default 40; posts of deleted sites are skipped |
 | `GET /tags/suggest` | `{ suggestions: [{ tag, files }] }`; normalised `q`, `limit` 1–50 (default 10), `scope=library` or `vocabulary`. Library suggestions count active files, exclude removed tags and rank prefix matches first |
-| `GET/POST /tags/database` | Import state, previous successful import time and recovery message; POST queues a background refresh |
 | `GET/POST /booru-sites`, `PUT/DELETE /booru-sites/{id}` | Manage up to 32 public sites; responses expose only whether API keys and sessions are saved. `DELETE` also removes the library posts linked to the site; `?downloaded=keep` (default) keeps files downloaded on this device, `?downloaded=delete` deletes them |
 | `GET /booru-sites/{id}/removal` | `{onlineOnly, downloaded}`: posts removing the site deletes without asking, and posts downloaded on this device; HTTP 404 for an unknown site |
 | `GET /booru-sites/engines`, `POST /booru-sites/detect` | Nine engines and suggested addresses; detect known addresses or probe public APIs |
@@ -277,9 +276,13 @@ than replaced silently. Request bodies are limited to 64 KiB, except uploads and
 ## Tag vocabulary and search
 
 The first tag starts the public vocabulary import in the background. Later
-imports run when the saved vocabulary is at least seven days old. Settings →
-Blacklist shows its state and offers a download/retry button. A failed import
-retries after one hour; the button queues an earlier attempt. Closing the app
+imports run when the saved vocabulary is at least seven days old. The app shows
+no vocabulary setting. After a failed import the next attempt waits 5 minutes,
+then 15 minutes, 1 hour, 6 hours and then a day for each further failure in a
+row; a successful import resets the count. Opening the app retries a failed
+import at once when the last attempt is at least 5 minutes old. Each failure
+writes a `[developer]` line with the count and the next wait to the log on
+Settings → Report issue. Closing the app
 cancels downloads; an interrupted import is retried on the next start.
 
 The core streams the e621 gzip CSV exports to temporary files, builds a
@@ -552,26 +555,40 @@ fixture tests; they require the owner's account and permission for remote writes
 
 ## File sources
 
-Settings → File sources selects which sites appear on local files and which
-sites the scanner should find automatically. Automatic search starts only after
+Settings → File sources selects, per site, whether its matches are listed in a
+file's Sources (Show) and whether automatic search looks for it (Target): a
+file is done once it has tags from a target site. Automatic search starts only after
 at least one target is selected. It sends a small PNG preview to Fluffle and,
 when an API key is saved, SauceNAO. The key is never included in URLs or
 diagnostics, and providers receive no local paths. Requests are serialized and
 cancelled when the core closes.
 
-Automatic search runs one search every 10 seconds and tracks each provider per
-file. SauceNAO searches a file only after Fluffle has, so its quota goes to files
-Fluffle could not match. Each provider retries missing targets daily for up to a
-week. Files already tagged with a selected source are skipped. Manual searches remain available afterwards. When a
-provider reports its request limit, automatic searches with that provider stop
-and the search that hit the limit does not count. SauceNAO sends no reset time,
-so the core waits 30 seconds after its 30-second limit and checks again every
-hour after any other limit. A restart of the server clears the wait. The
-scheduler, the Sources window and the counts in Settings share these rules.
+Automatic search runs a round each second: one search with each provider that
+is not paused, on the first file of its queue, and a check every 10 seconds
+when nothing is due (ADR 0009). Each provider's queue holds files in their first
+week, newest first, then files searched again. SauceNAO searches a file only
+after Fluffle has, so its quota goes to files Fluffle could not match. Each
+provider searches a file daily for a week, then 1, 2 and 4 weeks after its last
+search and every 90 days after that. SauceNAO searches files again only while
+more than 20 searches of its day are left. `POST /sources/search-again` makes
+every file last searched before now due at once, after the new files. Files
+already tagged with a selected source are skipped. Manual searches remain
+available. The first search of a video uses its first frame, later ones an
+interior frame. SauceNAO answers say how many searches are left: with none left
+in its 30-second window automatic SauceNAO searches wait 30 seconds, with none
+left in the day an hour. A refusal for a request limit pauses the same way; a
+provider that cannot be reached or is offline pauses for 30 seconds. Neither
+search counts. A count of searches left older than a day is ignored. Pauses are saved and survive a restart. The
+scheduler, the Sources window, the counts in Settings and the iPhone background
+window share these rules (`source_jobs::schedule::queue`).
 `GET /files/{id}/providers` also returns `nextSearch`: when the next automatic
-search of the file is due, or why none is planned. A search that is due still
-waits its turn behind older files. `GET /sources` counts the files with a
-target, those with no search left (`failed`) and the rest (`pending`).
+search of the file is due, or why none is planned; with `?ahead=true`, a file
+due now also gets how many files its provider searches first, which the detail
+view asks for only with Debug info on. `GET /sources` counts the files with a
+target, those that found one (`matched`), those whose first week found none
+(`failed`), the rest (`pending`) and those due now (`queued`).
+`PUT /sources/settings` answers with the saved settings only; the screen reads
+the counts again afterwards.
 SauceNAO matches require at least 90% similarity; Fluffle accepts exact matches
 because its distance is relative to the other returned candidates. Before its
 tags are copied, a still picture without see-through parts is compared with the

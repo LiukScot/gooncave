@@ -47,7 +47,7 @@ white ink on a dark fill, because the picture is behind them, not the page.
 ## Components
 
 Use the shared classes (`.btn`, `.btn-group`, `.list-group-segmented`,
-`.form-control`, `.form-switch`, `.confirm-menu`, `.file-detail-overlay-btn`,
+`.form-control`, `Switch`, `.confirm-menu`, `.file-detail-overlay-btn`,
 `.explore-action-btn`) and a new feature inherits the look.
 
 | Component (class) | Look |
@@ -59,7 +59,7 @@ Use the shared classes (`.btn`, `.btn-group`, `.list-group-segmented`,
 | List (`.list-group-segmented`) | Separate rows with tight inner corners |
 | Panel (`.appearance-group`, `.rounded.border.border-secondary`) | Filled with `--section`, no outline |
 | Input (`.form-control`, `.form-select`) | Pill, tonal fill |
-| Switch (`.form-switch`) | 52×32 track, handle 16 / 24 / 28 px |
+| Switch (`Switch` in `components/ui/switch.tsx`, `role="switch"`) | 52×32 track, handle 16 / 24 / 28 px. Every on/off choice uses it; the app has no square checkboxes |
 | Side menu (`.app-menu`, `.app-menu-drawer`) | Column of views; the open one takes the accent fill. Stays showing from 1024 px, slides in below it, follows the finger, and pushes the page aside by its own width. On a phone the pushed page's corners curve like the screen's |
 | Lens (`.search-lens`) and panel (`.search-panel`) | The only control over the page, in the accent colour. The order always has a chip under the title, without a remove button at its default. The lens counts the filters that can be removed; opens a sheet from the bottom, or a panel over the lens from 1024 px |
 | Page title (`.page-title`) | Large display font with the view icon |

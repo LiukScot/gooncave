@@ -17,7 +17,7 @@ async fn uploads_png_and_credentials_in_body_not_url() {
                     let content=field.bytes().await.unwrap();
                     fields.lock().await.push((name,filename,content.to_vec()));
                 }
-                Json(json!({"header":{"status":0},"results":[{"header":{"similarity":"96"},"data":{"e621_id":7}}]}))
+                Json(json!({"header":{"status":0,"short_remaining":3,"long_remaining":"99"},"results":[{"header":{"similarity":"96"},"data":{"e621_id":7}}]}))
             }
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -37,7 +37,15 @@ async fn uploads_png_and_credentials_in_body_not_url() {
     )
     .await
     .unwrap();
-    assert_eq!(result[0].url, "https://e621.net/posts/7");
+    assert_eq!(result.matches[0].url, "https://e621.net/posts/7");
+    assert_eq!(
+        result.quota,
+        Quota {
+            short: Some(3),
+            long: Some(99)
+        },
+        "SauceNAO's quota is read from the answer, as a number or as text"
+    );
     let fields = fields.lock().await;
     assert!(fields
         .iter()

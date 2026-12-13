@@ -25,20 +25,25 @@ pub(super) async fn recover_interrupted(db: &Database) -> Result<()> {
 }
 
 pub(crate) async fn watch(db: Database) {
-    // A restart clears the pauses, also on the iPhone, where the database outlives the server.
-    db.sources.paused().clear();
+    restore_pauses(&db).await;
     if let Err(error) = recover_interrupted(&db).await {
         eprintln!("Cannot recover image searches: {error}");
     }
-    let mut timer = tokio::time::interval(Duration::from_secs(10));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut restore = Some((String::new(), String::new()));
     loop {
-        timer.tick().await;
         restore_next(&db, &mut restore).await;
-        tick(&db, &Transport::default(), None).await;
+        let started = tokio::time::Instant::now();
+        let searched = tick(&db, &Transport::default(), None).await;
+        // A Fluffle search takes about a second; the gap keeps failing ones from repeating at once.
+        let wait = if searched { SEARCH_GAP } else { IDLE_CHECK };
+        tokio::time::sleep_until(started + wait).await;
     }
 }
+
+/// The shortest time between the starts of two rounds of searches.
+const SEARCH_GAP: Duration = Duration::from_secs(1);
+/// How often an empty queue is checked again for new files and ended pauses.
+const IDLE_CHECK: Duration = Duration::from_secs(10);
 
 /// Copies tags from the next file's saved Fluffle matches that gave none yet: matches saved before
 /// their picture was checked, or whose check could not download the preview. Each file is visited
@@ -77,51 +82,55 @@ pub(super) async fn restore_next(db: &Database, cursor: &mut Option<(String, Str
     }
 }
 
-/// Runs one automatic search: the oldest file for which a provider is [`due`].
-pub(super) async fn tick(db: &Database, transport: &Transport, endpoint: Option<&str>) {
-    let targets = db.call(|c| automatic_targets(c)).await;
-    let targets = match targets {
-        Ok(targets) => targets,
-        Err(error) => {
-            eprintln!("Cannot read source targets: {error}");
-            return;
+/// Runs one automatic search with each provider that can search now, on the first file of its
+/// queue ([`due_files`]). Returns whether any search ran.
+pub(super) async fn tick(db: &Database, transport: &Transport, endpoint: Option<&str>) -> bool {
+    let ready = ready(db).await;
+    let mut searched = false;
+    for (provider, wait) in usable_providers(db).await {
+        if !wait.is_zero() {
+            continue;
         }
-    };
-    if targets == json!([]) {
-        return;
-    }
-    let providers = usable_providers(db)
-        .await
-        .into_iter()
-        .filter(|(_, wait)| wait.is_zero())
-        .map(|(provider, _)| provider)
-        .collect::<Vec<_>>();
-    if providers.is_empty() {
-        return;
-    }
-    let next = db.read(move |c| {
-        Ok(c.query_row(&format!("SELECT f.id,p.value FROM files f JOIN library_folders folders ON folders.id=f.folder_id JOIN json_each(?3) p
-            WHERE folders.user_id=?1 AND f.location_type='LOCAL' AND NOT {FOUND} AND {} ORDER BY f.created_at,f.id,p.key LIMIT 1", due("p.value", "'now'")),
-            rusqlite::params![OWNER_ID,targets.to_string(),json!(providers).to_string(),limits()],
-            |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?)
-    }).await;
-    match next {
-        Ok(Some((id, provider))) => {
-            if let Err(error) = run_with(db, &id, &provider, transport, endpoint).await {
-                let error = error.to_string();
-                eprintln!("Automatic {provider} search: {error}");
-                if let Some(wait) = limit_wait(&error) {
-                    eprintln!(
-                        "Automatic {provider} searches paused for {} seconds.",
-                        wait.as_secs()
-                    );
-                    db.sources
-                        .paused()
-                        .insert(provider, tokio::time::Instant::now() + wait);
-                }
+        // Files searched again leave SauceNAO's last searches of the day to files added later.
+        let new_only = provider == "SAUCENAO" && keeps_reserve(*db.sources.sauce_quota());
+        let ready = ready.clone();
+        let next = db
+            .read(move |c| due_files(c, provider, &ready, new_only, 1))
+            .await;
+        let id = match next {
+            Ok(ids) => match ids.into_iter().next() {
+                Some(id) => id,
+                None => continue,
+            },
+            Err(error) => {
+                eprintln!("Cannot read image search queue: {error}");
+                break;
             }
+        };
+        searched = true;
+        if let Err(error) = run_with(db, &id, provider, transport, endpoint).await {
+            let error = error.to_string();
+            eprintln!("Automatic {provider} search: {error}");
+            if let Some(wait) = limit_wait(&error) {
+                pause(db, provider, wait).await;
+            }
+            continue;
         }
-        Ok(None) => {}
-        Err(error) => eprintln!("Cannot read image search queue: {error}"),
+        // The answer just saved says what is left; a failed search says nothing about it.
+        let quota = *db.sources.sauce_quota();
+        if let Some(wait) = quota
+            .filter(|_| provider == "SAUCENAO")
+            .and_then(|(quota, _)| quota_wait(&quota))
+        {
+            pause(db, provider, wait).await;
+        }
     }
+    db.sources.busy.store(searched, Ordering::Relaxed);
+    searched
+}
+
+/// Whether the last round of automatic searches found a file, so a background window should stay
+/// open. A paused provider or an empty queue ends it.
+pub(crate) fn waiting(db: &Database) -> bool {
+    db.sources.busy.load(Ordering::Relaxed)
 }

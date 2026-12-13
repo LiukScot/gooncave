@@ -7,6 +7,8 @@ import { biometryName, CODE_MAX, CODE_MIN, LOCK_AFTER_MS, lockApi, useAppLockSto
 import { CodePad, CodeSheet } from './CodeSheet';
 import { UnlockForm } from './UnlockForm';
 
+import { Switch } from '@/components/ui/switch';
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 function Failure({ error }: { error: string | null }) {
@@ -47,9 +49,8 @@ function LockRow({
           </label>
           <span className="block text-muted-foreground text-xs">{description}</span>
         </span>
-        <input
-          className="form-check-input shrink-0"
-          type="checkbox"
+        <Switch
+          className="shrink-0"
           id={id}
           name={id}
           checked={on}

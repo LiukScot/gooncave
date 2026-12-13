@@ -51,13 +51,17 @@ pub(super) fn bounded_tagging_image(bytes: Vec<u8>) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// A small picture of the file for image search. A video gives its first frame when `first`, which
+/// sites use for the post's preview, and otherwise a random interior frame.
 pub(crate) async fn source_image(
     path: &Path,
     kind: MediaKind,
     duration_ms: Option<i64>,
+    first: bool,
 ) -> Result<Vec<u8>> {
-    let seek = if kind == MediaKind::Video {
-        // Search different interior frames on retries; title screens often have no source match.
+    let seek = if kind == MediaKind::Video && !first {
+        // Later searches try different interior frames; a preview the provider has not indexed
+        // may still match one.
         let fraction = 0.1 + 0.8 * f64::from(uuid::Uuid::new_v4().as_bytes()[0]) / 255.0;
         duration_ms
             .filter(|duration| *duration > 0)

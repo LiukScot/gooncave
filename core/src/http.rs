@@ -274,7 +274,6 @@ fn routes(database: Database) -> Router {
         .merge(crate::cache::routes())
         .merge(crate::explore::routes())
         .merge(crate::tags::routes())
-        .merge(crate::tag_import::routes())
         .merge(crate::files::routes())
         .merge(crate::read_history::routes())
         .merge(crate::favorites::routes())

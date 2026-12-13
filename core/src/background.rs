@@ -47,8 +47,8 @@ pub fn network_changed(unmetered: bool) {
     crate::best_quality::network_changed(unmetered);
 }
 
-/// Whether tagging or moving originals still has work, which a long background window should
-/// let finish.
+/// Whether tagging, moving originals or an image search not held by a request limit still has
+/// work, which a long background window should let finish.
 pub async fn working(db: &Database) -> bool {
     let tagging = db.wd14.progress.lock().await["state"].clone();
     let originals = db
@@ -61,6 +61,7 @@ pub async fn working(db: &Database) -> bool {
         tagging.as_str(),
         Some("starting" | "downloading" | "loading" | "tagging")
     ) || matches!(originals.as_str(), Some("uploading" | "downloading"))
+        || crate::source_jobs::waiting(db)
 }
 
 /// Uploads the changes the WebDAV folder does not have yet, for when the app leaves the screen.

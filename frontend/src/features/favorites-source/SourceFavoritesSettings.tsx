@@ -4,6 +4,13 @@ import type { FetchState, progressSegments } from './sourceFavorites';
 import { canTargetSource } from './sourceLabels';
 
 import type { CredentialProvider, SourceProgress, SourceEntry } from '@/api';
+import { HelpPopover } from '@/components/HelpPopover';
+import { Switch } from '@/components/ui/switch';
+
+const SHOW_HELP = "Lists this site's matches in a file's Sources.";
+const TARGET_HELP = 'Searches each file until it has tags from this site, daily for a week, then after 1, 2 and 4 weeks and every 3 months.';
+const HITS_HELP = 'Files with tags from this site.';
+const count = (value: number) => new Intl.NumberFormat().format(value);
 
 export interface SourceFavoritesSettingsProps {
   sources: SourceEntry[];
@@ -26,6 +33,7 @@ export interface SourceFavoritesSettingsProps {
   toggleTargetSource: (key: string) => void;
   setAllDisplay: (value: boolean) => void;
   setAllTargets: (value: boolean) => void;
+  searchAgain: () => Promise<void>;
 
   logoutCredential: (provider: CredentialProvider) => Promise<void>;
   saveCredential: (provider: CredentialProvider) => Promise<void>;
@@ -57,6 +65,7 @@ export function SourceFavoritesSettings({
   toggleTargetSource,
   setAllDisplay,
   setAllTargets,
+  searchAgain,
   logoutCredential,
   saveCredential,
   updateCredentialInput,
@@ -66,11 +75,8 @@ export function SourceFavoritesSettings({
     <>
       <div className="col-12 settings-section settings-section-flat text-foreground">
         <p className="text-muted-foreground text-sm mb-4">
-          Pick which sources appear in the file view and which ones the scanner
-          should look for automatically. Targeted sources are retried daily for
-          up to a week or until a match is found.
-          {' '}Image searches send a small preview to Fluffle and, when configured,
-          SauceNAO.
+          GoonCave finds the post each file came from and copies its tags. Searches send a small
+          preview to Fluffle and, with a key, SauceNAO.
         </p>
         <div className="credential-grid mb-4">
           <div className="credential-col">
@@ -188,7 +194,7 @@ export function SourceFavoritesSettings({
               style={{ width: `${sourceProgressSegments.matched}%` }}
             />
             <div
-              className="source-progress-segment bg-danger"
+              className="source-progress-segment bg-destructive"
               style={{ width: `${sourceProgressSegments.failed}%` }}
             />
             <div
@@ -199,16 +205,33 @@ export function SourceFavoritesSettings({
           <div className="source-progress-legend text-muted-foreground text-sm mt-2">
             <span className="source-progress-legend-item">
               <span className="source-progress-dot bg-success" />
-              Target found ({sourceProgress.matched})
+              Target found ({count(sourceProgress.matched)})
             </span>
             <span className="source-progress-legend-item">
-              <span className="source-progress-dot bg-danger" />
-              Failed ({sourceProgress.failed})
+              <span className="source-progress-dot bg-destructive" />
+              None after a week ({count(sourceProgress.failed)})
             </span>
             <span className="source-progress-legend-item">
               <span className="source-progress-dot source-progress-dot-pending" />
-              Pending ({sourceProgress.pending})
+              In their first week ({count(sourceProgress.pending)})
             </span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
+            <p className="text-sm" role="status">
+              {targetSet.size === 0
+                ? 'Choose a Target below to start searching.'
+                : sourceProgress.queued > 0
+                  ? `${count(sourceProgress.queued)} ${sourceProgress.queued === 1 ? 'file' : 'files'} left to search now`
+                  : 'Nothing left to search now'}
+            </p>
+            <button
+              type="button"
+              className="btn btn-outline-light btn-sm"
+              disabled={sourceProgress.failed === 0 || sourceState.loading}
+              onClick={() => void searchAgain()}
+            >
+              Search again files without a source ({count(sourceProgress.failed)})
+            </button>
           </div>
           <hr className="source-progress-separator" />
         </div>
@@ -254,9 +277,15 @@ export function SourceFavoritesSettings({
                 <thead>
                   <tr>
                     <th>Source</th>
-                    <th className="text-center">Show</th>
-                    <th className="text-center">Target</th>
-                    <th className="text-right">Hits</th>
+                    <th className="text-center">
+                      <span className="inline-flex items-center gap-1">Show <HelpPopover text={SHOW_HELP} /></span>
+                    </th>
+                    <th className="text-center">
+                      <span className="inline-flex items-center gap-1">Target <HelpPopover text={TARGET_HELP} /></span>
+                    </th>
+                    <th className="text-right">
+                      <span className="inline-flex items-center gap-1">Hits <HelpPopover text={HITS_HELP} /></span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -267,18 +296,14 @@ export function SourceFavoritesSettings({
                       <tr key={source.key}>
                         <td>{source.label}</td>
                         <td className="text-center">
-                          <input
-                            type="checkbox"
-                            className="form-check-input"
+                          <Switch
                             checked={displayChecked}
                             aria-label={`Show ${source.label} tags`}
                             onChange={() => toggleDisplaySource(source.key)}
                           />
                         </td>
                         <td className="text-center">
-                          {canTargetSource(source.key) ? <input
-                            type="checkbox"
-                            className="form-check-input"
+                          {canTargetSource(source.key) ? <Switch
                             checked={targetChecked}
                             aria-label={`Find ${source.label} sources automatically`}
                             onChange={() => toggleTargetSource(source.key)}

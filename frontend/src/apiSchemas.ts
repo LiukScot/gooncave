@@ -391,11 +391,13 @@ export type SourceSettings = {
   displayInitialized?: boolean;
 };
 
+/** `failed`: files whose first week of searches found no source, which Search again queues. */
 export type SourceProgress = {
   total: number;
   matched: number;
   failed: number;
   pending: number;
+  queued: number;
 };
 
 export type CredentialProvider = 'E621' | 'DANBOORU' | 'SAUCENAO';
@@ -773,11 +775,12 @@ export type ProviderRun = {
 export type ProvidersResponse = { providers: ProviderRun[]; nextSearch: unknown };
 /**
  * What automatic search does next with a file: nothing with no Target (`off`), with the original
- * on another device (`away`), once a Target is found or after a week of searches (`expired`).
+ * on another device (`away`) or once a Target is found. `ahead` is the files searched before a
+ * queued one, sent only when asked for.
  */
 export const nextSearchSchema = z.discriminatedUnion('state', [
-  z.object({ state: z.literal('scheduled'), at: z.iso.datetime() }),
-  z.object({ state: z.enum(['running', 'off', 'found', 'away', 'expired']) })
+  z.object({ state: z.literal('scheduled'), at: z.iso.datetime(), ahead: z.number().int().nonnegative().optional() }),
+  z.object({ state: z.enum(['running', 'off', 'found', 'away']) })
 ]);
 export type NextSearch = z.infer<typeof nextSearchSchema>;
 export type ProviderRunResponse = { providerRun?: ProviderRun; error?: string };

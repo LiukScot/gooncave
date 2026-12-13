@@ -37,6 +37,9 @@ pub(super) async fn run_with(
             "Add your SauceNAO API key in Settings → File sources before searching.",
         ));
     }
+    let (lookup, name) = (file.id.clone(), provider.to_owned());
+    // The first search of a video uses its first frame, which sites use for the post's preview.
+    let first = db.read(move |c| never_searched(c, &lookup, &name)).await?;
     let snapshot = file.clone();
     let name = provider.to_owned();
     let run = db
@@ -60,7 +63,7 @@ pub(super) async fn run_with(
                 "This file changed. Wait for the library scan, then retry image search.".into(),
             ));
         }
-        let image = media::source_image(&path, kind, file.duration_ms).await?;
+        let image = media::source_image(&path, kind, file.duration_ms, first).await?;
         let after = tokio::fs::metadata(&path).await?;
         if after.len() != before.len() || after.modified()? != before.modified()? {
             return Err(Error::Remote(
@@ -87,7 +90,12 @@ pub(super) async fn run_with(
         _=cancellation.wait_for(|current|*current!=generation)=>Err(Error::Remote("Image search was cancelled. You can retry it.".into())),
     };
     let (matches, error) = match answer {
-        Ok(matches) => (matches, None),
+        Ok(answer) => {
+            if provider == "SAUCENAO" {
+                *db.sources.sauce_quota() = Some((answer.quota, tokio::time::Instant::now()));
+            }
+            (answer.matches, None)
+        }
         Err(error) => (Vec::new(), Some(error.to_string())),
     };
     let error = if provider == "SAUCENAO" && key(db).await? != credential {

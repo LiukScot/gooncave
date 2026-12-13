@@ -1,13 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { parseBlacklistInput } from './blacklist';
-import { TagDatabaseStatus } from './TagDatabaseStatus';
+import { ListGroup, ListItem, ListTextEditor, offerUndo, PILL_ROWS } from './EditableList';
 
+import { HelpPopover } from '@/components/HelpPopover';
+import { TagSearchInput } from '@/features/library/TagSearchInput';
 import { PanelMultiChoice } from '@/features/shell/SearchPanel';
 import {
   useBlacklistSettings,
   useUpdateBlacklistSettings
 } from '@/hooks/settings';
+import { useErrorToast } from '@/lib/useErrorToast';
 
 type BlacklistTarget = 'applyToExplore' | 'applyToSubscriptions' | 'applyToGallery';
 
@@ -29,62 +32,112 @@ const TARGETS: {
   }
 ];
 
+const HELP = 'Hides files and booru results with these tags, except a tag you search for. Paste a list split by spaces or commas.';
+
 export function BlacklistSettings() {
   const settings = useBlacklistSettings();
   const update = useUpdateBlacklistSettings();
-  const [draft, setDraft] = useState<string | null>(null);
-  const saved = settings.tags.join('\n');
+  useErrorToast(update.error);
+  const tags = settings.tags;
+  const [typed, setTyped] = useState('');
+  const added = parseBlacklistInput(typed).filter((tag) => !tags.includes(tag));
 
-  // Re-seeded only when the stored list itself changes — after a save, or
-  // after an edit made elsewhere. A refetch that returns the same list
-  // leaves whatever is being typed alone.
-  useEffect(() => {
-    setDraft(null);
-  }, [saved]);
+  const save = async (next: string[]) => {
+    try {
+      await update.mutateAsync({ tags: next });
+      return true;
+    } catch {
+      // The mutation error is shown as a toast (useErrorToast above).
+      return false;
+    }
+  };
 
-  const value = draft ?? saved;
-  const dirty = parseBlacklistInput(value).join('\n') !== saved;
-  const error = update.error?.message ?? null;
+  // A failure keeps the typed text.
+  const add = async () => {
+    if (added.length === 0) return;
+    if (await save([...tags, ...added])) setTyped('');
+  };
+
+  const remove = async (tag: string) => {
+    const before = tags;
+    if (!(await save(tags.filter((entry) => entry !== tag)))) return;
+    offerUndo(`“${tag}” is shown again`, () => save(before));
+  };
 
   const toggle = (key: BlacklistTarget) =>
     update.mutate({ [key]: !settings[key] });
 
   return (
     <div className="col-12">
-      <p className="text-muted-foreground text-xs mb-3">
-        One tag per line — spaces and commas split too, so a list copied from
-        a booru can be pasted straight in. A tag you search for explicitly
-        still shows, so the blacklist never leaves you with no results.
-      </p>
-
-      <label className="block font-medium mb-2" htmlFor="blacklist-tags">
-        Blacklisted tags
-      </label>
-      <textarea
-        className="form-control mb-2"
-        id="blacklist-tags"
-        name="blacklist-tags"
-        rows={8}
-        spellCheck={false}
-        value={value}
-        onChange={(event) => setDraft(event.target.value)}
-      />
-
-      <div className="flex items-center gap-3 mb-4">
-        <button
-          className="btn btn-primary btn-sm"
-          type="button"
-          onClick={() =>
-            update.mutate({ tags: parseBlacklistInput(value) })
-          }
-          disabled={update.isPending || !dirty}
+      <section className="settings-section">
+        <form
+          className="flex items-center gap-2 mb-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void add();
+          }}
         >
-          {update.isPending ? 'Saving…' : 'Save list'}
-        </button>
-        {dirty ? (
-          <span className="text-muted-foreground text-xs">Unsaved changes</span>
+          <label className="visually-hidden" htmlFor="blacklist-new-tag">
+            Tag to hide
+          </label>
+          <TagSearchInput
+            id="blacklist-new-tag"
+            scope="vocabulary"
+            placeholder="Tags to hide"
+            value={typed}
+            onChange={setTyped}
+            onClear={() => setTyped('')}
+            onSubmit={() => void add()}
+          />
+          <button
+            className="btn btn-primary btn-sm shrink-0"
+            type="submit"
+            disabled={added.length === 0 || update.isPending}
+          >
+            {typed.trim() && added.length === 0 ? 'Hidden' : 'Hide'}
+          </button>
+          <HelpPopover text={HELP} />
+        </form>
+
+        {tags.length ? (
+          <ListGroup
+            title="Hidden tags"
+            count={tags.length}
+            rows={PILL_ROWS}
+            className="subscription-pills"
+            text={
+              <ListTextEditor
+                id="blacklist-tags"
+                label="One tag per row"
+                saveLabel="Save list"
+                saved={tags}
+                saving={update.isPending}
+                parse={parseBlacklistInput}
+                onSave={save}
+              />
+            }
+          >
+            {tags.map((tag) => (
+              <ListItem
+                key={tag}
+                className="subscription-pill"
+                removeLabel={`Show ${tag} again`}
+                removeDisabled={update.isPending}
+                onRemove={() => void remove(tag)}
+                open={
+                  <span className="subscription-item-open">
+                    <span className="subscription-item-title">{tag}</span>
+                  </span>
+                }
+              />
+            ))}
+          </ListGroup>
+        ) : settings.loaded ? (
+          <p className="text-muted-foreground text-sm mb-3">
+            Nothing hidden yet. Type a tag above, or paste a list.
+          </p>
         ) : null}
-      </div>
+      </section>
 
       <section className="appearance-group">
         <h2 className="appearance-group-title">
@@ -99,12 +152,6 @@ export function BlacklistSettings() {
           }))}
         />
       </section>
-
-      <TagDatabaseStatus />
-
-      {error ? (
-        <div className="text-destructive text-sm mt-2">{error}</div>
-      ) : null}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import type { BooruCredentialSchema, BooruSite, TagRefreshProgress } from '@/api';
 import { HelpPopover } from '@/components/HelpPopover';
+import { Switch } from '@/components/ui/switch';
 import { BooruSiteCredentialForm } from '@/features/booru-sites/BooruSiteCredentialForm';
 import {
   SITE_SETTING_HELP_TEXT,
@@ -94,9 +95,7 @@ export function ConfiguredSiteCard({
             ↓
           </button>
           <div className="form-check form-switch favorites-site-switch favorites-site-switch--tight m-0">
-            <input
-              className="form-check-input"
-              type="checkbox"
+            <Switch
               id={`enabled-${site.id}`}
               checked={site.enabled}
               onChange={onToggleEnabled}
@@ -114,9 +113,7 @@ export function ConfiguredSiteCard({
           return (
             <div key={key} className="favorites-site-toggle-col">
               <div className="form-check form-switch favorites-site-switch">
-                <input
-                  className="form-check-input"
-                  type="checkbox"
+                <Switch
                   id={id}
                   checked={site[key]}
                   disabled={!settingAvailable(key, features)}

@@ -32,7 +32,7 @@ import {
   useFavoritesSyncStatus,
   useSyncFavorites
 } from '@/hooks/favorites';
-import { useSources, useUpdateSourceSettings } from '@/hooks/sources';
+import { useSearchSourcesAgain, useSources, useUpdateSourceSettings } from '@/hooks/sources';
 import { queryKeys } from '@/lib/query-keys';
 import { useSettingsUiStore } from '@/stores/settingsUiStore';
 
@@ -40,7 +40,8 @@ const emptySourceProgress: SourceProgress = {
   total: 0,
   matched: 0,
   failed: 0,
-  pending: 0
+  pending: 0,
+  queued: 0
 };
 
 export type SourceFavoritesControllerInput = {
@@ -63,6 +64,7 @@ export function useSourceFavoritesController(
   const sourcesQuery = useSources({ enabled: enabled && authUser?.capabilities?.sourceMatching !== false });
   const booruSitesQuery = useBooruSites({ enabled });
   const updateSourceSettingsMutation = useUpdateSourceSettings();
+  const searchAgainMutation = useSearchSourcesAgain();
 
 
   const syncFavoritesMutation = useSyncFavorites();
@@ -226,6 +228,9 @@ export function useSourceFavoritesController(
     void saveSourceSettings({ display: sourceSettings.display, targets: next });
   };
 
+  const searchAgain = (): Promise<void> =>
+    tracked(setSourceState, () => searchAgainMutation.mutateAsync());
+
   const runFavoritesSync = (deleteMissing: boolean): Promise<void> =>
     tracked(setFavoritesSyncState, () => syncFavoritesMutation.mutateAsync({ deleteMissing }));
 
@@ -288,6 +293,7 @@ export function useSourceFavoritesController(
     toggleTargetSource,
     setAllDisplay,
     setAllTargets,
+    searchAgain,
     logoutCredential,
     saveCredential,
     updateCredentialInput,

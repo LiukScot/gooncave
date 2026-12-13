@@ -1,6 +1,5 @@
 export const queryKeys = {
   device: ['device'] as const,
-  tagDatabase: ['tag-database'] as const,
   originals: ['originals'] as const,
   report: ['report'] as const,
   appUpdate: ['app-update'] as const,

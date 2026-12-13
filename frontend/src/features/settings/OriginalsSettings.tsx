@@ -5,6 +5,7 @@ import { useEffect } from 'react';
 import { api } from '@/api';
 import type { KeepPreview, Originals } from '@/api';
 import { useConfirm } from '@/components/confirm-dialog';
+import { Switch } from '@/components/ui/switch';
 import { formatBytes } from '@/lib/format';
 import { queryKeys } from '@/lib/query-keys';
 import { useErrorToast } from '@/lib/useErrorToast';
@@ -98,7 +99,7 @@ export function OriginalsSettings() {
               : 'Connect a WebDAV folder above first: the files go there.'}
           </span>
         </span>
-        <input className="form-check-input shrink-0" type="checkbox" id="originals-upload" name="originals-upload"
+        <Switch className="shrink-0" id="originals-upload" name="originals-upload"
           checked={value.upload} disabled={!value.folderConnected || update.isPending}
           onChange={() => update.mutate({ upload: !value.upload })} />
       </div>
@@ -113,7 +114,7 @@ export function OriginalsSettings() {
             {value.keepAll === value.defaultKeepAll ? null : ` Default here: ${value.defaultKeepAll ? 'on' : 'off'}.`}
           </span>
         </span>
-        <input className="form-check-input shrink-0" type="checkbox" id={KEEP_ALL_ID} name={KEEP_ALL_ID}
+        <Switch className="shrink-0" id={KEEP_ALL_ID} name={KEEP_ALL_ID}
           checked={value.keepAll} disabled={update.isPending || preview.isPending}
           onChange={toggleKeepAll} />
       </div>

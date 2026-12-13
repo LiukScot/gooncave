@@ -1,12 +1,11 @@
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Pencil, X } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { toast } from 'sonner';
 
+import { ListGroup, ListItem, ListTextEditor, offerUndo, PILL_ROWS } from './EditableList';
 import { useSubscriptionFilter } from './useSubscriptionFilter';
 
 import type { BooruSite, PoolSubscription } from '@/api';
-import { FoldedBox } from '@/components/FoldedBox';
 import { HelpPopover } from '@/components/HelpPopover';
 import { RemoteImage } from '@/features/explore/RemoteImage';
 import { normalizeSubscriptionSearch } from '@/features/explore/subscriptionFeed';
@@ -29,8 +28,7 @@ import {
 import { useErrorToast } from '@/lib/useErrorToast';
 import { useExploreUiStore } from '@/stores/exploreUiStore';
 
-// Rows shown whole before Show more; one row more is shown whole too.
-const PILL_ROWS = 8;
+// Rows of pool covers shown whole before Show more.
 const COVER_ROWS = 3;
 
 const HELP =
@@ -54,142 +52,6 @@ function SiteLogos({ sites }: { sites: BooruSite[] }) {
     </span>
   );
 }
-
-/** One followed thing: the part that opens it, then its remove button. */
-function SubscriptionItem({
-  className,
-  open,
-  removeLabel,
-  removeDisabled,
-  onRemove
-}: {
-  className: string;
-  open: ReactNode;
-  removeLabel: string;
-  removeDisabled: boolean;
-  onRemove: () => void;
-}) {
-  return (
-    <div className={`subscription-item ${className}`}>
-      {open}
-      <button
-        type="button"
-        className="subscription-item-remove"
-        aria-label={removeLabel}
-        title={removeLabel}
-        disabled={removeDisabled}
-        onClick={onRemove}
-      >
-        <X className="size-4" aria-hidden="true" />
-      </button>
-    </div>
-  );
-}
-
-/** Searches, artists or pools: a titled block with how many it shows, folded after `rows` rows. */
-function SubscriptionGroup({
-  title,
-  count,
-  rows,
-  className,
-  children
-}: {
-  title: string;
-  count: number;
-  rows: number;
-  className: string;
-  children: ReactNode;
-}) {
-  // The remove buttons stay hidden until Edit: one per entry took half of every pill.
-  const [editing, setEditing] = useState(false);
-  if (count === 0) return null;
-  return (
-    <section className={`appearance-group subscription-group${editing ? ' is-editing' : ''}`} aria-label={title}>
-      <div className="subscription-group-head">
-        <h3 className="appearance-group-title">
-          {title} · {count}
-        </h3>
-        {/* The tags' edit button of the detail view. */}
-        <button
-          type="button"
-          className={`file-detail-ghost-button file-detail-edit-tags-button${editing ? ' is-active' : ''}`}
-          aria-pressed={editing}
-          aria-label={editing ? `Done editing ${title.toLowerCase()}` : `Edit ${title.toLowerCase()}`}
-          title={editing ? `Done editing ${title.toLowerCase()}` : `Edit ${title.toLowerCase()}`}
-          onClick={() => setEditing((current) => !current)}
-        >
-          <Pencil aria-hidden="true" />
-        </button>
-      </div>
-      <FoldedBox rows={rows} className="subscription-fold">
-        <div className={className}>{children}</div>
-      </FoldedBox>
-    </section>
-  );
-}
-
-/** The followed searches as text, one per row. A change saved elsewhere drops the draft. */
-function SubscriptionTextEditor({
-  savedTags,
-  saving,
-  onSave
-}: {
-  savedTags: string;
-  saving: boolean;
-  onSave: (searches: string[]) => Promise<boolean>;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
-
-  useEffect(() => setDraft(null), [savedTags]);
-
-  const value = draft ?? savedTags;
-  const dirty = rows(value).join('\n') !== savedTags;
-
-  return (
-    <details className="subscription-text-editor">
-      <summary className="text-sm font-medium">Edit as text</summary>
-      <label
-        className="block font-medium mt-3 mb-2"
-        htmlFor="subscription-tags"
-      >
-        One search per row
-      </label>
-      <textarea
-        className="form-control mb-2"
-        id="subscription-tags"
-        name="subscription-tags"
-        rows={7}
-        spellCheck={false}
-        value={value}
-        onChange={(event) => setDraft(event.target.value)}
-      />
-      <div className="flex items-center gap-3">
-        <button
-          className="btn btn-primary btn-sm"
-          type="button"
-          disabled={!dirty || saving}
-          onClick={() => void onSave(rows(value))}
-        >
-          {saving ? 'Saving…' : 'Save searches'}
-        </button>
-        {dirty ? (
-          <span className="text-muted-foreground text-xs">
-            Unsaved changes
-          </span>
-        ) : null}
-      </div>
-    </details>
-  );
-}
-
-/** Says what was removed, with an Undo that puts it back; an Undo that fails says why. */
-const offerUndo = (message: string, putBack: () => Promise<unknown>) =>
-  toast.success(message, {
-    action: {
-      label: 'Undo',
-      onClick: () => void putBack().catch((error: Error) => toast.error(error.message))
-    }
-  });
 
 function PoolLink({
   pool,
@@ -341,7 +203,7 @@ function Subscriptions() {
   };
 
   const searchItem = (search: string) => (
-    <SubscriptionItem
+    <ListItem
       key={search}
       className="subscription-pill"
       removeLabel={`Unsubscribe from ${search}`}
@@ -422,60 +284,70 @@ function Subscriptions() {
         </PanelSection>
       </SearchPanel>
 
-      {shown.tags.length || shown.artistSearches.length || shown.artists.length || shown.pools.length ? (
-          <>
-            <SubscriptionGroup title="Searches" count={shown.tags.length} rows={PILL_ROWS} className="subscription-pills">
-              {shown.tags.map(searchItem)}
-            </SubscriptionGroup>
-            <SubscriptionGroup title="Artists" count={shown.artists.length + shown.artistSearches.length} rows={PILL_ROWS} className="subscription-pills">
-              {shown.artistSearches.map(searchItem)}
-              {shown.artists.map((artist) => (
-                <SubscriptionItem
-                  key={`artist:${artist}`}
-                  className="subscription-pill"
-                  removeLabel={`Unfollow ${artist}`}
-                  removeDisabled={unfollowArtist.isPending}
-                  onRemove={() => void removeArtist(artist)}
-                  open={
-                    <span className="subscription-item-open">
-                      <SiteLogos sites={sitesOf(artist)} />
-                      <span className="subscription-item-title">{artist}</span>
-                    </span>
-                  }
-                />
-              ))}
-            </SubscriptionGroup>
-            <SubscriptionGroup title="Pools" count={shown.pools.length} rows={COVER_ROWS} className="subscription-covers">
-              {shown.pools.map((pool) => (
-                <SubscriptionItem
-                  key={`${pool.siteId}:${pool.poolId}`}
-                  className="subscription-cover-card"
-                  removeLabel={`Unsubscribe from ${pool.name}`}
-                  removeDisabled={unfollowPool.isPending}
-                  onRemove={() => void removePool(pool)}
-                  open={
-                    <PoolLink
-                      pool={pool}
-                      sites={sites.filter((site) => site.id === pool.siteId)}
-                      onOpen={() => setPoolOrigin('subscriptions')}
-                    />
-                  }
-                />
-              ))}
-            </SubscriptionGroup>
-          </>
-      ) : (
+      {shown.tags.length || shown.artistSearches.length || shown.artists.length || shown.pools.length ? null : (
         <NothingShown
           filtered={Boolean(tags.length || artists.length || pools.length)}
           loading={subscriptions.isLoading}
         />
       )}
-
-      <SubscriptionTextEditor
-        savedTags={tags.join('\n')}
-        saving={updateTags.isPending}
-        onSave={save}
-      />
+      {/* Shown with no searches too: its text view is where a list of searches is pasted. */}
+      {subscriptions.isLoading ? null : (
+        <ListGroup
+          title="Searches"
+          count={shown.tags.length}
+          rows={PILL_ROWS}
+          className="subscription-pills"
+          text={
+            <ListTextEditor
+              id="subscription-tags"
+              label="One search per row"
+              saveLabel="Save searches"
+              saved={tags}
+              saving={updateTags.isPending}
+              parse={rows}
+              onSave={save}
+            />
+          }
+        >
+          {shown.tags.map(searchItem)}
+        </ListGroup>
+      )}
+      <ListGroup title="Artists" count={shown.artists.length + shown.artistSearches.length} rows={PILL_ROWS} className="subscription-pills">
+        {shown.artistSearches.map(searchItem)}
+        {shown.artists.map((artist) => (
+          <ListItem
+            key={`artist:${artist}`}
+            className="subscription-pill"
+            removeLabel={`Unfollow ${artist}`}
+            removeDisabled={unfollowArtist.isPending}
+            onRemove={() => void removeArtist(artist)}
+            open={
+              <span className="subscription-item-open">
+                <SiteLogos sites={sitesOf(artist)} />
+                <span className="subscription-item-title">{artist}</span>
+              </span>
+            }
+          />
+        ))}
+      </ListGroup>
+      <ListGroup title="Pools" count={shown.pools.length} rows={COVER_ROWS} className="subscription-covers">
+        {shown.pools.map((pool) => (
+          <ListItem
+            key={`${pool.siteId}:${pool.poolId}`}
+            className="subscription-cover-card"
+            removeLabel={`Unsubscribe from ${pool.name}`}
+            removeDisabled={unfollowPool.isPending}
+            onRemove={() => void removePool(pool)}
+            open={
+              <PoolLink
+                pool={pool}
+                sites={sites.filter((site) => site.id === pool.siteId)}
+                onOpen={() => setPoolOrigin('subscriptions')}
+              />
+            }
+          />
+        ))}
+      </ListGroup>
     </section>
   );
 }
