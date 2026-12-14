@@ -1,7 +1,7 @@
 use crate::{
     booru_http::Transport,
     boorus,
-    db::{read_setting, Database, OWNER_ID},
+    db::{read_setting, write_setting, Database, OWNER_ID},
     gallery_matches,
     library::iso_millis,
     media::{self, MediaKind},
@@ -14,7 +14,10 @@ use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    sync::{MutexGuard, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        MutexGuard, PoisonError,
+    },
     time::{Duration, SystemTime},
 };
 use tokio::sync::{watch, Mutex, Semaphore};
@@ -71,6 +74,10 @@ pub(crate) struct Job {
     pub cancel: watch::Sender<u64>,
     /// Until when automatic searches with each provider wait, after it reported a request limit.
     paused: std::sync::Mutex<HashMap<String, tokio::time::Instant>>,
+    /// What SauceNAO's last answer said is left, by any search, manual ones included, and when.
+    sauce_quota: std::sync::Mutex<Option<(source_remote::Quota, tokio::time::Instant)>>,
+    /// Whether the last round of automatic searches found a file to search.
+    busy: AtomicBool,
 }
 
 impl Default for Job {
@@ -80,6 +87,8 @@ impl Default for Job {
             queue: Semaphore::new(MAX_QUEUED_SEARCHES),
             cancel: watch::channel(0).0,
             paused: Default::default(),
+            sauce_quota: Default::default(),
+            busy: AtomicBool::new(false),
         }
     }
 }
@@ -87,6 +96,12 @@ impl Default for Job {
 impl Job {
     fn paused(&self) -> MutexGuard<'_, HashMap<String, tokio::time::Instant>> {
         self.paused.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn sauce_quota(&self) -> MutexGuard<'_, Option<(source_remote::Quota, tokio::time::Instant)>> {
+        self.sauce_quota
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 

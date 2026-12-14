@@ -46,7 +46,6 @@ export const deleteFileConfirmation = (
 };
 
 const formatRemaining = (ms: number): string => {
-  if (ms <= 0) return 'due now';
   const totalSeconds = Math.ceil(ms / 1000);
   const days = Math.floor(totalSeconds / 86400);
   const hours = Math.floor((totalSeconds % 86400) / 3600);
@@ -83,7 +82,6 @@ export const buildProviderMeta = (
 const NEXT_SEARCH_TEXT: Record<Exclude<NextSearch['state'], 'scheduled'>, string> = {
   running: 'running now',
   found: 'stopped (target found)',
-  expired: 'stopped (no target found in 7 days)',
   off: 'off. Choose a Target in Settings → File sources',
   away: 'off until the original is on this device'
 };
@@ -91,5 +89,7 @@ const NEXT_SEARCH_TEXT: Record<Exclude<NextSearch['state'], 'scheduled'>, string
 export const formatNextSearch = (next: NextSearch | null): string => {
   if (!next) return '—';
   if (next.state !== 'scheduled') return NEXT_SEARCH_TEXT[next.state];
-  return formatRemaining(new Date(next.at).getTime() - Date.now());
+  const remaining = new Date(next.at).getTime() - Date.now();
+  if (remaining > 0) return formatRemaining(remaining);
+  return next.ahead === undefined ? 'waiting to search' : `queued, ${next.ahead} ahead`;
 };

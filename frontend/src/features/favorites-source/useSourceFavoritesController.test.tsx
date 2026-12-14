@@ -15,6 +15,8 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: ReturnType<typeof createRoot> | null = null;
 let ctl: SourceFavoritesControllerOutput;
 const sent: { method: string; path: string; body: unknown }[] = [];
+const savedSettings = () => Response.json({ settings: {} });
+let settingsAnswer: () => Response | Promise<Response> = savedSettings;
 
 const settle = async () => {
   for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
@@ -35,7 +37,8 @@ const open = (credentialAnswer: () => Response) => {
           progress: { total: 2, matched: 1, failed: 0, pending: 1 }
         });
       }
-      if (path === '/sources/settings') return Response.json({ settings: {}, progress: {} });
+      if (path === '/sources/settings') return settingsAnswer();
+      if (path === '/sources/search-again') return Response.json({ progress: {} });
       if (path === '/credentials' && method === 'PUT') return credentialAnswer();
       if (path === '/credentials') return Response.json({ credentials: [{ provider: 'SAUCENAO', hasApiKey: true, username: null }] });
       if (path === '/favorites/sync/status') return Response.json({ status: 'idle', progress: null, results: [] });
@@ -57,6 +60,7 @@ afterEach(() => {
   act(() => root?.unmount());
   root = null;
   sent.length = 0;
+  settingsAnswer = savedSettings;
   useSettingsUiStore.getState().resetSettingsUiState();
   vi.unstubAllGlobals();
 });
@@ -114,12 +118,36 @@ it('starts and cancels a favorites sync, searches every searchable source and lo
   act(() => ctl.sourceSettingsProps.toggleTargetSource('wd14'));
   await act(async () => ctl.sourceSettingsProps.logoutCredential('E621'));
   await settle();
-  expect(sent).toEqual([
+  // The settings save waits for the list read in flight, so it may leave after the logout.
+  expect(sent).toHaveLength(4);
+  expect(sent).toEqual(expect.arrayContaining([
     { method: 'POST', path: '/favorites/sync', body: { deleteMissing: true } },
     { method: 'POST', path: '/favorites/sync/cancel', body: null },
     { method: 'PUT', path: '/sources/settings', body: { display: ['e621'], targets: ['e621', 'pixiv'], displayInitialized: true } },
     { method: 'PUT', path: '/credentials', body: { provider: 'E621', username: '', apiKey: '' } }
-  ]);
+  ]));
   expect(ctl.favoritesAccountsProps.favoritesSyncState).toEqual({ loading: false, error: null });
   expect(useSettingsUiStore.getState().credentialLastProvider).toBe('E621');
+});
+
+it('turns a switch at once and turns it back when the save fails', async () => {
+  let fail: (response: Response) => void = () => {};
+  settingsAnswer = () => new Promise<Response>((resolve) => { fail = resolve; });
+  open(() => Response.json({}));
+  await settle();
+  act(() => ctl.sourceSettingsProps.toggleTargetSource('pixiv'));
+  await settle();
+  expect(ctl.sourceSettingsProps.targetSet.has('pixiv')).toBe(true);
+  await act(async () => fail(Response.json({ error: 'Disk full.' }, { status: 500 })));
+  await settle();
+  expect(ctl.sourceSettingsProps.targetSet.has('pixiv')).toBe(false);
+  expect(ctl.sourceSettingsProps.sourceState.error).toBe('Disk full.');
+});
+
+it('asks the core to search again the files without a source', async () => {
+  open(() => Response.json({}));
+  await settle();
+  await act(async () => ctl.sourceSettingsProps.searchAgain());
+  expect(sent).toEqual([{ method: 'POST', path: '/sources/search-again', body: null }]);
+  expect(ctl.sourceSettingsProps.sourceState).toEqual({ loading: false, error: null });
 });

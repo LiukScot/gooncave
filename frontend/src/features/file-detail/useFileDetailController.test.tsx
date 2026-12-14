@@ -293,10 +293,10 @@ it('says when the core will search for the sources next, or why it will not', as
   const scheduled = (ms: number) => ({ state: 'scheduled', at: new Date(Date.now() + ms).toISOString() });
   const cases: [unknown, string][] = [
     [{ state: 'running' }, 'running now'],
-    [scheduled(0), 'due now'],
+    [scheduled(0), 'waiting to search'],
+    [{ ...scheduled(0), ahead: 3 }, 'queued, 3 ahead'],
     [scheduled(23 * 60 * 60 * 1000), 'in 23h'],
     [{ state: 'found' }, 'stopped (target found)'],
-    [{ state: 'expired' }, 'stopped (no target found in 7 days)'],
     [{ state: 'off' }, 'off. Choose a Target in Settings → File sources'],
     [{ state: 'away' }, 'off until the original is on this device']
   ];
@@ -307,9 +307,9 @@ it('says when the core will search for the sources next, or why it will not', as
   }
 
   // The last file is away. Its original arrives, then the targets change in Settings.
-  nextSearch = { state: 'expired' };
+  nextSearch = scheduled(0);
   act(() => current().panelProps.onFileKept(`file-${cases.length - 1}`, 'LOCAL'));
-  await waitFor(() => current().panelProps.nextAutoScanText === 'stopped (no target found in 7 days)');
+  await waitFor(() => current().panelProps.nextAutoScanText === 'waiting to search');
   nextSearch = { state: 'off' };
   await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.files.all }));
   await waitFor(() => current().panelProps.nextAutoScanText === 'off. Choose a Target in Settings → File sources');
@@ -338,6 +338,27 @@ it('counts down to the next search while the file stays open', async () => {
   expect(current().panelProps.nextAutoScanText).toBe('in 1h');
 });
 
+it("asks for a queued file's place only with Debug info on", async () => {
+  const asked: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/providers')) {
+        asked.push(url);
+        return Response.json({ providers: [], nextSearch: { state: 'scheduled', at: new Date().toISOString(), ahead: 2 } });
+      }
+      if (url.includes('/settings/extra')) return Response.json({ debugInfo: true });
+      return Response.json({ tags: [], implied: [], favoriteSources: [], favoriteSourceLinks: [], artists: [], sites: [] });
+    })
+  );
+  const { current } = renderController();
+  act(() => current().openFile(image('file')));
+  await waitFor(() => current().panelProps.nextAutoScanText === 'queued, 2 ahead');
+  expect(asked.at(-1)).toContain('?ahead=true');
+  expect(asked.filter((url) => !url.includes('ahead=true')).every((url) => url.endsWith('/providers'))).toBe(true);
+});
+
 it('does not say a file was never searched before the core answers, or when it fails', async () => {
   let answer: (response: Response) => void = () => {};
   vi.stubGlobal(
@@ -353,7 +374,7 @@ it('does not say a file was never searched before the core answers, or when it f
   await waitFor(() => queryClient.isFetching({ queryKey: queryKeys.files.providers('file') }) === 1);
   expect(current().panelProps.providerMeta).toBeNull();
   answer(Response.json({ error: 'damaged' }, { status: 500 }));
-  await waitFor(() => queryClient.getQueryState(queryKeys.files.providers('file'))?.status === 'error');
+  await waitFor(() => queryClient.getQueryState([...queryKeys.files.providers('file'), false])?.status === 'error');
   expect(current().panelProps.providerMeta).toBeNull();
 });
 

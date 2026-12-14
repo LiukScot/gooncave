@@ -36,8 +36,8 @@ it('turns a source on or off in a list of keys', () => {
 });
 
 it('splits the bar between matched, failed and pending', () => {
-  expect(progressSegments({ total: 4, matched: 1, failed: 1, pending: 2 })).toEqual({ matched: 25, failed: 25, pending: 50 });
-  expect(progressSegments({ total: 0, matched: 0, failed: 0, pending: 0 })).toEqual({ matched: 0, failed: 0, pending: 0 });
+  expect(progressSegments({ total: 4, matched: 1, failed: 1, pending: 2, queued: 1 })).toEqual({ matched: 25, failed: 25, pending: 50 });
+  expect(progressSegments({ total: 0, matched: 0, failed: 0, pending: 0, queued: 0 })).toEqual({ matched: 0, failed: 0, pending: 0 });
 });
 
 describe('favorites sync status', () => {

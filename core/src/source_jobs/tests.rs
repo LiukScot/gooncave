@@ -108,7 +108,7 @@ fn selects_the_most_confident_source_per_site() {
 }
 
 #[tokio::test]
-async fn video_search_uses_an_interior_frame_instead_of_the_title_screen() {
+async fn video_search_uses_the_first_frame_then_interior_ones() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("clip.mp4");
     let status = Command::new("ffmpeg")
@@ -132,22 +132,30 @@ async fn video_search_uses_an_interior_frame_instead_of_the_title_screen() {
         .status()
         .unwrap();
     assert!(status.success());
-    let bytes = media::source_image(&path, MediaKind::Video, Some(2000))
-        .await
-        .unwrap();
-    let preview = directory.path().join("preview.png");
-    std::fs::write(&preview, bytes).unwrap();
-    let decoded = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(preview)
-        .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-        .output()
-        .unwrap();
-    assert!(decoded.status.success());
-    let pixel = &decoded.stdout[..3];
+    let pixel = async |first: bool| {
+        let bytes = media::source_image(&path, MediaKind::Video, Some(2000), first)
+            .await
+            .unwrap();
+        let preview = directory.path().join("preview.png");
+        std::fs::write(&preview, bytes).unwrap();
+        let decoded = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(preview)
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .unwrap();
+        assert!(decoded.status.success());
+        decoded.stdout[..3].to_vec()
+    };
+    let first = pixel(true).await;
     assert!(
-        pixel[2] > 200 && pixel[0] < 20 && pixel[1] < 20,
-        "{pixel:?}"
+        first.iter().all(|channel| *channel < 20),
+        "the first search uses the first frame, which sites show as the preview: {first:?}"
+    );
+    let later = pixel(false).await;
+    assert!(
+        later[2] > 200 && later[0] < 20 && later[1] < 20,
+        "later searches use an interior frame: {later:?}"
     );
 }
 
@@ -381,6 +389,25 @@ async fn sauce_limit_pauses_automatic_searches_without_skipping_files() {
         db.sources.paused().insert(provider.to_owned(), until);
     };
     let now = tokio::time::Instant::now;
+    // A provider that cannot be reached pauses, and its failed searches do not count.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unreachable = format!("http://{}/search", closed.local_addr().unwrap());
+    drop(closed);
+    tick(&db, &transport, Some(&unreachable)).await;
+    assert!(db.sources.paused().contains_key("FLUFFLE"));
+    let unsearched = db
+        .read(|c| {
+            let ids = c
+                .prepare("SELECT id FROM files")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            ids.iter()
+                .map(|id| never_searched(c, id, "FLUFFLE"))
+                .collect::<Result<Vec<_>>>()
+        })
+        .await
+        .unwrap();
+    assert_eq!(unsearched, [true, true]);
     pause("FLUFFLE", now() + Duration::from_secs(60));
     tick(&db, &transport, Some(&endpoint)).await;
     assert_eq!(
@@ -421,31 +448,29 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
     const DAY: i64 = 24 * HOUR;
     type Run = (&'static str, i64, Option<&'static str>);
     /// The saved runs with their age in minutes, whether SauceNAO has a key, the minutes
-    /// Fluffle is paused for, and the minutes until the next search or the state without one.
-    type Case = (
-        &'static [Run],
-        bool,
-        u64,
-        std::result::Result<i64, &'static str>,
-    );
+    /// Fluffle is paused for, the minutes until the next search, and whether the file finished
+    /// its first week of Fluffle searches without a source.
+    type Case = (&'static [Run], bool, u64, i64, bool);
     const LIMITED: &[Run] = &[
         ("FLUFFLE", 2 * HOUR, None),
         ("SAUCENAO", HOUR, Some(source_remote::SAUCE_DAILY_LIMIT)),
     ];
-    let cases: [Case; 11] = [
-        (&[], true, 0, Ok(0)),
-        (&[], true, 30, Ok(30)),
-        (LIMITED, true, 0, Ok(0)),
-        (LIMITED, false, 0, Ok(22 * HOUR)),
-        (&[("FLUFFLE", HOUR, None)], false, 0, Ok(23 * HOUR)),
-        (&[("FLUFFLE", HOUR, None)], true, 0, Ok(0)),
-        (&[("FLUFFLE", 25 * HOUR, None)], false, 30, Ok(30)),
-        (&[("FLUFFLE", 8 * DAY, None)], false, 0, Err("expired")),
+    let cases: [Case; 14] = [
+        (&[], true, 0, 0, false),
+        (&[], true, 30, 30, false),
+        (LIMITED, true, 0, 0, false),
+        (LIMITED, false, 0, 22 * HOUR, false),
+        (&[("FLUFFLE", HOUR, None)], false, 0, 23 * HOUR, false),
+        (&[("FLUFFLE", HOUR, None)], true, 0, 0, false),
+        (&[("FLUFFLE", 25 * HOUR, None)], false, 30, 30, false),
+        // A week without a source: searched again a week after the last search.
+        (&[("FLUFFLE", 8 * DAY, None)], false, 0, 0, true),
         (
             &[("FLUFFLE", 8 * DAY, Some(source_remote::REQUEST_LIMIT))],
             false,
             0,
-            Ok(0),
+            0,
+            false,
         ),
         (
             &[
@@ -454,13 +479,47 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
             ],
             false,
             0,
-            Err("expired"),
+            7 * DAY - HOUR,
+            true,
         ),
         (
             &[("FLUFFLE", 8 * DAY, None), ("SAUCENAO", HOUR, None)],
             true,
             0,
-            Ok(23 * HOUR),
+            0,
+            true,
+        ),
+        // One search past the first week: the next waits two weeks, then four.
+        (
+            &[("FLUFFLE", 20 * DAY, None), ("FLUFFLE", 10 * DAY, None)],
+            false,
+            0,
+            4 * DAY,
+            true,
+        ),
+        (
+            &[
+                ("FLUFFLE", 60 * DAY, None),
+                ("FLUFFLE", 50 * DAY, None),
+                ("FLUFFLE", 30 * DAY, None),
+            ],
+            false,
+            0,
+            -2 * DAY,
+            true,
+        ),
+        // Three searches past the first week: every 90 days from then on.
+        (
+            &[
+                ("FLUFFLE", 200 * DAY, None),
+                ("FLUFFLE", 150 * DAY, None),
+                ("FLUFFLE", 100 * DAY, None),
+                ("FLUFFLE", 50 * DAY, None),
+            ],
+            false,
+            0,
+            40 * DAY,
+            true,
         ),
     ];
     let directory = tempfile::tempdir().unwrap();
@@ -480,15 +539,22 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
     let change = |sql: &'static str| db.call(move |c| Ok(c.execute(sql, [])?));
     let shown = async |id: &'static str| {
         let ready = ready(&db).await;
-        db.call(move |c| Ok((next_search(c, id, &ready)?, progress(c, &ready)?)))
+        db.call(move |c| Ok((next_search(c, id, &ready, false)?, progress(c, &ready)?)))
             .await
             .unwrap()
     };
-    assert_eq!(shown("file").await.0, json!({"state":"off"}));
+    assert_eq!(
+        shown("file").await,
+        (
+            json!({"state":"off"}),
+            json!({"total":1,"matched":0,"pending":1,"failed":0,"queued":0})
+        ),
+        "without a target nothing is queued"
+    );
     db.call(|c| crate::db::write_setting(c, "source_targets", &json!(["E621"])))
         .await
         .unwrap();
-    for (number, (runs, keyed, pause, expected)) in cases.into_iter().enumerate() {
+    for (number, (runs, keyed, pause, minutes, failed)) in cases.into_iter().enumerate() {
         db.call(move |c| {
                 c.execute("DELETE FROM provider_runs", [])?;
                 c.execute("DELETE FROM provider_credentials", [])?;
@@ -507,33 +573,26 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
             tokio::time::Instant::now() + Duration::from_secs(pause * 60),
         );
         let (next, counts) = shown("file").await;
-        let failed = i64::from(expected.is_err());
+        let (failed, queued) = (i64::from(failed), i64::from(minutes <= 0));
         assert_eq!(
             counts,
-            json!({"total":1,"matched":0,"pending":1-failed,"failed":failed}),
+            json!({"total":1,"matched":0,"pending":1-failed,"failed":failed,"queued":queued}),
             "case {number}"
         );
-        match expected {
-            Err(state) => assert_eq!(next["state"], state, "case {number}"),
-            Ok(minutes) => {
-                assert_eq!(next["state"], "scheduled", "case {number}");
-                let at = next["at"].as_str().unwrap().to_owned();
-                let seconds: f64 = db
-                    .call(move |c| {
-                        Ok(c.query_row(
-                            "SELECT (julianday(?1)-julianday('now'))*86400",
-                            [at],
-                            |r| r.get(0),
-                        )?)
-                    })
-                    .await
-                    .unwrap();
-                assert!(
-                    (seconds - (minutes * 60) as f64).abs() < 30.0,
-                    "case {number}: {next}"
-                );
-            }
-        }
+        assert_eq!(next["state"], "scheduled", "case {number}");
+        let at = next["at"].as_str().unwrap().to_owned();
+        let seconds: f64 = db
+            .call(move |c| {
+                Ok(
+                    c.query_row("SELECT (julianday(?1)-julianday('now'))*86400", [at], |r| {
+                        r.get(0)
+                    })?,
+                )
+            })
+            .await
+            .unwrap();
+        let expected = minutes.max(0) as f64 * 60.0;
+        assert!((seconds - expected).abs() < 30.0, "case {number}: {next}");
         // The scheduler searches the file now only when the window says it is due. The file
         // does not exist on disk, so a search it starts saves a failed run and asks no site.
         let count = || {
@@ -547,11 +606,45 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
         tick(&db, &Transport::default(), None).await;
         assert_eq!(
             count().await.unwrap() > before,
-            expected == Ok(0),
+            minutes <= 0,
             "case {number}"
         );
+        assert_eq!(
+            waiting(&db),
+            minutes <= 0,
+            "case {number}: a background window stays open only while a search ran"
+        );
     }
-    let found = json!({"total":1,"matched":1,"pending":0,"failed":0});
+    // Search again queues a file at once, even one far from its next 90-day search.
+    change("DELETE FROM provider_runs").await.unwrap();
+    for days in [200, 150, 100, 50] {
+        db.call(move |c| {
+            Ok(c.execute(
+                "INSERT INTO provider_runs (id,file_id,provider,status,cached_hit,created_at)
+                VALUES (?1,'file','FLUFFLE','COMPLETED',0,strftime('%Y-%m-%dT%H:%M:%fZ','now',?2))",
+                rusqlite::params![days.to_string(), format!("-{days} days")],
+            )?)
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(shown("file").await.1["queued"], 0);
+    db.call(|c| {
+        crate::db::write_setting(
+            c,
+            SEARCH_AGAIN,
+            &json!(crate::library::iso_millis(SystemTime::now())),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        shown("file").await.1["queued"],
+        1,
+        "Search again queues the file"
+    );
+    change("DELETE FROM provider_runs").await.unwrap();
+    let found = json!({"total":1,"matched":1,"pending":0,"failed":0,"queued":0});
     change("INSERT INTO file_tags (file_id,tag,canonical_tag,category,source,source_url,created_at,updated_at)
             VALUES ('file','tag','tag','general','E621','https://example.test/posts/1','now','now')").await.unwrap();
     assert_eq!(shown("file").await, (json!({"state":"found"}), found));
@@ -571,7 +664,7 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
     let (next, counts) = shown("file").await;
     assert_eq!(next, json!({"state":"away"}));
     assert_eq!(counts["total"], 0);
-    change("UPDATE provider_runs SET status='RUNNING'")
+    change("INSERT INTO provider_runs (id,file_id,provider,status,cached_hit,created_at) VALUES ('now','file','FLUFFLE','RUNNING',0,'now')")
         .await
         .unwrap();
     assert_eq!(shown("file").await.0, json!({"state":"running"}));
@@ -589,15 +682,15 @@ async fn the_next_search_reads_only_the_runs_of_its_file() {
     )
     .unwrap();
     let sql = format!(
-        "EXPLAIN QUERY PLAN SELECT {},(SELECT p.key FROM json_each(?3) p WHERE {}) FROM files f",
-        next_due(),
-        due("p.key", "'now'")
+        "EXPLAIN QUERY PLAN SELECT * FROM ({}) UNION ALL SELECT * FROM ({})",
+        queue("FLUFFLE", ""),
+        queue("SAUCENAO", "")
     );
     let searches = db
         .call(move |c| {
             let mut plan = c.prepare(&sql)?;
             let steps = plan
-                .query_map(rusqlite::params![1, 2, "{}", "[]"], |r| {
+                .query_map(rusqlite::params![OWNER_ID, "[]", "{}", "[]"], |r| {
                     r.get::<_, String>("detail")
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -616,25 +709,83 @@ async fn the_next_search_reads_only_the_runs_of_its_file() {
 }
 
 #[tokio::test]
-async fn a_restarted_server_clears_the_pauses() {
+async fn a_restart_keeps_the_pauses() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(
         &directory.path().join("data"),
         &directory.path().join("library"),
     )
     .unwrap();
-    db.sources.paused().insert(
-        "FLUFFLE".into(),
-        tokio::time::Instant::now() + Duration::from_secs(3600),
-    );
+    pause(&db, "SAUCENAO", Duration::from_secs(3600)).await;
+    db.sources.paused().clear();
     let watching = tokio::spawn(watch(db.clone()));
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !db.sources.paused().is_empty() {
+        while !db.sources.paused().contains_key("SAUCENAO") {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("the restart kept the pause");
+    .expect("the restart forgot SauceNAO's limit");
+    let left = db.sources.paused()["SAUCENAO"] - tokio::time::Instant::now();
+    assert!(left > Duration::from_secs(3500), "{left:?}");
     watching.abort();
     let _ = watching.await;
+}
+
+#[test]
+fn sauce_answers_pause_searches_when_its_quota_runs_out() {
+    let quota = |short, long| source_remote::Quota { short, long };
+    assert_eq!(quota_wait(&quota(Some(3), Some(90))), None);
+    assert_eq!(quota_wait(&quota(None, None)), None);
+    assert_eq!(
+        quota_wait(&quota(Some(0), Some(90))),
+        Some(Duration::from_secs(30))
+    );
+    assert_eq!(
+        quota_wait(&quota(Some(2), Some(0))),
+        Some(Duration::from_secs(3600))
+    );
+    // Searching files again stops near the end of the day, and only until SauceNAO's day is over.
+    let now = tokio::time::Instant::now();
+    let day_ago = now
+        .checked_sub(Duration::from_secs(24 * 60 * 60 + 1))
+        .unwrap();
+    assert!(keeps_reserve(Some((quota(Some(3), Some(20)), now))));
+    assert!(!keeps_reserve(Some((quota(Some(3), Some(21)), now))));
+    assert!(!keeps_reserve(Some((quota(Some(3), Some(5)), day_ago))));
+    assert!(!keeps_reserve(None));
+}
+
+#[tokio::test]
+async fn new_files_are_searched_first_and_newest_first() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(
+        &directory.path().join("data"),
+        &directory.path().join("library"),
+    )
+    .unwrap();
+    let queued = db
+        .call(|c| {
+            c.execute("INSERT INTO folders (id,user_id,path,type,status,created_at,updated_at) VALUES ('folder',?1,'/fixture','LOCAL','IDLE','now','now')", [OWNER_ID])?;
+            c.execute("INSERT INTO active_library_folders (id) VALUES ('folder')", [])?;
+            for (id, created) in [("old", "2026-01-01T00:00:00.000Z"), ("new", "2026-06-01T00:00:00.000Z"), ("searched", "2026-03-01T00:00:00.000Z")] {
+                c.execute("INSERT INTO files (id,folder_id,location_type,path,size_bytes,mtime,sha256,media_type,created_at,updated_at)
+                    VALUES (?1,'folder','LOCAL',?1,1,'now',?1,'IMAGE',?2,'now')", [id, created])?;
+            }
+            c.execute("INSERT INTO provider_runs (id,file_id,provider,status,cached_hit,created_at)
+                VALUES ('run','searched','FLUFFLE','COMPLETED',0,strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days'))", [])?;
+            c.execute("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,is_preset,preset_key,enabled,sort_order,created_at,updated_at)
+                VALUES ('active',?1,'Example','e621','https://example.test',1,'E621',1,0,'now','now')", [OWNER_ID])?;
+            crate::db::write_setting(c, "source_targets", &json!(["E621"]))?;
+            let ready = json!({"FLUFFLE": crate::library::iso_millis(SystemTime::now())}).to_string();
+            Ok((due_files(c, "FLUFFLE", &ready, false, -1)?, due_files(c, "FLUFFLE", &ready, true, -1)?))
+        })
+        .await
+        .unwrap();
+    assert_eq!(queued.0, ["new", "old", "searched"]);
+    assert_eq!(
+        queued.1,
+        ["new", "old"],
+        "searching again waits for new files"
+    );
 }

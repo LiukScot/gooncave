@@ -14,7 +14,7 @@ test('Matching images leads a device that frees files to Keep every file', async
   await page.getByRole('link', { name: /Keep every file/ }).click();
 
   await expect(page).toHaveURL(/\/app\/settings\/sync#originals-keep-all$/);
-  await expect(page.getByRole('checkbox', { name: 'Keep every file on this device' })).toBeFocused();
+  await expect(page.getByRole('switch', { name: 'Keep every file on this device' })).toBeFocused();
 });
 
 test('Matching images turns off Match by thumbnail on a device that keeps every file', async ({ page }) => {

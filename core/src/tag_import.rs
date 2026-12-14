@@ -1,9 +1,8 @@
 use crate::{db::Database, library::NOW, tags, Error, Result};
-use axum::{extract::State, routing::get, Json, Router};
 use flate2::read::GzDecoder;
 use reqwest::{Client, Url};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     io::Read,
@@ -35,16 +34,27 @@ const RETRIES: &[u64] = &[2, 10, 30];
 const VERSION: &str = "2";
 const MAX_RELATION_ROWS: usize = 1_000_000;
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
-const RETRY_INTERVAL_SECONDS: i64 = 60 * 60;
+/// Wait before the next attempt after this many failures in a row: soon after a short outage, then
+/// longer, so a download that keeps failing fetches the exports at most once a day.
+const RETRY_DELAYS_SECONDS: [i64; 5] = [5 * 60, 15 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60];
+
+/// Seconds to wait after the last attempt; with no failure yet, the shortest wait still keeps
+/// an attempt that died with the process from starting again at once.
+fn retry_delay(failures: i64) -> i64 {
+    let step = usize::try_from(failures.saturating_sub(1)).unwrap_or(0);
+    RETRY_DELAYS_SECONDS[step.min(RETRY_DELAYS_SECONDS.len() - 1)]
+}
+
+fn failures(c: &Connection) -> Result<i64> {
+    Ok(meta(c, "failures")?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0))
+}
 
 type Graph = BTreeMap<String, BTreeSet<String>>;
 
 fn invalid(error: impl std::fmt::Display) -> Error {
     Error::Storage(format!("tag database import: {error}"))
-}
-
-pub(crate) fn routes() -> Router<Database> {
-    Router::new().route("/tags/database", get(status).post(request_refresh))
 }
 
 fn meta(c: &Connection, key: &str) -> Result<Option<String>> {
@@ -60,27 +70,14 @@ fn set_meta(c: &Connection, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-async fn status(State(db): State<Database>) -> Result<Json<Value>> {
-    db.call(|c| {
-        Ok(Json(
-            json!({"state":meta(c,"state")?.unwrap_or_else(||"waiting".into()),
-        "importedAt":meta(c,"imported_at")?,"error":meta(c,"error")?}),
-        ))
-    })
-    .await
-}
-
-async fn request_refresh(State(db): State<Database>) -> Result<Json<Value>> {
-    db.call(|c| {
-        let tx = c.transaction()?;
-        let state = meta(&tx, "state")?;
-        if state.as_deref() != Some("running") {
-            set_meta(&tx, "state", "queued")?;
-        }
-        tx.commit()?;
-        Ok(Json(json!({"status":"queued"})))
-    })
-    .await
+/// Marks the import failed and returns how many attempts in a row have failed.
+fn record_failure(c: &mut Connection) -> Result<i64> {
+    let tx = c.transaction()?;
+    let failures = failures(&tx)? + 1;
+    set_meta(&tx, "state", "failed")?;
+    set_meta(&tx, "failures", &failures.to_string())?;
+    tx.commit()?;
+    Ok(failures)
 }
 
 fn needs_refresh(c: &Connection) -> Result<bool> {
@@ -88,8 +85,26 @@ fn needs_refresh(c: &Connection) -> Result<bool> {
     let has_tags:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM file_tags ft JOIN files f ON f.id=ft.file_id JOIN library_folders fo ON fo.id=f.folder_id)",[],|r|r.get(0))?;
     let stale:bool=c.query_row("SELECT COALESCE((SELECT value<>?1 FROM tag_db_meta WHERE key='import_version'),1)
                 OR COALESCE((SELECT unixepoch(value)<=unixepoch()-?2 OR unixepoch(value) IS NULL FROM tag_db_meta WHERE key='imported_at'),1)",params![VERSION,WEEK],|r|r.get(0))?;
-    let retry:bool=c.query_row("SELECT COALESCE((SELECT unixepoch(value)<=unixepoch()-?1 FROM tag_db_meta WHERE key='attempted_at'),1)",[RETRY_INTERVAL_SECONDS],|r|r.get(0))?;
+    let retry = attempted_before(c, retry_delay(failures(c)?))?;
     Ok(requested || (has_tags && stale && retry))
+}
+
+/// Whether the last download attempt started at least `seconds` ago, or never happened.
+fn attempted_before(c: &Connection, seconds: i64) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT COALESCE((SELECT unixepoch(value)<=unixepoch()-?1 FROM tag_db_meta WHERE key='attempted_at'),1)",
+        [seconds],
+        |r| r.get(0),
+    )?)
+}
+
+/// Queues again an import that a closed process interrupted. A failed one keeps its wait: iOS
+/// restarts the core each time the app opens, which would otherwise download the exports each time.
+fn resume(c: &Connection) -> Result<()> {
+    if meta(c, "state")?.as_deref() == Some("running") {
+        set_meta(c, "state", "queued")?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn watch(db: Database) {
@@ -98,15 +113,7 @@ pub(crate) async fn watch(db: Database) {
         tokio::time::interval_at(tokio::time::Instant::now() + POLL_INTERVAL, POLL_INTERVAL);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // A process interruption leaves no half-import, but must permit the next attempt.
-    if let Err(e) = db
-        .call(|c| {
-            if meta(c, "state")?.as_deref() == Some("running") {
-                set_meta(c, "state", "queued")?;
-            }
-            Ok(())
-        })
-        .await
-    {
+    if let Err(e) = db.call(|c| resume(c)).await {
         eprintln!("Cannot resume tag database import: {e}");
     }
     loop {
@@ -115,11 +122,13 @@ pub(crate) async fn watch(db: Database) {
         match due {
             Ok(true) => {
                 if let Err(e) = refresh(&db, &PUBLIC).await {
-                    eprintln!("Tag database refresh failed; previous vocabulary retained: {e}");
-                    if let Err(e)=db.call(|c| {let tx=c.transaction()?;set_meta(&tx,"state","failed")?;
-                    set_meta(&tx,"error","The tag vocabulary could not be downloaded. Check your connection and try again. Your saved tags and previous vocabulary are still available.")?;tx.commit()?;Ok(())}).await {
-                    eprintln!("Cannot save tag database failure: {e}");
-                }
+                    match db.call(record_failure).await {
+                        Ok(failures) => eprintln!(
+                            "[developer] Tag vocabulary download failed {failures} times in a row; previous vocabulary kept, next try in {} minutes: {e}",
+                            retry_delay(failures) / 60
+                        ),
+                        Err(save) => eprintln!("[developer] Tag vocabulary download failed: {e}; the failure could not be saved: {save}"),
+                    }
                 }
             }
             Ok(false) => {}

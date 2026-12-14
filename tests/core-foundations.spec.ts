@@ -7,7 +7,7 @@ test('opens the gallery without login and keeps a setting after reload', async (
   await expect(page).toHaveURL(/\/app\/gallery$/);
   await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
   await page.goto('/app/settings/extra');
-  const setting = page.getByRole('checkbox', { name: 'Library stars' });
+  const setting = page.getByRole('switch', { name: 'Library stars' });
   const initial = await setting.isChecked();
   const save = page.waitForResponse((response) => response.url().endsWith('/settings/extra') && response.request().method() === 'PUT');
   await setting.click();
@@ -124,7 +124,7 @@ test('Explore offers account setup and subscriptions save searches after reload'
   await expect(page).toHaveURL(/\/app\/settings\/accounts$/);
   await expect(page.getByText('Configure the sites and credentials used to browse Explore.')).toBeVisible();
   await page.goto('/app/settings/subscriptions');
-  const textEditor = page.getByText('Edit as text', { exact: true });
+  const textEditor = page.getByRole('button', { name: 'Show as text', exact: true });
   const searches = page.getByRole('textbox', { name: 'One search per row' });
   await textEditor.click();
   await searches.fill('fixture_artist score:>10\nfixture_search');

@@ -31,6 +31,7 @@ import {
   type ExtraSettings as ExtraSettingsValue
 } from '@/api';
 import { useConfirm } from '@/components/confirm-dialog';
+import { Switch } from '@/components/ui/switch';
 import { lockAvailable } from '@/features/app-lock/appLock';
 import { AppLockSetting } from '@/features/app-lock/AppLockSetting';
 import { flushReadQueue } from '@/features/read-marks/readQueue';
@@ -257,9 +258,8 @@ export function ExtraSettings({
               {description}
             </span>
           </span>
-          <input
-            className="form-check-input shrink-0"
-            type="checkbox"
+          <Switch
+            className="shrink-0"
             id={`extra-${key}`}
             name={`extra-${key}`}
             checked={settings[key]}

@@ -175,6 +175,8 @@ async fn all_five_source_tagged_files_are_searchable_and_only_selected_targets_c
         json!({"targets":["e621"]}),
     )
     .await;
+    assert_eq!(sources["settings"]["targets"], json!(["e621"]));
+    let (_, sources) = request(&server, "GET", "/sources", Value::Null).await;
     assert_eq!(sources["progress"]["matched"], 5);
     let (_, sources) = request(
         &server,
@@ -183,6 +185,8 @@ async fn all_five_source_tagged_files_are_searchable_and_only_selected_targets_c
         json!({"targets":["danbooru"]}),
     )
     .await;
+    assert_eq!(sources["settings"]["targets"], json!(["danbooru"]));
+    let (_, sources) = request(&server, "GET", "/sources", Value::Null).await;
     assert_eq!(sources["progress"]["matched"], 0);
     let (status, body) = request(
         &server,

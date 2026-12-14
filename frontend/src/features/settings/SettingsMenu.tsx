@@ -20,6 +20,7 @@ import type { LucideIcon } from 'lucide-react';
 
 import { PageTitle } from '@/features/shell/PageTitle';
 import { useAppUpdate } from '@/hooks/appUpdate';
+import { isIos } from '@/lib/platform';
 
 
 const SETTINGS_ITEMS: {
@@ -136,7 +137,8 @@ export function SettingsMenu() {
         </div>
       ) : null}
       <div className="list-group list-group-segmented">
-        {SETTINGS_ITEMS.map(({ to, label, description, icon: Icon }) => (
+        {/* An iPhone has no keyboard to drive. */}
+        {SETTINGS_ITEMS.filter(({ to }) => !(to === '/app/settings/shortcuts' && isIos())).map(({ to, label, description, icon: Icon }) => (
           <Link
             key={to}
             to={to}

@@ -47,12 +47,6 @@ import { apiSettings } from './apiSettings';
 export * from './apiSchemas';
 export { API_BASE, extractErrorMessage } from './apiHttp';
 
-const tagDatabaseStatusSchema = z.object({
-  state: z.enum(['waiting', 'queued', 'running', 'ready', 'failed']),
-  importedAt: z.string().nullable(),
-  error: z.string().nullable()
-});
-
 /** A URL's search part, or `''`; an option left unset, `0` or blank sends no parameter. */
 const searchOf = (values: Record<string, string | number | undefined>): string => {
   const params = new URLSearchParams();
@@ -204,14 +198,6 @@ export const api = {
     const response = await apiFetch(`${API_BASE}/best-quality/status`);
     return bestQualityStatusSchema.parse(await handle<unknown>(response));
   },
-  getTagDatabaseStatus: async () => {
-    const res = await apiFetch(`${API_BASE}/tags/database`);
-    return tagDatabaseStatusSchema.parse(await handle<unknown>(res));
-  },
-  refreshTagDatabase: async () => {
-    const res = await apiFetch(`${API_BASE}/tags/database`, { method: 'POST' });
-    return z.object({ status: z.literal('queued') }).parse(await handle<unknown>(res));
-  },
   getReport: async () => {
     const res = await apiFetch(`${API_BASE}/report`);
     const data = await handle<unknown>(res);
@@ -347,8 +333,9 @@ export const api = {
     });
     return handle<{ cleared: number }>(res);
   },
-  getProviders: async (fileId: string) => {
-    const res = await apiFetch(`${API_BASE}/files/${fileId}/providers`);
+  /** `ahead` asks for a queued file's place in the queue, which costs the core a read of all of it. */
+  getProviders: async (fileId: string, ahead = false) => {
+    const res = await apiFetch(`${API_BASE}/files/${fileId}/providers${ahead ? '?ahead=true' : ''}`);
     const { providers, nextSearch } = await handle<ProvidersResponse>(res);
     return { providers, nextSearch: nextSearchSchema.nullable().parse(nextSearch) };
   },
@@ -408,7 +395,11 @@ export const api = {
       headers: jsonHeaders,
       body: JSON.stringify(payload)
     });
-    return handle<{ settings: SourceSettings; progress: SourceProgress }>(res);
+    return handle<{ settings: SourceSettings }>(res);
+  },
+  searchSourcesAgain: async () => {
+    const res = await apiFetch(`${API_BASE}/sources/search-again`, { method: 'POST' });
+    return handle<{ progress: SourceProgress }>(res);
   },
   syncFavorites: async (payload?: {
     providers?: string[];

@@ -254,7 +254,10 @@ pub(super) fn apply(c: &mut Connection, path: &Path, imported_from: &str) -> Res
         set_meta(&tx, "import_version", VERSION)?;
         set_meta(&tx, "state", "ready")?;
         set_meta(&tx, "imported_from", imported_from)?;
-        tx.execute("DELETE FROM tag_db_meta WHERE key='error'", [])?;
+        tx.execute(
+            "DELETE FROM tag_db_meta WHERE key IN ('failures','error')",
+            [],
+        )?;
         tx.commit()?;
         Ok(())
     })();

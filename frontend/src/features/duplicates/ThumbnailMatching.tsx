@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router';
 
 import { api } from '@/api';
 import { useConfirm } from '@/components/confirm-dialog';
+import { Switch } from '@/components/ui/switch';
 import { queryKeys } from '@/lib/query-keys';
 import { useErrorToast } from '@/lib/useErrorToast';
 
@@ -42,11 +43,9 @@ export function ThumbnailMatching({ keepAll }: { keepAll: boolean | undefined })
       <div className="list-group">
         <div className="list-group-item flex items-center gap-3">
           <label className={`flex-1 min-w-0${keepAll ? ' text-muted-foreground' : ''}`} htmlFor="duplicates-thumbnails">Match by thumbnail</label>
-          <span className="form-check form-switch m-0">
-            <input className="form-check-input" type="checkbox" role="switch" id="duplicates-thumbnails" name="duplicates-thumbnails"
-              aria-describedby="duplicates-thumbnails-note" checked={enabled} disabled={!setting.data || update.isPending || keepAll === true}
-              onChange={() => void toggle()} />
-          </span>
+          <Switch id="duplicates-thumbnails" name="duplicates-thumbnails"
+            aria-describedby="duplicates-thumbnails-note" checked={enabled} disabled={!setting.data || update.isPending || keepAll === true}
+            onChange={() => void toggle()} />
         </div>
       </div>
       <p id="duplicates-thumbnails-note" className="duplicate-note">

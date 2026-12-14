@@ -5,7 +5,7 @@ use crate::{
     source_jobs, source_store, Error, Result,
 };
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -19,6 +19,7 @@ pub(crate) fn routes() -> Router<Database> {
         .route("/sources", get(sources))
         .route("/sources/settings", axum::routing::put(save_settings))
         .route("/sources/cancel", post(cancel))
+        .route("/sources/search-again", post(search_again))
         .route("/files/{id}/providers", get(providers))
         .route("/files/{id}/providers/{provider}", post(search))
         .route("/files/{id}/tags/refresh", post(refresh))
@@ -155,21 +156,37 @@ async fn save_settings(State(db): State<Database>, Json(body): Json<Value>) -> R
         Ok(())
     })
     .await?;
+    // The counts take a moment on a large library: the screen reads them again on its own.
+    Ok(Json(json!({"settings":db.read(settings).await?})))
+}
+
+/// Queues every file without a source now, after the files added since their last search.
+async fn search_again(State(db): State<Database>) -> Result<Json<Value>> {
+    db.call(|c| {
+        let now: String = c.query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))?;
+        write_setting(c, source_jobs::SEARCH_AGAIN, &json!(now))
+    })
+    .await?;
     let ready = source_jobs::ready(&db).await;
-    let view = db.read(move |c| overview(c, &ready)).await?;
     Ok(Json(
-        json!({"settings":view["settings"],"progress":view["progress"]}),
+        json!({"progress":db.read(move |c| source_jobs::progress(c, &ready)).await?}),
     ))
 }
 
-async fn providers(State(db): State<Database>, Path(id): Path<String>) -> Result<Response> {
+/// `?ahead=true` adds the place of a queued file, which costs a read of the whole queue.
+async fn providers(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Result<Response> {
+    let ahead = query.get("ahead").is_some_and(|value| value == "true");
     let ready = source_jobs::ready(&db).await;
     db.call(move |c| {
         if !file_exists(c, &id)? {
             return Ok(not_found("File"));
         }
         // The saved matches still show when the settings behind the next search cannot be read.
-        let next = source_jobs::next_search(c, &id, &ready).unwrap_or_else(|error| {
+        let next = source_jobs::next_search(c, &id, &ready, ahead).unwrap_or_else(|error| {
             eprintln!("Cannot read the next automatic search of a file: {error}");
             Value::Null
         });

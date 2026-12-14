@@ -165,16 +165,6 @@ test('getFileContentBlob reports the server error message, not its JSON body', a
 });
 
 
-test('tag vocabulary status validates states and reports a queued retry', async () => {
-  vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
-    Response.json(init?.method === 'POST' ? { status: 'queued' } :
-      { state: 'failed', importedAt: null, error: 'Check your connection.' })));
-  await expect(api.getTagDatabaseStatus()).resolves.toEqual({ state: 'failed', importedAt: null, error: 'Check your connection.' });
-  await expect(api.refreshTagDatabase()).resolves.toEqual({ status: 'queued' });
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ state: 'unknown', importedAt: null, error: null })));
-  await expect(api.getTagDatabaseStatus()).rejects.toThrow();
-});
-
 test('a refused request keeps the code the favorite retry looks for', async () => {
   vi.stubGlobal('fetch', vi.fn(async () =>
     Response.json({ error: 'Too many requests', code: 'BOORU_RATE_LIMITED' }, { status: 429 })));

@@ -61,7 +61,7 @@ it('shows a tag-save error as a toast and leaves the form alone', async () => {
     }
     return new Response(
       JSON.stringify({
-        tags: [],
+        tags: ['wolf'],
         artists: [],
         artistErrors: [
           { siteId: 'fa', siteName: 'FurAffinity', error: 'Session expired.' }
@@ -90,6 +90,12 @@ it('shows a tag-save error as a toast and leaves the form alone', async () => {
   expect(container.textContent).not.toContain('watchlist');
   vi.mocked(toast.error).mockClear();
 
+  const showText = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Show as text'
+  );
+  if (!showText) throw new Error('Show as text was not rendered');
+  await act(async () => showText.click());
+  expect(container.querySelector('[aria-label="Edit searches"]')).toBeNull();
   const textarea = container.querySelector('textarea');
   if (!textarea) throw new Error('Tag textarea was not rendered');
   await act(async () => {
@@ -107,12 +113,12 @@ it('shows a tag-save error as a toast and leaves the form alone', async () => {
   await act(async () => save.click());
   await waitFor(() => vi.mocked(toast.error).mock.calls.length > 0);
 
-  const sections = container.querySelectorAll('section');
-  expect(sections[0]?.querySelector('label[for="subscription-tags"]')?.textContent).toBe(
+  const searches = container.querySelector('section[aria-label="Searches"]');
+  expect(searches?.querySelector('label[for="subscription-tags"]')?.textContent).toBe(
     'One search per row'
   );
   expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toContain('Invalid tag list');
-  expect(sections[0]?.textContent).not.toContain('Invalid tag list');
+  expect(searches?.textContent).not.toContain('Invalid tag list');
   expect(fetchMock).toHaveBeenCalledWith(
     '/api/settings/subscriptions/tags',
     expect.objectContaining({ method: 'PUT' })
@@ -355,4 +361,35 @@ it('says why a pool could not be unfollowed and offers no Undo', async () => {
 
   expect(String(vi.mocked(toast.error).mock.calls[0][0])).toContain('Pool service down');
   expect(toast.success).not.toHaveBeenCalled();
+});
+
+it('takes a pasted list of searches when nothing is followed yet', async () => {
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+    init?.method === 'PUT'
+      ? new Response(init.body as string, { status: 200 })
+      : Response.json({ tags: [], artists: [], artistErrors: [], targets: [], pools: [] })
+  );
+  vi.stubGlobal('fetch', fetchMock);
+  const container = await render();
+  await waitFor(() => container.textContent?.includes('Nothing followed yet') ?? false);
+  const showText = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Show as text'
+  );
+  if (!showText) throw new Error('Show as text was not rendered');
+  expect(container.querySelector('[aria-label="Edit searches"]')).toBeNull();
+  await act(async () => showText.click());
+  const textarea = container.querySelector('textarea');
+  if (!textarea) throw new Error('Tag textarea was not rendered');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(textarea, 'wolf\nred_fox');
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const save = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Save searches'
+  );
+  await act(async () => save?.click());
+  await waitFor(() => fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT'));
+  const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT');
+  expect(String(put?.[0])).toBe('/api/settings/subscriptions/tags');
+  expect(JSON.parse(String(put?.[1]?.body))).toEqual(expect.objectContaining({ tags: ['wolf', 'red_fox'] }));
 });

@@ -599,10 +599,14 @@ fn unchecked(
     Ok(unchecked)
 }
 
+/// The favorites saved as the file at `?2`. Without the index hint SQLite sorts through the
+/// owner's whole favorites index to skip the `ORDER BY`, once per Library file in [`waiting`].
+const FAVORITES: &str =
+    "SELECT provider, remote_id FROM favorite_items INDEXED BY idx_favorite_items_file_path
+    WHERE user_id = ?1 AND file_path = ?2 ORDER BY provider, remote_id";
+
 fn favorites(c: &Connection, path: &str) -> Result<Vec<Candidate>> {
-    let mut s = c.prepare(
-        "SELECT provider, remote_id FROM favorite_items WHERE user_id = ?1 AND file_path = ?2 ORDER BY provider, remote_id",
-    )?;
+    let mut s = c.prepare(FAVORITES)?;
     let rows = s
         .query_map(params![OWNER_ID, path], |r| {
             Ok(Candidate {
