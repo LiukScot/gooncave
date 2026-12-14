@@ -335,7 +335,11 @@ class Engine {
       const stale = await this.sessionCookie(base, names);
       for (;;) {
         const event = await events.next();
-        if (event === 'closed') return null;
+        if (event === 'closed') {
+          const held = (await this.session.cookies.get({ url: `${base}/` })).map((cookie) => cookie.name);
+          console.error(`[developer] ${title} closed before a session: GoonCave's browser holds ${held.length ? held.join(', ') : 'no cookies'} for ${new URL(base).hostname}, and waits for ${names.join(' and ')}.`);
+          return null;
+        }
         if (event === 'failed') continue;
         const current = await this.sessionCookie(base, names);
         if (!current) continue;
@@ -346,7 +350,10 @@ class Engine {
           username = await this.run(view.webContents, this.scripts.username).catch(() => null);
         }
         if (typeof username !== 'string' || username === '') username = null;
-        if (username || current !== stale) return { session: current, username };
+        if (username || current !== stale) {
+          console.error(`[developer] ${title} ended with a session${current === stale ? ' GoonCave\'s browser already held' : ''}, ${username ? 'with' : 'without'} the account.`);
+          return { session: current, username };
+        }
       }
     } finally {
       events.dispose();
