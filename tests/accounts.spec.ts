@@ -40,8 +40,10 @@ for (const [device, size] of [['phone', { width: 375, height: 812 }], ['desktop'
     await stubRule34(page);
     await page.goto('/app/settings/accounts');
     const row = page.getByRole('link', { name: /Rule34/ });
-    await expect(row).toContainText('Add your API key.');
+    // Rule34 has no answer yet, so the list asks it once and shows what it said.
+    await expect(row).toContainText('The site needs your User ID and API key to search.');
     await expect(row.locator('.site-access-chip', { hasText: 'Favorites' })).toHaveText('Favorites: needs setup');
+    await expect(row.locator('.site-access-chip', { hasText: 'Login' })).toHaveText('Login: works');
     expect(await fitsTheWidth(page)).toBe(true);
 
     await row.click();

@@ -1,15 +1,27 @@
 import { Link } from '@tanstack/react-router';
 import { ChevronRight } from 'lucide-react';
+import { useEffect } from 'react';
 
 import { firstProblem } from './siteAccess';
 import { SiteAccessBadges } from './SiteAccessBadges';
 
 import type { BooruSite } from '@/api';
 import { SiteLogo } from '@/features/file-detail/SourcesDialog';
+import { useSiteAccessCheck } from '@/hooks/booru-sites';
 
-/** One configured site in the list: what works and its first problem, leading to its page. */
+/**
+ * One configured site in the list: what works and its first problem, leading to its page. A site
+ * the core has no answer from is asked once while the app runs; the core keeps what it answers.
+ */
 export function ConfiguredSiteCard({ site }: { site: BooruSite }) {
-  const problem = firstProblem(site.access);
+  const check = useSiteAccessCheck(site.id);
+  const { refetch } = check;
+  const neverAsked = site.access.read.state === 'unchecked' && check.status === 'pending' && check.fetchStatus === 'idle';
+  useEffect(() => {
+    if (neverAsked) void refetch();
+  }, [neverAsked, refetch]);
+  const checking = check.fetchStatus === 'fetching';
+  const problem = checking ? 'Checking…' : firstProblem(site.access);
   return (
     <Link
       to="/app/settings/accounts/$siteId"

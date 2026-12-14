@@ -37,6 +37,9 @@ Accepted on 2026-12-14, for #604.
   `access::record` is the one place that decides what an answer means. The
   table stays on the device: it is not synced or backed up.
 - **One check when a site's page opens**, which also updates the list.
+- **One check for a site the core has no answer from**, when Accounts lists it:
+  a site just added, or one whose address or credentials changed. It runs once
+  while the app runs, so a site that cannot be reached is not asked on every visit.
 - **The feature table goes.** Each suggested site names what it adds to
   every site (favorites, tag search, hot, popular, vote, relations, pools).
 - **Adding asks for no credentials.** Add site has its own page: type any
@@ -67,8 +70,8 @@ Accepted on 2026-12-14, for #604.
 
 ## Consequences
 
-- A site that never answered since it was added, or since its credentials
-  changed, says "not checked" until it is used or its page is opened.
+- A site that cannot be reached when Accounts first lists it stays "not
+  checked" until the next start, until it is used or until its page is opened.
 - Searches outside Explore (subscription feeds, relations) and reading a
   favorites list that works do not update the state: the first reads through
   other paths, the second does not prove adding favorites works.
