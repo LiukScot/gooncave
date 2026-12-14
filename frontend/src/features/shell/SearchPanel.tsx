@@ -331,7 +331,7 @@ export function PanelChoice<T extends string>({
           </button>
         );
         return option.help ? (
-          <div className="explore-hot-control" key={option.value}>
+          <div className="btn-help" key={option.value}>
             {button}
             <HelpPopover text={option.help} />
           </div>

@@ -486,6 +486,21 @@ export type BooruSite = {
   engineSupportsSessionCookie: boolean;
   /** Name of the site GoonCave's browser signs in to, like "Rule34"; null elsewhere. */
   browserSignIn: string | null;
+  /** What the site last answered, kept by the core; a credential known to be missing wins. */
+  access: SiteAccess;
+};
+
+/** `missing`: a credential is not saved; `refused`: the site said no. */
+export type SiteAccessState = {
+  state: 'ok' | 'missing' | 'refused' | 'unchecked';
+  message: string | null;
+};
+
+/** Read posts, change favorites and the saved sign-in; null where the site has no such thing. */
+export type SiteAccess = {
+  read: SiteAccessState;
+  favorites: SiteAccessState | null;
+  login: SiteAccessState | null;
 };
 
 export type BooruDetectionAttemptStatus =

@@ -107,3 +107,58 @@ async fn keys_of_sites_from_other_devices_move_to_the_site_at_the_same_address()
         );
     assert_eq!(relations, "local-rule34");
 }
+
+#[tokio::test]
+async fn sites_are_listed_by_name_whatever_the_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    db.call(|c| {
+        for (id, name, order) in [("a", "rule34", 0), ("b", "Danbooru", 1), ("c", "e926", 2)] {
+            c.execute(
+                &format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, enabled, sort_order, created_at, updated_at)
+                  VALUES (?1, '{OWNER_ID}', ?2, 'danbooru', 'https://' || ?1 || '.example', 0, 1, ?3, {NOW}, {NOW})"),
+                params![id, name, order],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let names: Vec<String> = sites(&db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(names, ["Danbooru", "e926", "rule34"]);
+}
+
+#[tokio::test]
+async fn a_new_site_syncs_and_favorites_matches_unless_asked_not_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let add = |name: &str, extra: Value| {
+        let mut body = json!({"name": name, "engine": "danbooru", "baseUrl": format!("https://{name}.example")});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        create(State(db.clone()), Ok(Json(body)))
+    };
+    add("plain", json!({})).await.unwrap();
+    add(
+        "off",
+        json!({"siteAutoSyncMidnight": false, "siteAutoFavEnabled": false}),
+    )
+    .await
+    .unwrap();
+    let sites = sites(&db).await.unwrap();
+    let flags = |name: &str| {
+        let site = &sites.iter().find(|s| s.name == name).unwrap().public;
+        (
+            site["siteAutoSyncMidnight"].clone(),
+            site["siteAutoFavEnabled"].clone(),
+        )
+    };
+    assert_eq!(flags("plain"), (json!(true), json!(true)));
+    assert_eq!(flags("off"), (json!(false), json!(false)));
+}

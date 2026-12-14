@@ -13,6 +13,9 @@ pub(super) const NO_ANSWER: &str =
 pub(super) const LOOKUP_TIMED_OUT: &str =
     "The site's address lookup timed out. Check your connection and try again.";
 const SITE_FAULT: &str = "The site has a problem of its own and could not answer. Try again later.";
+/// A search the site finds too long or too broad: about the search, not the account.
+pub(crate) const SEARCH_REFUSED: &str =
+    "The site refused this search. Reduce the number of tags or change the search terms.";
 
 /// Whether `error` says nothing about the post asked for: the site did not answer, is down, has
 /// a fault of its own or asks for a pause, or the browser that reads it stopped. The same request may work later.
@@ -44,7 +47,7 @@ pub(super) fn status_message(status: u16) -> &'static str {
     match status {
         401 | 403 => "The site refused access. Check your API key or session in Accounts; it may also require a browser verification.",
         404 => NOT_FOUND,
-        422 => "The site refused this search. Reduce the number of tags or change the search terms.",
+        422 => SEARCH_REFUSED,
         429 => "The site is limiting requests. Wait a moment and try again.",
         // Gateways and Cloudflare (520-530) answer these when the site behind them is down.
         502..=504 | 520..=530 => OFFLINE,

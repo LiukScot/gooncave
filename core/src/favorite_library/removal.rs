@@ -75,7 +75,7 @@ pub(crate) async fn reverse_before_delete(db: &Database, path: &Path) -> Result<
             .iter()
             .find(|s| remote::provider(s) == provider && s.public["siteReverseSyncEnabled"] == true)
         {
-            remote::set(&Transport::default(), site, &id, false).await?;
+            crate::boorus::access::favorite(db, &Transport::default(), site, &id, false).await?;
             let (provider, id, path, site) =
                 (provider.clone(), id.clone(), path.clone(), site.id.clone());
             db.call(move |c| {

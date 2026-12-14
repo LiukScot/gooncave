@@ -121,6 +121,12 @@ fn site(r: &Record, freed: &mut Vec<String>) -> Result<bool> {
         // The folder may be written by anyone holding its password: credentials saved
         // here never follow a site to another address or engine.
         (Some(d), Some(id)) => {
+            // What the site answered was about its old address or engine.
+            tx.execute(
+                "DELETE FROM site_access WHERE site_id = ?1 AND EXISTS (SELECT 1 FROM user_booru_sites
+                 WHERE id = ?1 AND (base_url <> ?2 OR engine <> ?3))",
+                params![id, text(d, "baseUrl")?, text(d, "engine")?],
+            )?;
             tx.execute(&format!("UPDATE user_booru_sites SET name = ?1, enabled = ?2, sort_order = ?3,
                 username = CASE WHEN base_url = ?4 AND engine = ?5 THEN username END,
                 api_key = CASE WHEN base_url = ?4 AND engine = ?5 THEN api_key END,

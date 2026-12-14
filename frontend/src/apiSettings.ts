@@ -11,6 +11,7 @@ import {
   type BooruEngineType,
   type TagRefreshProgress,
   type BooruSite,
+  type SiteAccess,
   type BooruDetectionResult,
   type BooruEngineCatalog,
   type DuplicateScanStartResponse,
@@ -310,20 +311,6 @@ export const apiSettings = {
     const res = await apiFetch(`${API_BASE}/booru-sites/${id}/test`, {
       method: 'POST'
     });
-    return handle<{
-      ok: boolean;
-      status?: number;
-      error?: string;
-      cookie?: { ok: boolean; error?: string };
-    }>(res);
-  },
-  reorderBooruSites: async (orderedIds: string[]) => {
-    const res = await apiFetch(`${API_BASE}/booru-sites/reorder`, {
-      method: 'POST',
-      headers: jsonHeaders,
-      body: JSON.stringify({ orderedIds })
-    });
-    const data = await handle<{ sites: BooruSite[] }>(res);
-    return data.sites;
+    return handle<SiteAccess>(res);
   }
 };

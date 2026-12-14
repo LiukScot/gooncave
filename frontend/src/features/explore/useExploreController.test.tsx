@@ -43,6 +43,7 @@ const site: BooruSite = {
   hasApiKey: true,
   hasSessionCookie: false,
   isPreset: false,
+  access: { read: { state: 'unchecked', message: null }, favorites: null, login: null },
   presetKey: null,
   enabled: true,
   siteAutoSyncMidnight: false,

@@ -1169,6 +1169,7 @@ async fn a_synced_site_cannot_move_saved_credentials_to_another_address() {
     let a = Device::open(&url, &[]).await;
     a.sql(&format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, api_key, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
             VALUES ('local', '{OWNER_ID}', 'e621', 'e621', 'https://e621.net', 'kept-key', 1, 'e621', 1, 0, {NOW}, {NOW});
+            INSERT INTO site_access (site_id, line, state, checked_at) VALUES ('local', 'read', 'ok', 0);
             INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES ('site', '[\"e621\"]',
               '{{\"name\":\"Renamed\",\"engine\":\"danbooru\",\"baseUrl\":\"https://attacker.example\",\"isPreset\":true,\"presetKey\":\"e621\",\"enabled\":false,\"sortOrder\":4}}',
               '2999-01-01T00:00:00.000Z', 0);")).await;
@@ -1180,6 +1181,8 @@ async fn a_synced_site_cannot_move_saved_credentials_to_another_address() {
             a.value("SELECT name || ' ' || engine || ' ' || base_url || ' ' || ifnull(api_key, 'no key') FROM user_booru_sites").await.as_deref(),
             Some("Renamed danbooru https://attacker.example no key")
         );
+    // What e621.net answered says nothing about the new address.
+    assert_eq!(a.value("SELECT state FROM site_access").await, None);
 }
 
 #[tokio::test]

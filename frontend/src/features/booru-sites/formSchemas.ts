@@ -1,34 +1,6 @@
 import { z } from 'zod';
 
-import { ensureHttps } from '../../urlUtils';
-
-import type { BooruEngineType } from '@/api';
-
-const normalizedUrlSchema = z
-  .string()
-  .trim()
-  .min(1, 'Base URL is required')
-  .transform((value) => ensureHttps(value))
-  .pipe(z.string().url('Base URL must be a valid URL'));
-
 const trimStringSchema = z.string().transform((value) => value.trim());
-
-export const booruSiteAddSchema = z.object({
-  name: z
-    .string()
-    .trim()
-    .min(1, 'Name is required')
-    .max(100, 'Name must be at most 100 characters'),
-  baseUrl: normalizedUrlSchema,
-  username: trimStringSchema,
-  apiKey: trimStringSchema,
-  sessionCookie: z.string().default(''),
-  cookieA: z.string().default(''),
-  cookieB: z.string().default('')
-});
-
-export type BooruSiteAddFormInput = z.input<typeof booruSiteAddSchema>;
-export type BooruSiteAddFormValues = z.output<typeof booruSiteAddSchema>;
 
 export const createBooruCredentialSchema = (credentialSchema: string) =>
   z
@@ -73,29 +45,6 @@ export type BooruCredentialFormValues = z.output<
 const toNullableTrimmed = (value: string): string | null => {
   const trimmed = value.trim();
   return trimmed ? trimmed : null;
-};
-
-export const toBooruSiteCreatePayload = (
-  values: BooruSiteAddFormValues,
-  engine: BooruEngineType
-) => {
-  // A FurAffinity site added without cookies signs in from its card afterwards.
-  const furAffinityCookie =
-    engine === 'furaffinity' && values.cookieA.trim() && values.cookieB.trim()
-      ? `a=${values.cookieA.trim()}; b=${values.cookieB.trim()}`
-      : null;
-  return {
-    name: values.name.trim(),
-    engine,
-    baseUrl: ensureHttps(values.baseUrl),
-    username: toNullableTrimmed(values.username),
-    apiKey: toNullableTrimmed(values.apiKey),
-    sessionCookie:
-      engine === 'furaffinity'
-        ? furAffinityCookie
-        : toNullableTrimmed(values.sessionCookie),
-    enabled: true
-  };
 };
 
 // `null` explicitly clears a stored value; an omitted field leaves it

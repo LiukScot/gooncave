@@ -1,4 +1,4 @@
-//! The booru site routes: create, update, remove, reorder, sign in, test and detect.
+//! The booru site routes: create, update, remove, sign in, test and detect.
 
 use super::*;
 
@@ -21,7 +21,7 @@ pub(super) async fn create(
  // A known site keeps its preset key when added by hand: favorites, read marks and sync records
  // name it by that key, and under its own id they would look missing and download again.
  let preset=presets().as_array().into_iter().flatten().find(|p|p["baseUrl"]==base.as_str()&&p["engine"].as_str()==engine.as_deref()).and_then(|p|p["key"].as_str()).map(str::to_owned);
- tx.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,username,api_key,session_cookie,is_preset,preset_key,enabled,sort_order,site_auto_sync_midnight,site_reverse_sync_enabled,site_auto_fav_enabled,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?14,?15,?9,?10,?11,?12,?13,{NOW},{NOW})"),params![id,OWNER_ID,text(&v,"name",100,true)?,engine,base,text(&v,"username",100,false)?,text(&v,"apiKey",4096,false)?,text(&v,"sessionCookie",8192,false)?,v["enabled"].as_bool().unwrap_or(true),order,v["siteAutoSyncMidnight"].as_bool().unwrap_or(false),v["siteReverseSyncEnabled"].as_bool().unwrap_or(false),v["siteAutoFavEnabled"].as_bool().unwrap_or(false),preset.is_some(),preset])?;
+ tx.execute(&format!("INSERT INTO user_booru_sites (id,user_id,name,engine,base_url,username,api_key,session_cookie,is_preset,preset_key,enabled,sort_order,site_auto_sync_midnight,site_reverse_sync_enabled,site_auto_fav_enabled,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?14,?15,?9,?10,?11,?12,?13,{NOW},{NOW})"),params![id,OWNER_ID,text(&v,"name",100,true)?,engine,base,text(&v,"username",100,false)?,text(&v,"apiKey",4096,false)?,text(&v,"sessionCookie",8192,false)?,v["enabled"].as_bool().unwrap_or(true),order,v["siteAutoSyncMidnight"].as_bool().unwrap_or(true),v["siteReverseSyncEnabled"].as_bool().unwrap_or(false),v["siteAutoFavEnabled"].as_bool().unwrap_or(true),preset.is_some(),preset])?;
  tx.commit()?;Ok(false)}).await?;
     if duplicate {
         return Ok((
@@ -57,6 +57,8 @@ pub(super) async fn update(
  if v.get(key).is_some(){let value=text(&v,key,max,key=="name")?;tx.execute(&format!("UPDATE user_booru_sites SET {column}=?1 WHERE id=?2 AND user_id=?3"),params![value,id,OWNER_ID])?;}}
  for (key,column) in [("enabled","enabled"),("siteAutoSyncMidnight","site_auto_sync_midnight"),("siteReverseSyncEnabled","site_reverse_sync_enabled"),("siteAutoFavEnabled","site_auto_fav_enabled")]{
  if let Some(value)=v[key].as_bool(){tx.execute(&format!("UPDATE user_booru_sites SET {column}=?1 WHERE id=?2 AND user_id=?3"),params![value,id,OWNER_ID])?;}}
+ // What the site answered was about the old address or credentials.
+ if ["baseUrl","engine","username","apiKey","sessionCookie"].iter().any(|k|v.get(*k).is_some()){access::forget(&tx,&id)?;}
  tx.execute(&format!("UPDATE user_booru_sites SET updated_at={NOW} WHERE id=?1 AND user_id=?2"),params![id,OWNER_ID])?;
  tx.commit()?;Ok(false)}).await?;
     if duplicate {
@@ -107,40 +109,6 @@ pub(super) async fn remove(
     crate::site_removal::clean_up(&db, removed).await?;
     Ok(Json(json!({"ok":true})).into_response())
 }
-pub(super) async fn reorder(
-    State(db): State<Database>,
-    p: std::result::Result<Json<Value>, axum::extract::rejection::JsonRejection>,
-) -> Result<Json<Value>> {
-    let v = payload(p)?;
-    let ids = v["orderedIds"]
-        .as_array()
-        .filter(|a| !a.is_empty() && a.len() <= MAX_SITES)
-        .ok_or_else(|| Error::Invalid("Supply the site's orderedIds list.".into()))?
-        .clone();
-    db.call(move |c| {
-        let tx = c.transaction()?;
-        let mut seen = std::collections::HashSet::new();
-        for (i, id) in ids.iter().enumerate() {
-            let id = id
-                .as_str()
-                .filter(|s| seen.insert(*s))
-                .ok_or_else(|| Error::Invalid("Site IDs must be unique strings.".into()))?;
-            if tx.execute(
-                "UPDATE user_booru_sites SET sort_order=?1 WHERE id=?2 AND user_id=?3",
-                params![i as i64, id, OWNER_ID],
-            )? != 1
-            {
-                return Err(Error::Invalid(
-                    "The ordered list contains an unknown site.".into(),
-                ));
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    })
-    .await?;
-    list(State(db)).await
-}
 /// Opens the browser engine's sign-in window and returns the session it ended with.
 /// The frontend saves it through the normal credential update.
 pub(super) async fn sign_in(
@@ -175,22 +143,9 @@ pub(super) async fn test(State(db): State<Database>, Path(id): Path<String>) -> 
     let Some(site) = site(&db, id).await? else {
         return Ok(crate::files::not_found("Site"));
     };
-    let transport = booru_http::Transport::default();
-    let result = booru_engines::search(&transport, &site, &booru_engines::Search::default()).await;
-    let mut response = match &result {
-        Ok(_) => json!({"ok":true}),
-        Err(e) => json!({"ok":false,"error":e.to_string()}),
-    };
-    if site.cookie.is_some() && matches!(site.engine.as_str(), "gelbooru" | "furaffinity") {
-        response["cookie"] = match result {
-            Ok(posts) => match booru_engines::check_cookie(&transport, &site, &posts).await {
-                Ok(()) => json!({"ok":true}),
-                Err(e) => json!({"ok":false,"error":e.to_string()}),
-            },
-            Err(e) => json!({"ok":false,"error":e.to_string()}),
-        };
-    }
-    Ok(Json(response).into_response())
+    let found = access::check(&booru_http::Transport::default(), &site).await;
+    access::record_check(&db, &site, &found).await;
+    Ok(Json(found).into_response())
 }
 pub(super) async fn detect(
     p: std::result::Result<Json<Value>, axum::extract::rejection::JsonRejection>,

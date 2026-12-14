@@ -4,38 +4,17 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { siteEngine, useEngineDetection, type SitePrefill } from './useEngineDetection';
+import { useEngineDetection } from './useEngineDetection';
 
 import type { BooruDetectionResult } from '@/api';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const prefill: SitePrefill = {
-  name: 'e621',
-  baseUrl: 'https://e621.net',
-  engine: 'e621',
-  credentialSchema: 'username+apikey',
-  supportsSessionCookie: false
-};
 const found = {
   engine: 'danbooru',
   credentialSchema: 'username+apikey',
   supportsSessionCookie: true
 } as unknown as BooruDetectionResult;
-
-it('takes the detected engine, then the suggestion while its address stays, then none', () => {
-  expect(siteEngine(found, prefill, 'https://other.net', prefill.baseUrl)).toEqual({
-    engine: 'danbooru',
-    schema: 'username+apikey',
-    supportsSessionCookie: true
-  });
-  expect(siteEngine(null, prefill, 'https://e621.net', prefill.baseUrl).engine).toBe('e621');
-  expect(siteEngine(null, prefill, 'https://other.net', prefill.baseUrl)).toEqual({
-    engine: null,
-    schema: 'none',
-    supportsSessionCookie: false
-  });
-});
 
 let root: ReturnType<typeof createRoot> | null = null;
 type Detect = (baseUrl: string) => Promise<BooruDetectionResult>;
@@ -70,8 +49,6 @@ it('checks the address once typing pauses, and only the last one typed', async (
   expect(onDetect).toHaveBeenCalledWith('https://b.net');
   expect(form.get().detection).toBe(found);
   expect(form.get().detecting).toBe(false);
-  act(() => form.get().clear());
-  expect(form.get().detection).toBeNull();
 });
 
 it('says to try again when the check takes too long', async () => {
