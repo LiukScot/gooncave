@@ -132,6 +132,19 @@ impl Job {
         *self.dirty.lock().unwrap_or_else(|p| p.into_inner()) = Dirty::all();
     }
 
+    /// How long after the last cycle the next automatic upload waits.
+    pub(super) fn gap(&self) -> Duration {
+        let dirty = self.dirty.lock().unwrap_or_else(|p| p.into_inner());
+        let only_read_marks = dirty.kinds.iter().all(|kind| *kind == "read_post")
+            && dirty.files.as_ref().is_some_and(HashSet::is_empty)
+            && !self.pending_upload.load(Ordering::Relaxed);
+        if only_read_marks {
+            READ_MARK_GAP
+        } else {
+            CHANGE_GAP
+        }
+    }
+
     pub(super) fn due(&self) -> bool {
         self.changed.load(Ordering::Relaxed)
             && millis().saturating_sub(self.last_change.load(Ordering::Relaxed))
