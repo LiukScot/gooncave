@@ -1,60 +1,61 @@
-import { Plus } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
+import type { ReactNode } from 'react';
 
-import { SUGGESTION_PRESETS } from '@/features/booru-sites/BooruSitesPanelText';
+import type { BooruEngineCatalog } from '@/api';
+import type { SuggestionPreset } from '@/features/booru-sites/BooruSitesPanelText';
+import { engineFeatures } from '@/features/booru-sites/shared';
 import { SiteLogo } from '@/features/file-detail/SourcesDialog';
-import { scrollSidewaysOnWheel } from '@/lib/scrollSidewaysOnWheel';
 
-export type SuggestionPreset = (typeof SUGGESTION_PRESETS)[number];
-
-/** The supported sites as cards to pick from, then a card to add any other address. */
+/** The supported sites as rows like the Accounts list, each with what it can do. */
 export function SiteSuggestions({
   presets,
-  busyEngine,
-  onPick,
-  onCustom
+  engines,
+  onPick
 }: {
   presets: readonly SuggestionPreset[];
-  /** An engine whose card is waiting on a click already being handled. */
-  busyEngine: SuggestionPreset['engine'] | null;
+  engines: BooruEngineCatalog['engines'];
   onPick: (preset: SuggestionPreset) => void;
-  onCustom: () => void;
 }) {
   return (
-    <div className="file-detail-source-carousel favorites-suggestions-row" ref={scrollSidewaysOnWheel}>
-      {presets.map((preset) => (
-        <div key={preset.key} className="file-detail-source-card">
-          <button
-            type="button"
-            className="file-detail-source-card-link favorites-suggestion-button"
-            disabled={busyEngine === preset.engine}
-            aria-busy={busyEngine === preset.engine}
+    <div className="site-list-wrap">
+      <div className="list-group list-group-segmented site-list">
+        {presets.map((preset) => (
+          <SiteRow
+            key={preset.key}
+            logo={<SiteLogo url={preset.baseUrl} className="site-row-logo" />}
+            name={preset.name}
+            detail={new URL(preset.baseUrl).host}
+            features={engineFeatures(engines.find((engine) => engine.type === preset.engine)).join(' · ')}
             onClick={() => onPick(preset)}
-          >
-            <SiteLogo url={preset.baseUrl} />
-            <span className="file-detail-source-card-body">
-              <span className="text-muted-foreground text-xs uppercase">Suggested</span>
-              <span className="font-semibold truncate">{preset.name}</span>
-              <span className="text-muted-foreground text-sm truncate">{new URL(preset.baseUrl).host}</span>
-            </span>
-          </button>
-        </div>
-      ))}
-      <div className="file-detail-source-card">
-        <button
-          type="button"
-          className="file-detail-source-card-link favorites-suggestion-button"
-          onClick={onCustom}
-        >
-          <span className="file-detail-source-logo favorites-suggestion-new" aria-hidden="true">
-            <Plus />
-          </span>
-          <span className="file-detail-source-card-body">
-            <span className="text-muted-foreground text-xs uppercase">Custom</span>
-            <span className="font-semibold truncate">New site</span>
-            <span className="text-muted-foreground text-sm">Any booru address</span>
-          </span>
-        </button>
+          />
+        ))}
       </div>
     </div>
+  );
+}
+
+function SiteRow({
+  logo,
+  name,
+  detail,
+  features,
+  onClick
+}: {
+  logo: ReactNode;
+  name: string;
+  detail: string;
+  features: string;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" className="list-group-item flex w-full items-center gap-3 text-left text-foreground" onClick={onClick}>
+      {logo}
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium truncate">{name}</span>
+        <span className="block text-muted-foreground text-sm truncate">{detail}</span>
+        {features ? <span className="mt-1 block text-muted-foreground text-xs">{features}</span> : null}
+      </span>
+      <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+    </button>
   );
 }

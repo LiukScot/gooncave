@@ -106,6 +106,17 @@ fn answers_to_requests_sent_before_the_pause_add_no_strike() {
     note(&target, 429, None, Instant::now());
     assert_eq!(strikes(&target), 2);
 }
+/// Forgets the pause a test's 429s left on its local server. The pauses are shared by the whole
+/// process and kept by host and port, so once the server stops, another test that is given the
+/// same port would be refused without asking.
+struct ForgetPause(String);
+impl Drop for ForgetPause {
+    fn drop(&mut self) {
+        if let Some(sites) = LIMITED.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            sites.remove(&self.0);
+        }
+    }
+}
 #[tokio::test]
 async fn requests_waiting_for_a_slot_are_not_sent_once_the_site_pauses() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -117,7 +128,9 @@ async fn requests_waiting_for_a_slot_are_not_sent_once_the_site_pauses() {
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let _task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // Declared after the server, so it is dropped while the server still holds the port.
+    let _pause = ForgetPause(site_key(&Url::parse(&base).unwrap()));
     let t = Transport {
         allow_loopback: true,
     };
@@ -134,7 +147,6 @@ async fn requests_waiting_for_a_slot_are_not_sent_once_the_site_pauses() {
         (1..=NETWORK_CONCURRENCY).contains(&asked),
         "asked {asked} times"
     );
-    task.abort();
 }
 #[tokio::test]
 async fn a_site_that_answered_429_is_asked_nothing_until_its_pause_ends() {
@@ -149,7 +161,8 @@ async fn a_site_that_answered_429_is_asked_nothing_until_its_pause_ends() {
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target = Url::parse(&format!("http://{}/posts", listener.local_addr().unwrap())).unwrap();
-    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let _task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let _pause = ForgetPause(site_key(&target));
     let t = Transport {
         allow_loopback: true,
     };
@@ -182,7 +195,6 @@ async fn a_site_that_answered_429_is_asked_nothing_until_its_pause_ends() {
         ASKED.load(Ordering::SeqCst) > asked,
         "the pause did not end"
     );
-    task.abort();
 }
 #[test]
 fn a_file_from_the_browser_engine_says_what_it_is() {

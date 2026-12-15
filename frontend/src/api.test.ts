@@ -278,7 +278,6 @@ test.each<[string, () => Promise<unknown>, string, string, unknown?]>([
   ['cancelBooruTagRefresh', () => api.cancelBooruTagRefresh(), 'POST', '/booru-sites/tags/refresh/cancel'],
   ['signInBooruSite', () => api.signInBooruSite('s1'), 'POST', '/booru-sites/s1/sign-in'],
   ['testBooruSite', () => api.testBooruSite('s1'), 'POST', '/booru-sites/s1/test'],
-  ['reorderBooruSites', () => api.reorderBooruSites(['b', 'a']), 'POST', '/booru-sites/reorder', { orderedIds: ['b', 'a'] }],
   ['getFolders', () => api.getFolders(), 'GET', '/folders'],
   ['restoreFile', () => api.restoreFile('abc'), 'POST', '/trash/abc/restore'],
   ['emptyTrash', () => api.emptyTrash(), 'POST', '/trash/empty'],

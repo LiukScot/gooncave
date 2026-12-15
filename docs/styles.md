@@ -124,7 +124,7 @@ Shapes move on the expressive spring `--ease-spring`. Every animation stops unde
 ## Known traps
 
 - **Wrappers break child selectors.** A rule written with `>` skips an item
-  inside a wrapper (the Explore Hot button sits in `.explore-hot-control`). Use
+  inside a wrapper (a button with a help dot sits in `.btn-help`). Use
   descendant selectors for groups, or style the wrapper's child explicitly.
 - **`:is()` and `:where()` cannot hold pseudo-elements.** List a `::before` as a
   separate selector.

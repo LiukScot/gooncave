@@ -18,8 +18,12 @@ recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
 - On every start, the app reads the remote copy and merges new data into its
   own database.
 - After each change, the app waits a few seconds, then uploads. Each upload
-  rewrites the whole sync file, so uploads are at least 2 minutes apart; Sync
-  now and leaving the app upload at once.
+  rewrites the whole sync file, so uploads are at least 2 minutes apart. When
+  only read marks changed, as while scrolling Subscriptions, they wait up to
+  10 minutes instead. Sync now and leaving the app upload at once.
+- On Linux the core keeps glibc to two memory arenas. With the default, the
+  millions of small allocations of a cycle over a large library left the core
+  at several gigabytes of resident memory with under 1 GB in use.
 - An upload goes to a temporary file first and replaces the sync file only
   once it is complete
   ([ADR 0006](../adr/0006-sync-uploads-move-into-place.md)).

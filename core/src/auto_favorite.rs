@@ -96,7 +96,7 @@ async fn favorite_best(
     if marked {
         return Ok(None);
     }
-    remote::set(t, site, &post, true).await?;
+    crate::boorus::access::favorite(db, t, site, &post, true).await?;
     crate::subscription_feed::set_favorited(db, &site.id, &post, true).await?;
     let (path, key, remote_id) = (file.path.clone(), provider.clone(), post.clone());
     db.call(move |c| {

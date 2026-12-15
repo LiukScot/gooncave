@@ -31,6 +31,7 @@ describe('mapSourcesWithSiteNames', () => {
         hasSessionCookie: false,
         engineSupportsSessionCookie: false,
         browserSignIn: null,
+        access: { read: { state: 'unchecked', message: null }, favorites: null, login: null },
         isPreset: false,
         presetKey: null,
         enabled: true,

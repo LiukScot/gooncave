@@ -194,6 +194,7 @@ fn pictures_argument(mut arguments: impl Iterator<Item = String>) -> Result<Opti
 }
 
 fn main() -> std::process::ExitCode {
+    gooncave_core::limit_memory_arenas();
     let Ok(pictures) = pictures_argument(std::env::args().skip(1)) else {
         eprintln!("Usage: gooncave-desktop [--pictures <folder>]. The GoonCave window starts it.");
         return std::process::ExitCode::FAILURE;

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Outlet, useRouter, useSearch } from '@tanstack/react-router';
+import { Outlet, useParams, useRouter, useSearch } from '@tanstack/react-router';
 import { Images } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 
@@ -9,6 +9,8 @@ import { PageTitle } from './PageTitle';
 import { GALLERY_SCROLL_KEY, useWindowScrollScreen } from './windowScroll';
 
 import { api } from '@/api';
+import { AddSitePicker, AddSiteStep, presetByChoice } from '@/features/booru-sites/AddSitePage';
+import { SitePage } from '@/features/booru-sites/SitePage';
 import { DuplicatesView } from '@/features/duplicates/DuplicatesView';
 import { ThumbnailMatching } from '@/features/duplicates/ThumbnailMatching';
 import { forgetHistoryWithout } from '@/features/explore/exploreSnapshot';
@@ -30,6 +32,7 @@ import { ShortcutSettings } from '@/features/settings/ShortcutSettings';
 import { SubscriptionsSettings } from '@/features/settings/SubscriptionsSettings';
 import { SyncSettings } from '@/features/settings/SyncSettings';
 import { TrashSettings } from '@/features/settings/TrashSettings';
+import { useBooruSites } from '@/hooks/booru-sites';
 import { useExtraSettings } from '@/hooks/settings';
 import { useEdgeSwipeBack } from '@/lib/edgeSwipeBack';
 import { queryKeys } from '@/lib/query-keys';
@@ -263,6 +266,39 @@ export function SettingsAccountsRouteView() {
         favoritesAvailable={authUser.capabilities?.favorites !== false}
         {...sourceFavoritesCtl.favoritesAccountsProps}
       />
+    </SettingsSubpage>
+  );
+}
+
+export function SettingsAccountSiteRouteView() {
+  const { authUser } = useAppShellContext();
+  const { siteId } = useParams({ strict: false });
+  const site = useBooruSites().data?.find((entry) => entry.id === siteId);
+  if (authUser.capabilities?.boorus === false) return <FeatureUnavailable feature="Booru accounts" />;
+  return (
+    <SettingsSubpage title={site?.name ?? 'Site'} back="accounts">
+      <SitePage siteId={siteId ?? ''} />
+    </SettingsSubpage>
+  );
+}
+
+export function SettingsAddSiteRouteView() {
+  const { authUser } = useAppShellContext();
+  if (authUser.capabilities?.boorus === false) return <FeatureUnavailable feature="Booru accounts" />;
+  return (
+    <SettingsSubpage title="Add a site" back="accounts">
+      <AddSitePicker />
+    </SettingsSubpage>
+  );
+}
+
+export function SettingsAddSiteStepRouteView() {
+  const { authUser } = useAppShellContext();
+  const { choice } = useParams({ strict: false });
+  if (authUser.capabilities?.boorus === false) return <FeatureUnavailable feature="Booru accounts" />;
+  return (
+    <SettingsSubpage title={presetByChoice(choice ?? '')?.name ?? 'Add a site'} back="add-site">
+      <AddSiteStep choice={choice ?? ''} />
     </SettingsSubpage>
   );
 }

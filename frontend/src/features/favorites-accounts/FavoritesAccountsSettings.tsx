@@ -2,7 +2,6 @@ import { useState } from 'react';
 
 import type { FavoriteSyncStatus } from '@/api';
 import { BooruSitesPanel } from '@/BooruSitesPanel';
-import { BooruEngineSupportTable } from '@/features/booru-sites/BooruEngineSupportTable';
 import { formatDateTime } from '@/lib/format';
 
 type FetchState = { loading: boolean; error: string | null };
@@ -38,7 +37,7 @@ export function FavoritesAccountsSettings({
         <div className="card bg-transparent text-foreground border-0 h-full settings-section-card">
           <div className="card-body">
             <p className="text-muted-foreground text-sm mb-4">
-              Configure the sites and credentials used to browse Explore.
+              Your sites and what works on each. Open a site to fix what does not.
             </p>
 
             {favoritesAvailable ? (
@@ -126,12 +125,7 @@ export function FavoritesAccountsSettings({
               </div>
             ) : null}
 
-            <BooruSitesPanel
-              className="mb-6"
-              showSuggestions
-            />
-
-            <BooruEngineSupportTable />
+            <BooruSitesPanel className="mt-4" />
           </div>
         </div>
       </div>

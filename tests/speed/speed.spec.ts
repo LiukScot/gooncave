@@ -128,7 +128,8 @@ async function mockBooru(page: Page, origin: string) {
   await page.route('**/booru-sites', (route) => route.fulfill({ json: { sites: [{
     id: 'fixture', name: 'Fixture', engine: 'e621', baseUrl: 'https://fixture.invalid',
     enabled: true, username: 'fixture', hasApiKey: true, hasSessionCookie: false,
-    engineCredentialSchema: 'username_api_key', sortOrder: 0
+    engineCredentialSchema: 'username_api_key', sortOrder: 0,
+    access: { read: { state: 'ok', message: null }, favorites: { state: 'ok', message: null }, login: null }
   }] } }));
   await page.route('**/explore/posts?*', (route) => route.fulfill({ json: { posts: explorePosts, siteErrors: [], sites: ['fixture'] } }));
   // The saved feed comes from the core's own copy, which a sync fills from the sites.

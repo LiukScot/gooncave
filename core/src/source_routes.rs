@@ -96,7 +96,7 @@ fn overview(c: &rusqlite::Connection, ready: &str) -> Result<Value> {
             JOIN files f ON f.id=pairs.file_id JOIN library_folders folders ON folders.id=f.folder_id
             WHERE folders.user_id=?1 GROUP BY pairs.source
         ) found ON found.source=coalesce(site.preset_key,site.id)
-        WHERE site.user_id=?1 AND site.enabled=1 ORDER BY coalesce(found.hits,0) DESC,site.sort_order,site.id LIMIT 64")?;
+        WHERE site.user_id=?1 AND site.enabled=1 ORDER BY coalesce(found.hits,0) DESC,site.name COLLATE NOCASE,site.id LIMIT 64")?;
     let mut sources = s
         .query_map([OWNER_ID], |r| {
             let key = r.get::<_, String>(0)?;

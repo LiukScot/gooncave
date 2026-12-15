@@ -674,9 +674,11 @@ pub(crate) fn own_copy_first<T>(
     post: impl Fn(&T) -> (String, String),
 ) -> Result<Vec<T>> {
     // A file only on another device has no extension in its path, so the format is left out.
+    // One whose size was never read matches no post.
     let own: Option<(i64, i64, i64)> = c
         .query_row(
-            "SELECT width, height, size_bytes FROM files WHERE sha256 = ?1 LIMIT 1",
+            "SELECT width, height, size_bytes FROM files
+             WHERE sha256 = ?1 AND width > 0 AND height > 0 LIMIT 1",
             [sha],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -1266,16 +1268,20 @@ fn summary(c: &mut Connection) -> Result<Value> {
     }
     // Replacements sync, so this counts those of every device, as the list below shows them.
     outcomes["replaced"] = json!(replaced);
+    // A copy whose size was never read shows as unknown.
     let copy = |r: &rusqlite::Row, at: usize| -> rusqlite::Result<Value> {
-        let path: Option<String> = r.get(at + 3)?;
-        Ok(match path {
-            None => Value::Null,
-            Some(path) => json!({
-                "width": r.get::<_, i64>(at)?,
-                "height": r.get::<_, i64>(at + 1)?,
+        let size = (
+            r.get::<_, Option<i64>>(at)?,
+            r.get::<_, Option<i64>>(at + 1)?,
+        );
+        Ok(match (r.get::<_, Option<String>>(at + 3)?, size) {
+            (Some(path), (Some(width), Some(height))) => json!({
+                "width": width,
+                "height": height,
                 "bytes": r.get::<_, i64>(at + 2)?,
                 "extension": extension(&path),
             }),
+            _ => Value::Null,
         })
     };
     let recent: Vec<Value> = {

@@ -1,4 +1,4 @@
-import type { BooruCredentialSchema, BooruEngineType } from '@/api';
+import type { BooruCredentialSchema, BooruEngineCatalog, BooruEngineType } from '@/api';
 
 export const FURAFFINITY_WARNING =
   'Unofficial FurAffinity integration. GoonCave uses your session to read and update favorites. FurAffinity does not support this app and may block automated traffic. GoonCave limits requests to one per second and retries temporary failures. Use at your own risk and sign in again if the session expires.';
@@ -92,3 +92,19 @@ export const credentialFieldsForSchema = (schema: BooruCredentialSchema) => {
       };
   }
 };
+
+type EngineEntry = BooruEngineCatalog['engines'][number];
+
+/** What an engine adds beyond what every site does (tags, source matching, newest posts). */
+const ENGINE_FEATURES: [string, (engine: EngineEntry) => boolean][] = [
+  ['Favorites', (engine) => engine.defaultCapabilities.favorites],
+  ['Tag search', (engine) => engine.supportsExploreTagSearch],
+  ['Hot', (engine) => engine.supportedExploreSorts.includes('hot')],
+  ['Popular', (engine) => engine.supportedExploreSorts.includes('popular')],
+  ['Vote', (engine) => engine.defaultCapabilities.vote],
+  ['Relations', (engine) => engine.supportsRelations],
+  ['Pools', (engine) => engine.supportsPools]
+];
+
+export const engineFeatures = (engine: EngineEntry | undefined) =>
+  engine ? ENGINE_FEATURES.filter(([, has]) => has(engine)).map(([label]) => label) : [];
