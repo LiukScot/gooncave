@@ -1,5 +1,5 @@
 import { Pencil, X } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 
 import { FoldedBox } from '@/components/FoldedBox';
@@ -167,3 +167,35 @@ export const offerUndo = (message: string, putBack: () => Promise<unknown>) =>
       onClick: () => void putBack().catch((error: Error) => toast.error(error.message))
     }
   });
+
+/**
+ * `list` with `entry` back where it stood in `before`, the list it was removed from: ahead of the
+ * first entry that followed it and is still there, or last. Every change made since stays.
+ */
+export const putBack = (list: readonly string[], before: readonly string[], entry: string): string[] => {
+  if (list.includes(entry)) return [...list];
+  const next = before.slice(before.indexOf(entry) + 1).find((other) => list.includes(other));
+  const at = next === undefined ? list.length : list.indexOf(next);
+  return [...list.slice(0, at), entry, ...list.slice(at)];
+};
+
+/**
+ * Removes an entry of `list` with `save`, then offers an Undo that puts it back into the list as
+ * it is when Undo is pressed: an Undo pressed after other changes keeps them.
+ */
+export function useRemoveWithUndo(list: string[], save: (next: string[]) => Promise<boolean>) {
+  const latest = useRef(list);
+  useEffect(() => {
+    latest.current = list;
+  });
+  // The list being saved counts at once: an Undo pressed while a save runs must not undo it.
+  const saveLatest = (next: string[]) => {
+    latest.current = next;
+    return save(next);
+  };
+  return async (entry: string, message: string) => {
+    const before = list;
+    if (!(await saveLatest(list.filter((other) => other !== entry)))) return;
+    offerUndo(message, () => saveLatest(putBack(latest.current, before, entry)));
+  };
+}

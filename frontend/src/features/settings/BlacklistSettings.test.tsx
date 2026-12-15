@@ -116,6 +116,32 @@ it('removes a tag and offers an Undo that puts the list back', async () => {
   expect(state.mutateAsync).toHaveBeenLastCalledWith({ tags: ['gore', 'scat'] });
 });
 
+it('keeps a later removal when the Undo of an earlier one is pressed', async () => {
+  render();
+  await act(async () => button('Show gore again').click());
+  const [, options] = vi.mocked(toast.success).mock.calls[0]!;
+  // The saved list comes back from the core without gore, then scat is removed too.
+  state.tags = ['scat'];
+  act(() => root!.render(<BlacklistSettings />));
+  await act(async () => button('Show scat again').click());
+  state.tags = [];
+  act(() => root!.render(<BlacklistSettings />));
+  await act(async () => (options as unknown as { action: { onClick: () => void } }).action.onClick());
+  expect(state.mutateAsync).toHaveBeenLastCalledWith({ tags: ['gore'] });
+});
+
+it('keeps a later removal still saving when the Undo of an earlier one is pressed', async () => {
+  render();
+  await act(async () => button('Show gore again').click());
+  const [, options] = vi.mocked(toast.success).mock.calls[0]!;
+  state.tags = ['scat'];
+  act(() => root!.render(<BlacklistSettings />));
+  state.mutateAsync.mockReturnValueOnce(new Promise(() => {}));
+  act(() => button('Show scat again').click());
+  await act(async () => (options as unknown as { action: { onClick: () => void } }).action.onClick());
+  expect(state.mutateAsync).toHaveBeenLastCalledWith({ tags: ['gore'] });
+});
+
 it('says nothing is hidden when the list is empty', () => {
   state.tags = [];
   render();
