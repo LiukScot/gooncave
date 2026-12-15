@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import { parseBlacklistInput } from './blacklist';
-import { ListGroup, ListItem, ListTextEditor, offerUndo, PILL_ROWS } from './EditableList';
+import { ListGroup, ListItem, ListTextEditor, PILL_ROWS, useRemoveWithUndo } from './EditableList';
 
 import { HelpPopover } from '@/components/HelpPopover';
 import { TagSearchInput } from '@/features/library/TagSearchInput';
@@ -58,11 +58,8 @@ export function BlacklistSettings() {
     if (await save([...tags, ...added])) setTyped('');
   };
 
-  const remove = async (tag: string) => {
-    const before = tags;
-    if (!(await save(tags.filter((entry) => entry !== tag)))) return;
-    offerUndo(`“${tag}” is shown again`, () => save(before));
-  };
+  const removeWithUndo = useRemoveWithUndo(tags, save);
+  const remove = (tag: string) => removeWithUndo(tag, `“${tag}” is shown again`);
 
   const toggle = (key: BlacklistTarget) =>
     update.mutate({ [key]: !settings[key] });
