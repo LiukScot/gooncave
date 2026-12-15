@@ -325,14 +325,15 @@ class Engine {
 
   /** Lets the person sign in at `base`. Returns the session and account, or null when closed. */
   async signIn({ base, login, title, message, session: names, account }) {
+    // A session the browser already holds may be one the site no longer accepts. Where the
+    // account is a cookie it would end the window before the page shows, so the person signs in
+    // again and only the session that sign-in sets counts.
+    await Promise.all(names.map((name) => this.session.cookies.remove(`${base}/`, name)));
     const view = new WebContentsView({ webPreferences: { session: this.session, spellcheck: false } });
     const window = this.framed(title, message, view);
     const events = new Events(view.webContents, window);
     view.webContents.loadURL(`${base}${login}`).catch(logLoad);
     try {
-      // An expired session leaves its cookies behind, so they count only once they change
-      // or the page shows a signed-in account.
-      const stale = await this.sessionCookie(base, names);
       for (;;) {
         const event = await events.next();
         if (event === 'closed') {
@@ -350,10 +351,8 @@ class Engine {
           username = await this.run(view.webContents, this.scripts.username).catch(() => null);
         }
         if (typeof username !== 'string' || username === '') username = null;
-        if (username || current !== stale) {
-          console.error(`[developer] ${title} ended with a session${current === stale ? ' GoonCave\'s browser already held' : ''}, ${username ? 'with' : 'without'} the account.`);
-          return { session: current, username };
-        }
+        console.error(`[developer] ${title} ended with a session, ${username ? 'with' : 'without'} the account.`);
+        return { session: current, username };
       }
     } finally {
       events.dispose();

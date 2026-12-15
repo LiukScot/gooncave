@@ -526,7 +526,9 @@ hidden page, with its page process, after a minute without requests or when it
 moves to another site; the next request opens it again. `api.rule34.xxx`, images
 and every other site still use the core's own client. Without the apps, those
 pages use that client too and fail while the check is on. Accounts → Sign in to
-FurAffinity or Sign in to Rule34 opens a sign-in window; the session cookie is
+FurAffinity or Sign in to Rule34 opens a sign-in window. It first drops the
+session GoonCave's browser holds for that site, so only a new sign-in counts and
+the window stays open until the person signs in. The session cookie is
 the manual fallback, and line breaks pasted into it are removed.
 
 Imported files retain the post tags and original source link. Explore uses the
