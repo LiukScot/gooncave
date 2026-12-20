@@ -187,15 +187,18 @@ export function useRemoveWithUndo(list: string[], save: (next: string[]) => Prom
   const latest = useRef(list);
   useEffect(() => {
     latest.current = list;
-  });
-  // The list being saved counts at once: an Undo pressed while a save runs must not undo it.
-  const saveLatest = (next: string[]) => {
+  }, [list]);
+  // The list being saved counts at once: what is pressed while a save runs must not undo it.
+  const saveLatest = async (next: string[]) => {
+    const previous = latest.current;
     latest.current = next;
-    return save(next);
+    const saved = await save(next);
+    if (!saved && latest.current === next) latest.current = previous;
+    return saved;
   };
   return async (entry: string, message: string) => {
-    const before = list;
-    if (!(await saveLatest(list.filter((other) => other !== entry)))) return;
+    const before = latest.current;
+    if (!(await saveLatest(before.filter((other) => other !== entry)))) return;
     offerUndo(message, () => saveLatest(putBack(latest.current, before, entry)));
   };
 }
