@@ -277,9 +277,10 @@ pub(crate) fn apply_tags(
         "DELETE FROM file_tags WHERE file_id=?1 AND source=?2",
         params![snapshot.id, provider],
     )?;
+    // Two tags of the site can normalize to one name, such as `:)` and `>:)`.
     for (name, category) in validated {
         let canonical = tags::canonical(&tx, &name)?;
-        tx.execute(&format!("INSERT INTO file_tags (file_id,tag,canonical_tag,category,source,source_url,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,{NOW},{NOW})"),params![snapshot.id,name,canonical,category,provider,source_url])?;
+        tx.execute(&format!("INSERT INTO file_tags (file_id,tag,canonical_tag,category,source,source_url,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,{NOW},{NOW}) ON CONFLICT(file_id,tag,source) DO UPDATE SET category=excluded.category WHERE category='general'"),params![snapshot.id,name,canonical,category,provider,source_url])?;
     }
     tx.commit()?;
     Ok(true)

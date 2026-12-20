@@ -162,10 +162,17 @@ async fn uncategorised_site_tags_take_the_vocabulary_category() {
             // A site without categories (rule34) sends every tag as general.
             let post=json!({"tags":[{"tag":"some_character","category":"general"},{"tag":"beach","category":"general"},{"tag":"unknown_tag","category":"general"}]});
             assert!(apply_tags(c,&snapshot,&site(),"https://e621.net/posts/12",&post)?);
-            let category=|tag:&str| c.query_row("SELECT category FROM file_tags WHERE tag=?1",[tag],|r|r.get::<_,String>(0));
-            assert_eq!(category("some_character")?,"character");
-            assert_eq!(category("beach")?,"general");
-            assert_eq!(category("unknown_tag")?,"general");
+            let category=|c:&Connection,tag:&str| c.query_row("SELECT category FROM file_tags WHERE tag=?1",[tag],|r|r.get::<_,String>(0));
+            assert_eq!(category(c,"some_character")?,"character");
+            assert_eq!(category(c,"beach")?,"general");
+            assert_eq!(category(c,"unknown_tag")?,"general");
+            // Both normalize to `:)`: one tag is kept, with the category that says more.
+            let post=json!({"tags":[{"tag":">:)","category":"meta"},{"tag":":)","category":"general"}]});
+            assert!(apply_tags(c,&snapshot,&site(),"https://e621.net/posts/12",&post)?);
+            assert_eq!(category(c,":)")?,"meta");
+            let post=json!({"tags":[{"tag":":)","category":"general"},{"tag":">:)","category":"meta"}]});
+            assert!(apply_tags(c,&snapshot,&site(),"https://e621.net/posts/12",&post)?);
+            assert_eq!(category(c,":)")?,"meta");
             Ok(())
         }).await.unwrap();
 }

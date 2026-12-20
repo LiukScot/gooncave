@@ -11,7 +11,7 @@ use crate::{
     boorus::Site,
     db::{Database, OWNER_ID},
     gallery_matches::{self, Fingerprint, Post},
-    Error, Result,
+    Result,
 };
 use futures_util::{stream, StreamExt};
 use rusqlite::{params, OptionalExtension};
@@ -25,7 +25,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_LINKS: usize = 5000;
 const CONCURRENCY: usize = 2;
 /// The repair waits until the app has been quiet this long, so a screen the person opens is
 /// not queued behind its downloads.
@@ -261,8 +260,7 @@ async fn settle(
 }
 
 async fn load_links(db: &Database) -> Result<Vec<Link>> {
-    let links = db
-        .call(|c| {
+    db.call(|c| {
             let mut statement = c.prepare(
                 "SELECT fav.provider, fav.remote_id, fav.file_path, f.id, folders.path, f.thumb_path, f.phash, f.width, f.height
                  FROM favorite_items fav
@@ -272,10 +270,10 @@ async fn load_links(db: &Database) -> Result<Vec<Link>> {
                    AND f.width IS NOT NULL AND f.height IS NOT NULL
                    AND (SELECT count(*) FROM favorite_items o WHERE o.user_id = fav.user_id AND o.file_path = fav.file_path) > 1
                    AND fav.file_path NOT IN (SELECT file_path FROM favorite_link_checks)
-                 ORDER BY fav.file_path, fav.created_at, fav.remote_id LIMIT ?2",
+                 ORDER BY fav.file_path, fav.created_at, fav.remote_id",
             )?;
             let rows = statement
-                .query_map(params![OWNER_ID, (MAX_LINKS + 1) as i64], |r| {
+                .query_map([OWNER_ID], |r| {
                     Ok(Link {
                         provider: r.get(0)?,
                         remote_id: r.get(1)?,
@@ -296,13 +294,7 @@ async fn load_links(db: &Database) -> Result<Vec<Link>> {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
         })
-        .await?;
-    if links.len() > MAX_LINKS {
-        return Err(Error::Invalid(format!(
-            "More than {MAX_LINKS} favorite links share a file, which is too many to check at once."
-        )));
-    }
-    Ok(links)
+        .await
 }
 
 /// Removes the links of one file whose post shows another picture. The file is recorded as settled
@@ -369,13 +361,16 @@ async fn judge(db: &Database, sites: &[Site], t: &Transport, group: Vec<Link>) -
     Ok(report)
 }
 
-/// FurAffinity and Rule34 are read through the one browser window the app shares, so hundreds of
-/// requests from here would queue ahead of the reader's own and bring up Cloudflare's check.
-fn needs_browser(sites: &[Site], link: &Link) -> bool {
+/// Links the check does not ask about: a site that is turned off, and a site read through the one
+/// browser window the app shares, where hundreds of requests from here would queue ahead of the
+/// reader's own and bring up Cloudflare's check.
+fn left_alone(sites: &[Site], link: &Link) -> bool {
     sites
         .iter()
         .find(|s| provider_key(s) == link.provider)
-        .is_some_and(|site| crate::boorus::browser_site(&site.engine, &site.base).is_some())
+        .is_some_and(|site| {
+            !site.enabled || crate::boorus::browser_site(&site.engine, &site.base).is_some()
+        })
 }
 
 enum Fetched {
@@ -386,7 +381,7 @@ enum Fetched {
 }
 
 async fn fetch_post(t: &Transport, sites: &[Site], link: &Link) -> Fetched {
-    if needs_browser(sites, link) {
+    if left_alone(sites, link) {
         return Fetched::Unread;
     }
     let Some(site) = sites.iter().find(|s| provider_key(s) == link.provider) else {
@@ -412,7 +407,7 @@ fn pixels(value: &Value) -> Option<i64> {
 }
 
 async fn verdict(t: &Transport, sites: &[Site], link: &Link, local: &[u8]) -> Verdict {
-    if link.gone || needs_browser(sites, link) {
+    if link.gone || left_alone(sites, link) {
         return Verdict::Skipped;
     }
     let (Some(site), Some(post)) = (

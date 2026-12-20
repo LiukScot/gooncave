@@ -43,7 +43,12 @@ pub(crate) fn require(site: &Site) -> Result<()> {
     }
     Ok(())
 }
-fn watchlist(html: &str, username: &str) -> Result<Vec<String>> {
+/// The artists on one watchlist page by lowercase name, and the next page's number.
+fn watchlist(
+    html: &str,
+    username: &str,
+    page: u32,
+) -> Result<(BTreeMap<String, String>, Option<u32>)> {
     let doc = Html::parse_document(html);
     let title = doc
         .select(&selector("title"))
@@ -71,20 +76,45 @@ fn watchlist(html: &str, username: &str) -> Result<Vec<String>> {
                 .entry(name.to_lowercase())
                 .or_insert(name.to_owned());
         }
+    }
+    // The Next button is a form; from page 2 on, the Back button is one too.
+    let next = doc
+        .select(&selector("form[method='get' i] input[name='page'][value]"))
+        .filter_map(|input| input.value().attr("value")?.parse().ok())
+        .find(|number| *number > page);
+    Ok((artists, next))
+}
+pub(crate) async fn artists(t: &Transport, site: &Site) -> Result<Vec<String>> {
+    require(site)?;
+    let username = site.username.as_deref().unwrap();
+    let first = engines::endpoint(site, &format!("/watchlist/by/{}/", artist(username)?))?;
+    let mut artists = BTreeMap::new();
+    let mut page = 1;
+    // The whole list or an error: the sync reads an artist missing from it as unwatched.
+    loop {
+        let mut target = first.clone();
+        if page > 1 {
+            target.set_query(Some(&format!("page={page}")));
+        }
+        let html = t.text(target, engines::web_headers(site)?).await?;
+        let (names, next) = watchlist(&html, username, page)?;
+        let (known, ended) = (artists.len(), names.is_empty());
+        artists.extend(names);
         if artists.len() > 10000 {
             return Err(remote(
                 "FurAffinity's watchlist exceeds the supported size.",
             ));
         }
+        if !ended && artists.len() == known {
+            return Err(remote(
+                "FurAffinity repeated a watchlist page. Try again later.",
+            ));
+        }
+        match next {
+            Some(next) if !ended => page = next,
+            _ => return Ok(artists.into_values().collect()),
+        }
     }
-    Ok(artists.into_values().collect())
-}
-pub(crate) async fn artists(t: &Transport, site: &Site) -> Result<Vec<String>> {
-    require(site)?;
-    let username = site.username.as_deref().unwrap();
-    let target = engines::endpoint(site, &format!("/watchlist/by/{}/", artist(username)?))?;
-    let html = t.text(target, engines::web_headers(site)?).await?;
-    watchlist(&html, username)
 }
 fn action(site: &Site, name: &str, html: &str) -> Result<(bool, Url)> {
     let doc = Html::parse_document(html);
@@ -215,11 +245,26 @@ pub(crate) async fn page(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn site(base: String) -> Site {
+        Site {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            engine: "furaffinity".into(),
+            base,
+            username: Some("fixture-owner".into()),
+            key: None,
+            cookie: Some("a=fake;b=fake".into()),
+            enabled: true,
+            public: Value::Null,
+        }
+    }
     #[test]
     fn watchlists_and_feed_pages_reject_login_pages_and_unsafe_cursors() {
-        assert!(watchlist("<form>Login</form>", "fixture").is_err());
+        assert!(watchlist("<form>Login</form>", "fixture", 1).is_err());
         let html = "<title>Buddy list -- Fur Affinity [dot] net</title><a href='/user/fixture/'>Me</a><a href='/user/artist-a/'>A</a><a href='/user/ARTIST-A/'>A</a>";
-        assert_eq!(watchlist(html, "fixture").unwrap(), vec!["artist-a"]);
+        let (artists, next) = watchlist(html, "fixture", 1).unwrap();
+        assert_eq!(artists.into_values().collect::<Vec<_>>(), ["artist-a"]);
+        assert_eq!(next, None);
         assert!(listing("<div id='pageid-browse'></div>").is_err());
         let html = "<div id='messagecenter-new-submissions'><figure id='sid-7'><img src='https://t.furaffinity.net/7-1735689600.jpg' data-tags='wolf'><a href='/user/artist-a/'>Artist</a></figure><a class='more' href='/msg/submissions/new~7@48/'>Next</a></div>";
         let (posts, next) = listing(html).unwrap();
@@ -231,6 +276,44 @@ mod tests {
             "/msg/submissions/new~../@48/",
         ] {
             assert!(!valid_cursor(raw));
+        }
+    }
+    #[tokio::test]
+    async fn a_watchlist_is_read_to_its_last_page_or_not_at_all() {
+        use axum::{extract::Request, response::Html, routing::any, Router};
+        // Page 3 is past the end: it names nobody and still offers a page.
+        for (second, expected) in [("second", Some(vec!["first", "second"])), ("first", None)] {
+            let app = Router::new().fallback(any(move |request: Request| async move {
+                let button = |page: u32| {
+                    format!("<form method='get'><input type='hidden' name='page' value='{page}'></form>")
+                };
+                let (artist, buttons) = match request.uri().query() {
+                    None => ("first", button(2)),
+                    // The first page again, with its own button.
+                    Some("page=2") if second == "first" => ("first", button(2)),
+                    Some("page=2") => (second, button(1) + &button(3)),
+                    _ => ("", button(2) + &button(4)),
+                };
+                let link = match artist {
+                    "" => String::new(),
+                    name => format!("<a href='/user/{name}/'>A</a>"),
+                };
+                Html(format!(
+                    "<title>Buddy list -- Fur Affinity [dot] net</title>{link}{buttons}"
+                ))
+            }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let site = site(format!("http://{}", listener.local_addr().unwrap()));
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let t = Transport {
+                allow_loopback: true,
+            };
+            let read = artists(&t, &site).await;
+            task.abort();
+            match expected {
+                Some(names) => assert_eq!(read.unwrap(), names),
+                None => assert!(read.is_err(), "a repeated page hides the rest of the list"),
+            }
         }
     }
     #[tokio::test]
@@ -258,21 +341,10 @@ mod tests {
             }
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
+        let site = site(format!("http://{}", listener.local_addr().unwrap()));
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let site = Site {
-            id: "fixture".into(),
-            name: "Fixture".into(),
-            engine: "furaffinity".into(),
-            base,
-            username: Some("fixture-owner".into()),
-            key: None,
-            cookie: Some("a=fake;b=fake".into()),
-            enabled: true,
-            public: Value::Null,
-        };
         let t = Transport {
             allow_loopback: true,
         };

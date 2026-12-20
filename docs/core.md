@@ -65,8 +65,9 @@ folder. On the first start of this version, `Database::open_moving` moves those
 files into the new folder and rewrites the paths in `folders`, `files` and
 `favorite_items`. A rename is used when both folders are on one file system;
 otherwise every file is copied, checked by size, and the old folder is deleted
-only after the records point to the copies. If a copy fails, the copies are
-removed and the library stays in Pictures until the next start.
+only after the records point to the copies. If a copy or the rewrite of the
+records fails, the files go back and the library stays in Pictures until the
+next start.
 The folder itself is the "Main library" folder row; each direct subfolder is
 another folder row. A subfolder removed or renamed on disk loses its row and
 its file rows on the next scan. There is no endpoint to add or remove
@@ -255,7 +256,7 @@ allowlist is enabled.
 | `GET /explore/subscriptions/new` | `after` (a feed's `newestAt`), `sites`, `unread=1`; returns `count`, the saved posts newer than `after` |
 | `GET /explore/subscriptions/progress` | `read` and `total`: the searches the running feed sync has read and has to read, and `sites`: the names of the sites it reads; all null when no sync runs. `total` is 0 while a feed page reads older posts of `sites`. `slowSites`: the sites whose searches take more than twice their usual time on this device; `slowConnection`: every site measured, two at least, is that slow. The feed names the sites and shows the count as a progress bar while its first page waits, and names them under Show more while it reads older posts |
 | `POST /duplicates/scan/start`, `GET /duplicates/scan/status`, `POST /duplicates/scan/cancel` | Background scan for visual copies. Files of one media type whose shapes are within 3% are compared; copies at different resolutions use the site-preview tolerance, and the duplicate policy keeps the largest. Optional `mediaType`, `pixelThreshold` (0–1, default 0.0005; mean difference, and no single sample may differ by more than 10 of 255 levels; two files of one size also match up to a mean of 0.01, the difference between two encodings of one picture), `sampleSize` (8–256), `videoFrames` (1–8), `maxComparisons` (1–100000). A running scan answers `busy` |
-| `GET /duplicates/favorites/recheck` | `{running, percent}`: whether the one-time repair of favorite links is running and how many of the files it must settle are settled (0 to 100, kept in `favorite_link_checks`, so it survives a restart). The core starts it at launch until it has run to the end (recorded in `meta` as `favorite_links.checked`). For each library image linked from more than one post it downloads every post's preview and removes the links whose picture is not the file's (same test as `/explore/gallery-matches`). Only posts of the file's exact width and height are judged; others stay, and a file where no linked post matches keeps all its links. Posts a site would not show are tried again after 30 minutes; after 4 rounds the repair is recorded as done anyway. A stop part way resumes on the next launch, skipping settled files. It starts a file only after the app has made no request for 3 seconds, so screens the person opens are not queued behind its downloads. After each round a full favorites sync starts, so posts that lost their link are downloaded again. Posts of sites read through the browser engine (FurAffinity, Gelbooru) and GIF or video posts are left alone. A picture counts as the same when its sample matches the file with no sharp difference. Migrations `0029` and `0030` clear earlier checks so the repair runs again. |
+| `GET /duplicates/favorites/recheck` | `{running, percent}`: whether the one-time repair of favorite links is running and how many of the files it must settle are settled (0 to 100, kept in `favorite_link_checks`, so it survives a restart). The core starts it at launch until it has run to the end (recorded in `meta` as `favorite_links.checked`). For each library image linked from more than one post it downloads every post's preview and removes the links whose picture is not the file's (same test as `/explore/gallery-matches`). Only posts of the file's exact width and height are judged; others stay, and a file where no linked post matches keeps all its links. Posts a site would not show are tried again after 30 minutes; after 4 rounds the repair is recorded as done anyway. A stop part way resumes on the next launch, skipping settled files. It starts a file only after the app has made no request for 3 seconds, so screens the person opens are not queued behind its downloads. After each round a full favorites sync starts, so posts that lost their link are downloaded again. Posts of sites that are turned off or read through the browser engine (FurAffinity, Gelbooru) and GIF or video posts are left alone. A picture counts as the same when its sample matches the file with no sharp difference. Migrations `0029` and `0030` clear earlier checks so the repair runs again. |
 | `GET/PUT /duplicates/settings` | Saved policy; PUT accepts only `{ "enabled": false }` |
 | `GET/PUT /duplicates/thumbnails` | `{ "enabled": bool }`: whether scans read the thumbnail of a picture whose original is not on this device |
 | `GET /sync/settings`, `PUT /sync/settings`, `DELETE /sync/settings` | Read, connect or disconnect the WebDAV folder: `{ url, username, hasPassword }`. `PUT` takes `{ url, username, password? }`, checks the folder before saving and, when `password` is left out, keeps the saved password if the address stays on the same server (scheme, host and port). The password is never returned |
@@ -671,7 +672,9 @@ cargo test --locked -p gooncave-core --lib cache
 ## Subscriptions
 
 Settings → Subscriptions stores searches on this device and mirrors each enabled
-FurAffinity account's watchlist. Follow and Unfollow change that remote account;
+FurAffinity account's watchlist, read to its last page: an artist missing from
+it counts as unwatched, so a page that cannot be read fails the sync. Follow
+and Unfollow change that remote account;
 they require a username and session cookie in Accounts. Other sites follow
 artist tags through saved searches. Search operators and compound searches stay one query; simple
 tags are batched with OR on e621 (up to 40), Rule34 (up to 20) and Danbooru (up to two).
