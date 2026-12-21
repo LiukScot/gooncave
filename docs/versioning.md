@@ -80,7 +80,9 @@ The workflow:
 
 1. Chooses one version from merged changes or the explicit override.
 2. Builds Flatpak and IPA from the workflow's `main` commit with that version.
-3. Waits for both builds and tests to succeed.
+3. Waits for both builds to succeed. It does not run the iPhone shell tests
+   again: every pull request must pass them before it merges
+   ([ADR 0011](../adr/0011-release-one-mac-runner.md)).
 4. Signs the Flatpak and points it at the Flatpak repository
    (`.github/scripts/flatpak-bundle.sh`), so an install made from the file
    updates from that repository.
