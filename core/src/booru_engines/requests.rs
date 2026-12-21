@@ -694,9 +694,14 @@ pub(crate) async fn probe(t: &Transport, site: &Site) -> Result<bool> {
 
 pub(super) fn authenticated_page(engine: &str, html: &str) -> bool {
     let document = scraper::Html::parse_document(html);
-    let anchors = scraper::Selector::parse("a[href]").unwrap();
-    document.select(&anchors).any(|anchor| {
-        let href = anchor.value().attr("href").unwrap();
+    // Rule34 logs out through a form, the other engines through a link.
+    let targets = scraper::Selector::parse("a[href], form[action]").unwrap();
+    document.select(&targets).any(|target| {
+        let element = target.value();
+        let href = element
+            .attr("href")
+            .or_else(|| element.attr("action"))
+            .unwrap();
         if engine == "furaffinity" {
             href.starts_with("/fav/") || href.starts_with("/unfav/")
         } else {

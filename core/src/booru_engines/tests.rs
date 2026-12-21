@@ -11,6 +11,11 @@ fn cookie_checks_require_authenticated_actions() {
         "gelbooru",
         "<a href='index.php?page=account&amp;s=login'>Log in</a>"
     ));
+    // Rule34 logs out through a form since December 2026.
+    assert!(authenticated_page(
+        "gelbooru",
+        "<form method='post' action='index.php?page=account&amp;s=login&amp;code=01'><button>Logout</button></form>"
+    ));
     assert!(authenticated_page(
         "furaffinity",
         "<a href='/fav/7/?key=fake'>Favorite</a>"
