@@ -58,6 +58,9 @@ jobs:
     uses: ./.github/workflows/ios.yml
     with:
       version: ${{ needs.plan.outputs.version }}
+      # Pull requests must pass the shell tests before they merge; a second
+      # macOS runner here only doubles the wait when GitHub has none free.
+      skip-tests: true
 
   draft:
     name: Draft the release
