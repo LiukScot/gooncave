@@ -15,6 +15,9 @@ import {
   GamesRouteView,
   PoolRouteView,
   SettingsAccountsRouteView,
+  SettingsAccountSiteRouteView,
+  SettingsAddSiteRouteView,
+  SettingsAddSiteStepRouteView,
   SettingsAppearanceRouteView,
   SettingsBlacklistRouteView,
   SettingsDuplicatesRouteView,
@@ -145,6 +148,24 @@ const settingsAccountsRoute = createRoute({
   component: SettingsAccountsRouteView
 });
 
+const settingsAddSiteRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: 'accounts/add',
+  component: SettingsAddSiteRouteView
+});
+
+const settingsAddSiteStepRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: 'accounts/add/$choice',
+  component: SettingsAddSiteStepRouteView
+});
+
+const settingsAccountSiteRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: 'accounts/$siteId',
+  component: SettingsAccountSiteRouteView
+});
+
 const settingsSubscriptionsRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: 'subscriptions',
@@ -206,6 +227,9 @@ const routeTree = rootRoute.addChildren([
       settingsFileSourcesRoute,
       settingsDuplicatesRoute,
       settingsAccountsRoute,
+      settingsAddSiteRoute,
+      settingsAddSiteStepRoute,
+      settingsAccountSiteRoute,
       settingsSubscriptionsRoute,
       settingsShortcutsRoute,
       settingsBlacklistRoute,

@@ -62,6 +62,10 @@ const RETRY: Duration = Duration::from_secs(60);
 /// automatic changes (a favorites sync, tagging) upload at most this often. Leaving the app and
 /// Sync now still upload at once.
 const CHANGE_GAP: Duration = Duration::from_secs(120);
+/// Scrolling Subscriptions marks posts read every few seconds; when only read marks changed,
+/// the upload waits this long instead, so browsing does not rewrite the whole snapshot every
+/// [`CHANGE_GAP`]. Leaving the app still uploads them at once.
+const READ_MARK_GAP: Duration = Duration::from_secs(600);
 const ATTEMPTS: usize = 3;
 /// How long closing the app waits for the last upload.
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -340,7 +344,7 @@ pub(crate) async fn watch(db: Database) {
         // After a failure, local changes wait for the retry instead of failing again at once.
         if trigger.is_none()
             && retry_at.is_none()
-            && last_run.is_none_or(|at| at.elapsed() >= CHANGE_GAP)
+            && last_run.is_none_or(|at| at.elapsed() >= db.sync.gap())
             && db.sync.due()
         {
             trigger = Some(Trigger::Change);
@@ -360,6 +364,17 @@ pub(crate) async fn watch(db: Database) {
             _ = db.sync.wake.notified() => trigger = Some(Trigger::Full),
             _ = tokio::time::sleep(POLL) => {}
         }
+    }
+}
+
+/// Caps glibc at two malloc arenas. Call it before starting threads. By default glibc gives
+/// up to eight arenas per core, and a sync cycle's millions of short allocations spread over
+/// the blocking threads left a large library at 3.6 GB resident with under 1 GB in use.
+pub fn limit_memory_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: mallopt only changes the allocator's tuning.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
     }
 }
 

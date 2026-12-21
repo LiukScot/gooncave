@@ -71,6 +71,7 @@ export const queryKeys = {
     list: () => [...queryKeys.booruSites.all, 'list'] as const,
     engineCatalog: () =>
       [...queryKeys.booruSites.all, 'engine-catalog'] as const,
-    tagRefresh: () => [...queryKeys.booruSites.all, 'tag-refresh'] as const
+    tagRefresh: () => [...queryKeys.booruSites.all, 'tag-refresh'] as const,
+    access: (id: string) => [...queryKeys.booruSites.all, 'access', id] as const
   }
 } as const;

@@ -22,7 +22,7 @@ pub(super) async fn apply_favorite(
     site: &Site,
     id: &str,
 ) -> Result<()> {
-    remote::set(t, site, id, true).await?;
+    crate::boorus::access::favorite(db, t, site, id, true).await?;
     crate::subscription_feed::set_favorited(db, &site.id, id, true).await?;
     let (key, post) = (site.id.clone(), id.to_owned());
     db.call(move |c| decline(c, &key, &post, false)).await?;
@@ -165,7 +165,7 @@ pub(super) async fn unfavorite(
     let _guard = db.favorites.writes.lock().await;
     let (key, post) = (site.id.clone(), id.clone());
     db.call(move |c| set_pending(c, &key, &post, false)).await?;
-    remote::set(&Transport::default(), &site, &id, false).await?;
+    crate::boorus::access::favorite(&db, &Transport::default(), &site, &id, false).await?;
     crate::subscription_feed::set_favorited(&db, &site.id, &id, false).await?;
     let (key, post) = (site.id.clone(), id.clone());
     db.call(move |c| decline(c, &key, &post, true)).await?;

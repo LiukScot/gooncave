@@ -1810,7 +1810,7 @@ html.panel-over-keyboard #root {
 }
 
 .btn-group.panel-choice > .btn,
-.btn-group.panel-choice > .explore-hot-control {
+.btn-group.panel-choice > .btn-help {
   flex: 1 1 0;
   min-width: 0;
 }
@@ -1828,11 +1828,11 @@ html.panel-over-keyboard #root {
   flex: 0 0 2.75rem;
 }
 
-.btn-group.panel-choice > .explore-hot-control > .btn {
+.btn-group.panel-choice > .btn-help > .btn {
   padding-right: 1.5rem;
 }
 
-.btn-group.panel-choice > .explore-hot-control:first-child > .btn {
+.btn-group.panel-choice > .btn-help:first-child > .btn {
   border-radius: 1rem 0.5rem 0.5rem 1rem;
 }
 
@@ -4216,8 +4216,11 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
 /* A FurAffinity login: the username and both cookies on one line when the
    card is wide enough, else the username alone above the two cookies. The
    card's own width decides, not the window's. */
+/* One field under the other, as wide as a long key needs: the page is a
+   single column on every screen. */
 .credential-form {
   container-type: inline-size;
+  max-width: 28rem;
 }
 
 .credential-fields {
@@ -4252,6 +4255,105 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
   border: 0;
   border-top: 1px solid hsl(var(--foreground) / 0.24);
   opacity: 1;
+}
+
+/* Whether a site reads, changes favorites and signs in: a chip in the list of sites, an icon on
+   the site's page. Each state has its own icon, so colour is not the only signal. */
+.site-access-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid hsl(var(--border));
+  border-radius: 999px;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.site-access-chip.is-ok {
+  border-color: hsl(var(--success) / 0.45);
+  background: hsl(var(--success) / 0.12);
+}
+
+.site-access-chip.is-missing {
+  border-color: hsl(var(--warning) / 0.45);
+  background: hsl(var(--warning) / 0.12);
+}
+
+.site-access-chip.is-refused {
+  border-color: hsl(var(--destructive) / 0.45);
+  background: hsl(var(--destructive) / 0.12);
+}
+
+.site-row-logo,
+.site-head-logo {
+  flex: none;
+}
+
+/* The Accounts list and Add a site: one column, two once the page has room
+   for two rows side by side. Side by side, every row takes the same round
+   corners, since the first and last of a column are no longer the ends. */
+.site-list-wrap {
+  container-type: inline-size;
+}
+
+@container (min-width: 46rem) {
+  .site-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .site-list > .list-group-item,
+  .site-list > .list-group-item:is(:first-child, :last-child) {
+    border-radius: 1.25rem;
+  }
+}
+
+.site-row-logo > img,
+.site-row-logo > svg {
+  display: block;
+  width: 1.75rem;
+  height: 1.75rem;
+  object-fit: contain;
+}
+
+.site-head-logo > img,
+.site-head-logo > svg {
+  display: block;
+  width: 2.5rem;
+  height: 2.5rem;
+  object-fit: contain;
+}
+
+.site-offer > svg {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  color: hsl(var(--muted-foreground));
+}
+
+.site-access-icon {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  color: hsl(var(--muted-foreground));
+}
+
+.site-access-chip > .site-access-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.site-access-icon.is-ok {
+  color: hsl(var(--success));
+}
+
+.site-access-icon.is-missing {
+  color: hsl(var(--warning));
+}
+
+.site-access-icon.is-refused {
+  color: hsl(var(--destructive));
 }
 
 .favorites-site-switch {
@@ -4305,20 +4407,25 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
   }
 }
 
-.explore-hot-control {
+/* A button with its help dot on its right end. The dot is a sibling, not a child: on touch
+   screens it is a button of its own, and a button cannot hold another. */
+.btn-help {
   position: relative;
   display: flex;
 }
 
-.explore-hot-control > .btn {
+.btn-help > .btn {
   padding-right: 1.75rem;
+}
+
+.btn-group > .btn-help > .btn {
   border-top-left-radius: 1rem;
   border-top-right-radius: 0.5rem;
   border-bottom-left-radius: 1rem;
   border-bottom-right-radius: 0.5rem;
 }
 
-.explore-hot-control > .favorites-help-dot {
+.btn-help > .favorites-help-dot {
   position: absolute;
   right: 0.45rem;
   top: 50%;
@@ -4337,7 +4444,7 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
   background: hsl(var(--primary-foreground));
 }
 
-.explore-hot-control > .btn-primary ~ .favorites-help-dot {
+.btn-help > .btn-primary ~ .favorites-help-dot {
   color: hsl(var(--primary));
   background: hsl(var(--primary-foreground));
 }
@@ -5520,36 +5627,6 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
     background: hsl(var(--secondary));
     color: hsl(var(--secondary-foreground));
   }
-}
-
-/* Booru suggestions reuse the Sources dialog's site cards, in a row that
-   sits flush with the page instead of the dialog's padding. */
-.favorites-suggestions-row {
-  margin: 0;
-  padding: 0 0 0.5rem;
-  scroll-padding: 0;
-}
-
-/* "New site" has no logo: a plain plus, smaller and in the middle of the
-   space a logo would fill. */
-.favorites-suggestion-new {
-  left: 50%;
-  top: 34%;
-  transform: translate(-50%, -50%);
-}
-
-.file-detail-source-logo.favorites-suggestion-new > svg {
-  width: 3.5rem;
-  height: 3.5rem;
-}
-
-.favorites-suggestion-button {
-  width: 100%;
-  padding: 0;
-  border: 0;
-  background: none;
-  text-align: left;
-  cursor: pointer;
 }
 
 /* Opening a Settings page slides it over the list, and leaving it slides it

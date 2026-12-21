@@ -514,6 +514,22 @@ fn a_write_marks_only_the_kinds_its_table_feeds() {
     assert_eq!(job.take_dirty(), Dirty::all());
 }
 
+#[test]
+fn read_marks_alone_wait_longer_to_upload() {
+    let job = Job::default();
+    assert_eq!(job.gap(), CHANGE_GAP);
+    job.take_dirty();
+    job.written("read_marks");
+    assert_eq!(job.gap(), READ_MARK_GAP);
+    job.written("favorite_items");
+    assert_eq!(job.gap(), CHANGE_GAP);
+    job.take_dirty();
+    job.written("read_marks");
+    // Changes stamped by a cycle that could not upload wait no longer than usual.
+    job.pending_upload.store(true, Ordering::Relaxed);
+    assert_eq!(job.gap(), CHANGE_GAP);
+}
+
 /// The tables `read` reads, as SQLite reports them while it prepares each statement.
 fn tables_read(
     c: &mut Connection,
@@ -1169,6 +1185,7 @@ async fn a_synced_site_cannot_move_saved_credentials_to_another_address() {
     let a = Device::open(&url, &[]).await;
     a.sql(&format!("INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, api_key, is_preset, preset_key, enabled, sort_order, created_at, updated_at)
             VALUES ('local', '{OWNER_ID}', 'e621', 'e621', 'https://e621.net', 'kept-key', 1, 'e621', 1, 0, {NOW}, {NOW});
+            INSERT INTO site_access (site_id, line, state, checked_at) VALUES ('local', 'read', 'ok', 0);
             INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES ('site', '[\"e621\"]',
               '{{\"name\":\"Renamed\",\"engine\":\"danbooru\",\"baseUrl\":\"https://attacker.example\",\"isPreset\":true,\"presetKey\":\"e621\",\"enabled\":false,\"sortOrder\":4}}',
               '2999-01-01T00:00:00.000Z', 0);")).await;
@@ -1180,6 +1197,8 @@ async fn a_synced_site_cannot_move_saved_credentials_to_another_address() {
             a.value("SELECT name || ' ' || engine || ' ' || base_url || ' ' || ifnull(api_key, 'no key') FROM user_booru_sites").await.as_deref(),
             Some("Renamed danbooru https://attacker.example no key")
         );
+    // What e621.net answered says nothing about the new address.
+    assert_eq!(a.value("SELECT state FROM site_access").await, None);
 }
 
 #[tokio::test]
@@ -1913,6 +1932,32 @@ fn snapshot_data_keeps_its_text() {
         parse(&pack.finish().unwrap()),
         Err(Unreadable::Damaged)
     ));
+}
+
+#[test]
+fn the_snapshot_holds_every_stored_record() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        r#"CREATE TABLE sync_records (kind TEXT, record_key TEXT, data TEXT, changed_at TEXT, applied INTEGER);
+        INSERT INTO sync_records VALUES ('tag', '["b"]', NULL, '2026-01-02T00:00:00.000Z', 1),
+            ('tag', '["a"]', '{"n":1}', '2026-01-01T00:00:00.000Z', 1);"#,
+    )
+    .unwrap();
+    let records = parse(&snapshot::snapshot(&c).unwrap()).ok().unwrap();
+    let read: Vec<_> = records
+        .iter()
+        .map(|r| (r.key.as_str(), r.data.as_deref(), r.at.as_str()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (r#"["a"]"#, Some(r#"{"n":1}"#), "2026-01-01T00:00:00.000Z"),
+            (r#"["b"]"#, None, "2026-01-02T00:00:00.000Z")
+        ]
+    );
+    c.execute("UPDATE sync_records SET changed_at = x'00'", [])
+        .unwrap();
+    assert!(snapshot::snapshot(&c).is_err());
 }
 
 #[test]

@@ -9,9 +9,6 @@ import { FavoritesAccountsSettings } from './FavoritesAccountsSettings';
 import type { FavoriteSyncStatus } from '@/api';
 
 vi.mock('@/BooruSitesPanel', () => ({ BooruSitesPanel: () => null }));
-vi.mock('@/features/booru-sites/BooruEngineSupportTable', () => ({
-  BooruEngineSupportTable: () => null
-}));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 

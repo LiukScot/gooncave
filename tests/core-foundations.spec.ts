@@ -122,7 +122,7 @@ test('Explore offers account setup and subscriptions save searches after reload'
   await expect(page.getByRole('heading', { name: 'Explore', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Configure booru accounts', exact: true }).click();
   await expect(page).toHaveURL(/\/app\/settings\/accounts$/);
-  await expect(page.getByText('Configure the sites and credentials used to browse Explore.')).toBeVisible();
+  await expect(page.getByText('Your sites and what works on each. Open a site to fix what does not.')).toBeVisible();
   await page.goto('/app/settings/subscriptions');
   const textEditor = page.getByRole('button', { name: 'Show as text', exact: true });
   const searches = page.getByRole('textbox', { name: 'One search per row' });

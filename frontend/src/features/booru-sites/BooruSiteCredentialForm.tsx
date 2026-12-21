@@ -23,17 +23,20 @@ type BooruSiteCredentialFormProps = {
   site: BooruSite;
   schema: BooruCredentialSchema;
   loading: boolean;
-  testing: boolean;
-  tagRefreshAvailable?: boolean;
-  /** Present only where the app can open a sign-in window for this site. */
-  onSignIn?: () => Promise<void>;
-  signingIn?: boolean;
-  onSave: (
-    payload: ReturnType<typeof toBooruCredentialUpdatePayload>
-  ) => Promise<BooruSite>;
-  onTest: () => Promise<void>;
-  onClearTags: () => void;
-  onDelete: () => void;
+  /** True where the app can open a sign-in window for this site: it replaces the cookie fields. */
+  signInAvailable?: boolean;
+  onSave: (payload: ReturnType<typeof toBooruCredentialUpdatePayload>) => Promise<BooruSite>;
+  /** Checks the credentials again after a save. */
+  onTest: () => Promise<unknown>;
+};
+
+/** What each field lets GoonCave do, under the field. */
+const HINTS = {
+  username: 'Whose favorites GoonCave syncs.',
+  userId: 'The number after user_id= on the account options page.',
+  apiKey: 'Lets GoonCave search and read your favorites.',
+  token: 'Lets GoonCave search as you.',
+  sessionCookie: 'Lets GoonCave add and remove favorites.'
 };
 
 /** A stored secret: a password field, `· saved` with a clear button once one is stored. */
@@ -45,6 +48,7 @@ function SecretField({
   saved,
   loading,
   help,
+  hint,
   error,
   registration,
   onClear
@@ -56,6 +60,7 @@ function SecretField({
   saved: boolean;
   loading: boolean;
   help?: string;
+  hint?: string;
   error?: string;
   registration: UseFormRegisterReturn;
   onClear: () => void;
@@ -63,14 +68,9 @@ function SecretField({
   return (
     <div className={className}>
       <div className="flex items-center gap-2 mb-1">
-        <label
-          className="form-label text-sm mb-0 text-muted-foreground"
-          htmlFor={id}
-        >
+        <label className="form-label text-sm mb-0 text-muted-foreground" htmlFor={id}>
           {label}
-          {saved ? (
-            <span className="text-muted-foreground"> · saved</span>
-          ) : null}
+          {saved ? <span className="text-muted-foreground"> · saved</span> : null}
         </label>
         {saved ? (
           <button
@@ -91,11 +91,15 @@ function SecretField({
         autoComplete="off"
         className="form-control form-control-sm bg-background text-foreground border-secondary"
         placeholder={saved ? '••••••••' : ''}
+        aria-describedby={hint ? `${id}-hint` : undefined}
         {...registration}
       />
-      {error ? (
-        <div className="text-destructive text-sm mt-1">{error}</div>
+      {hint ? (
+        <div id={`${id}-hint`} className="text-muted-foreground text-xs mt-1">
+          {hint}
+        </div>
       ) : null}
+      {error ? <div className="text-destructive text-sm mt-1">{error}</div> : null}
     </div>
   );
 }
@@ -109,125 +113,16 @@ const blankSecrets = (username: string | null | undefined): BooruCredentialFormI
   cookieB: ''
 });
 
-/** What the sign-in row says about the saved session, and what its button does. */
-export const signInText = (
-  site: Pick<BooruSite, 'hasSessionCookie' | 'username' | 'browserSignIn' | 'name'>,
-  signingIn: boolean
-): { status: string; action: string } => {
-  const signedIn = site.username ? `Signed in as ${site.username}` : 'Signed in';
-  const status = site.hasSessionCookie ? signedIn : 'Not signed in';
-  if (signingIn) return { status, action: 'Waiting for sign-in…' };
-  const action = site.hasSessionCookie
-    ? 'Sign in again'
-    : `Sign in to ${site.browserSignIn ?? site.name}`;
-  return { status, action };
-};
-
-function SignInRow({
-  site,
-  signingIn,
-  loading,
-  onSignIn
-}: {
-  site: BooruSite;
-  signingIn: boolean;
-  loading: boolean;
-  onSignIn: () => Promise<void>;
-}) {
-  const { status, action } = signInText(site, signingIn);
-  return (
-    <div className="col-12 flex flex-wrap items-center gap-3">
-      <span className="text-sm" role="status">
-        {status}
-      </span>
-      <button
-        type="button"
-        className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
-        onClick={() => void onSignIn()}
-        disabled={signingIn || loading}
-        aria-busy={signingIn}
-      >
-        {action}
-      </button>
-    </div>
-  );
-}
-
-function CredentialActions({
-  canSave,
-  loading,
-  testing,
-  tagRefreshAvailable,
-  onTest,
-  onClearTags,
-  onDelete
-}: {
-  /** False where a sign-in window is the only way to set the credentials. */
-  canSave: boolean;
-  loading: boolean;
-  testing: boolean;
-  tagRefreshAvailable: boolean;
-  onTest: () => Promise<void>;
-  onClearTags: () => void;
-  onDelete: () => void;
-}) {
-  return (
-    <div className="col-12 flex flex-wrap items-end gap-2">
-      {canSave ? (
-        <button
-          type="submit"
-          className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
-          disabled={loading}
-        >
-          Save credentials
-        </button>
-      ) : null}
-      <button
-        type="button"
-        className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
-        onClick={() => void onTest()}
-        disabled={testing}
-      >
-        {testing ? 'Testing…' : 'Test'}
-      </button>
-      <button
-        type="button"
-        className="btn btn-sm btn-outline-light shrink-0 whitespace-nowrap"
-        onClick={() => onClearTags()}
-        disabled={!tagRefreshAvailable}
-        title={tagRefreshAvailable ? "Re-read the tags imported from this site" : "Automatic tag refresh is not available in this development build."}
-      >
-        Re-fetch tags
-      </button>
-      <button
-        type="button"
-        className="btn btn-sm btn-outline-danger shrink-0 whitespace-nowrap"
-        onClick={() => onDelete()}
-      >
-        Delete site
-      </button>
-    </div>
-  );
-}
-
 export function BooruSiteCredentialForm({
   site,
   schema,
   loading,
-  testing,
-  tagRefreshAvailable = true,
-  onSignIn,
-  signingIn = false,
+  signInAvailable = false,
   onSave,
-  onTest,
-  onClearTags,
-  onDelete
+  onTest
 }: BooruSiteCredentialFormProps) {
   const fields = useMemo(() => credentialFieldsForSchema(schema), [schema]);
-  const formSchema = useMemo(
-    () => createBooruCredentialSchema(schema),
-    [schema]
-  );
+  const formSchema = useMemo(() => createBooruCredentialSchema(schema), [schema]);
   const usernameId = `site-${site.id}-username`;
   const apiKeyId = `site-${site.id}-api-key`;
   const sessionCookieId = `site-${site.id}-session-cookie`;
@@ -238,11 +133,7 @@ export function BooruSiteCredentialForm({
     reset,
     handleSubmit,
     formState: { errors }
-  } = useForm<
-    BooruCredentialFormInput,
-    unknown,
-    BooruCredentialFormValues
-  >({
+  } = useForm<BooruCredentialFormInput, unknown, BooruCredentialFormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: blankSecrets(site.username)
   });
@@ -254,19 +145,17 @@ export function BooruSiteCredentialForm({
   // Blank fields mean "keep" on save, so removing a stored secret needs an
   // explicit null. This is the only path that clears one.
   // A sign-in window replaces the session cookie field, and every FurAffinity field.
-  const signInOnly = site.engine === 'furaffinity' && onSignIn !== undefined;
+  const signInOnly = site.engine === 'furaffinity' && signInAvailable;
   const keyHelp = site.engine === 'gelbooru' ? GELBOORU_KEY_HELP : null;
 
-  const clearSecret = (field: 'apiKey' | 'sessionCookie') =>
-    void onSave({ [field]: null });
+  // onSave shows its own error, so a failed save only stops here.
+  const saved = (payload: ReturnType<typeof toBooruCredentialUpdatePayload>) => onSave(payload).catch(() => null);
+  const clearSecret = (field: 'apiKey' | 'sessionCookie') => void saved({ [field]: null });
 
   const usernameField = (usernameClass: string) => (
     <div className={usernameClass}>
       <div className="flex items-center gap-2 mb-1">
-        <label
-          className="form-label text-sm mb-0 text-muted-foreground"
-          htmlFor={usernameId}
-        >
+        <label className="form-label text-sm mb-0 text-muted-foreground" htmlFor={usernameId}>
           {fields.usernameLabel}
         </label>
         {keyHelp ? <HelpPopover text={keyHelp} /> : null}
@@ -275,43 +164,43 @@ export function BooruSiteCredentialForm({
         id={usernameId}
         type="text"
         className="form-control form-control-sm bg-background text-foreground border-secondary"
+        aria-describedby={`${usernameId}-hint`}
         {...register('username')}
       />
+      <div id={`${usernameId}-hint`} className="text-muted-foreground text-xs mt-1">
+        {site.engine === 'gelbooru' ? HINTS.userId : HINTS.username}
+      </div>
     </div>
   );
 
   return (
     <form
       onSubmit={handleSubmit(async (values) => {
-        const updated = await onSave(
-          toBooruCredentialUpdatePayload(values, schema)
-        );
+        const updated = await saved(toBooruCredentialUpdatePayload(values, schema));
+        if (!updated) return;
         reset(blankSecrets(updated.username));
         await onTest();
       })}
       className="row g-2 mt-2 credential-form"
     >
-      {onSignIn ? (
-        <SignInRow site={site} signingIn={signingIn} loading={loading} onSignIn={onSignIn} />
-      ) : site.engine === 'furaffinity' ? (
+      {site.engine === 'furaffinity' && !signInAvailable ? (
         <div className="col-12">
           <div className="alert alert-warning py-2 text-sm mb-0" role="alert">
             {FURAFFINITY_WARNING}
           </div>
         </div>
       ) : null}
-      {fields.username && site.engine !== 'furaffinity'
-        ? usernameField('col-md-4')
-        : null}
+      {fields.username && site.engine !== 'furaffinity' ? usernameField('col-12') : null}
       {fields.apiKey ? (
         <SecretField
-          className="col-md-4"
+          className="col-12"
           id={apiKeyId}
           label={fields.apiKeyLabel}
           clearLabel={`Clear the saved ${fields.apiKeyLabel.toLowerCase()}`}
           saved={site.hasApiKey}
           loading={loading}
           help={keyHelp ?? undefined}
+          hint={schema === 'token' ? HINTS.token : HINTS.apiKey}
           registration={register('apiKey')}
           onClear={() => clearSecret('apiKey')}
         />
@@ -341,28 +230,27 @@ export function BooruSiteCredentialForm({
             onClear={() => clearSecret('sessionCookie')}
           />
         </div>
-      ) : site.engineSupportsSessionCookie && !onSignIn ? (
+      ) : site.engineSupportsSessionCookie && !signInAvailable ? (
         <SecretField
-          className="col-md-8"
+          className="col-12"
           id={sessionCookieId}
           label="Session cookie"
           clearLabel="Clear the saved session cookie"
           saved={site.hasSessionCookie}
           loading={loading}
           help={SESSION_COOKIE_HELP}
+          hint={HINTS.sessionCookie}
           registration={register('sessionCookie')}
           onClear={() => clearSecret('sessionCookie')}
         />
       ) : null}
-      <CredentialActions
-        canSave={!signInOnly}
-        loading={loading}
-        testing={testing}
-        tagRefreshAvailable={tagRefreshAvailable}
-        onTest={onTest}
-        onClearTags={onClearTags}
-        onDelete={onDelete}
-      />
+      {signInOnly ? null : (
+        <div className="col-12">
+          <button type="submit" className="btn btn-sm btn-outline-light" disabled={loading}>
+            Save and check
+          </button>
+        </div>
+      )}
     </form>
   );
 }

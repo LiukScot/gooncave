@@ -294,13 +294,17 @@ pub(super) fn snapshot(c: &Connection) -> Result<Vec<u8>> {
     )?;
     let mut rows = statement.query([])?;
     let mut pack = Pack::new()?;
+    // Borrowed text: copying four strings per record allocated millions of times per upload.
+    fn text<'a>(r: &'a rusqlite::Row, i: usize) -> Result<Option<&'a str>> {
+        r.get_ref(i)?
+            .as_str_or_null()
+            .map_err(|e| Error::Storage(format!("invalid sync record: {e}")))
+    }
+    fn field<'a>(r: &'a rusqlite::Row, i: usize) -> Result<&'a str> {
+        text(r, i)?.ok_or_else(|| Error::Storage("empty sync record field".into()))
+    }
     while let Some(r) = rows.next()? {
-        pack.push(
-            &r.get::<_, String>(0)?,
-            &r.get::<_, String>(1)?,
-            r.get::<_, Option<String>>(2)?.as_deref(),
-            &r.get::<_, String>(3)?,
-        )?;
+        pack.push(field(r, 0)?, field(r, 1)?, text(r, 2)?, field(r, 3)?)?;
     }
     pack.finish()
 }

@@ -43,12 +43,19 @@ export function useCreateBooruSite() {
   });
 }
 
+const CREDENTIAL_KEYS = ['baseUrl', 'engine', 'username', 'apiKey', 'sessionCookie'];
+
 export function useUpdateBooruSite() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ id, payload }: { id: string; payload: BooruUpdatePayload }) =>
       api.updateBooruSite(id, payload),
-    onSuccess: () => {
+    onSuccess: (_, { id, payload }) => {
+      // The core forgets what the site answered about the old address or credentials; so does
+      // the page's last check. A check is not enabled on its own, so this sends no request.
+      if (CREDENTIAL_KEYS.some((key) => key in payload)) {
+        void queryClient.resetQueries({ queryKey: queryKeys.booruSites.access(id) });
+      }
       queryClient.invalidateQueries({ queryKey: queryKeys.booruSites.list() });
       queryClient.invalidateQueries({ queryKey: queryKeys.duplicates.settings() });
       refreshSourceSearches(queryClient);
@@ -110,20 +117,20 @@ export function useCancelBooruTagRefresh() {
   });
 }
 
-export function useTestBooruSite() {
-  return useMutation({
-    mutationFn: (id: string) => api.testBooruSite(id)
-  });
-}
-
-export function useReorderBooruSites() {
+/** Asks the site what works. The core keeps the answer, so the site list is read again after it. */
+export function useSiteAccessCheck(id: string) {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (orderedIds: string[]) => api.reorderBooruSites(orderedIds),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.booruSites.list() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.duplicates.settings() });
-    }
+  return useQuery({
+    queryKey: queryKeys.booruSites.access(id),
+    queryFn: async () => {
+      const found = await api.testBooruSite(id);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.booruSites.list() });
+      return found;
+    },
+    enabled: false,
+    staleTime: Infinity,
+    gcTime: Infinity,
+    retry: false
   });
 }
 

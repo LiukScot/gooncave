@@ -80,6 +80,18 @@ pub(super) async fn gel_search(t: &Transport, site: &Site, url: Url) -> Result<V
 }
 const UNEXPECTED_POSTS: &str =
     "The site returned an unexpected response. Check its engine in Accounts.";
+/// Rule34 and Gelbooru answer a search without a key with "Missing authentication".
+pub(crate) const NEEDS_KEY: &str =
+    "The site needs your User ID and API key to search. Add them to this site in Accounts.";
+fn refused(reason: &str) -> Error {
+    if reason.contains("Missing authentication") {
+        return booru_http::remote(NEEDS_KEY);
+    }
+    booru_http::remote(format!(
+        "The site refused the search: {}",
+        reason.chars().take(200).collect::<String>()
+    ))
+}
 /// A post list as XML (Gelbooru, Shimmie), in the `{"post": [...]}` shape of Gelbooru's JSON.
 /// Rule34 and Shimmie put each field in an attribute of `<post>`, Gelbooru in a child element.
 /// A `<response>` refusal fails with the site's reason.
@@ -147,10 +159,7 @@ pub(super) fn xml_posts(xml: &str) -> Result<Value> {
     if !root {
         return Err(
             match refusal.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
-                Some(reason) => booru_http::remote(format!(
-                    "The site refused the search: {}",
-                    reason.chars().take(200).collect::<String>()
-                )),
+                Some(reason) => refused(reason),
                 None => malformed(),
             },
         );
@@ -685,9 +694,14 @@ pub(crate) async fn probe(t: &Transport, site: &Site) -> Result<bool> {
 
 pub(super) fn authenticated_page(engine: &str, html: &str) -> bool {
     let document = scraper::Html::parse_document(html);
-    let anchors = scraper::Selector::parse("a[href]").unwrap();
-    document.select(&anchors).any(|anchor| {
-        let href = anchor.value().attr("href").unwrap();
+    // Rule34 logs out through a form, the other engines through a link.
+    let targets = scraper::Selector::parse("a[href], form[action]").unwrap();
+    document.select(&targets).any(|target| {
+        let element = target.value();
+        let href = element
+            .attr("href")
+            .or_else(|| element.attr("action"))
+            .unwrap();
         if engine == "furaffinity" {
             href.starts_with("/fav/") || href.starts_with("/unfav/")
         } else {

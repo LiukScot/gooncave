@@ -11,9 +11,12 @@ pub(crate) async fn cached_search(
     keep: Keep,
 ) -> Result<Vec<Value>> {
     let key = format!("search:{}:{s:?}", site.id);
-    let (t, site, s) = (t.clone(), site.clone(), s.clone());
+    let (t, site, s, db2) = (t.clone(), site.clone(), s.clone(), db.clone());
     let found = cache::remember(db, &key, keep, move || async move {
-        Ok(json!(booru_engines::search(&t, &site, &s).await?))
+        // Only a search that reached the site says whether reading works, not one from the cache.
+        let found = booru_engines::search(&t, &site, &s).await;
+        crate::boorus::access::record(&db2, &site, "read", &found).await;
+        Ok(json!(found?))
     })
     .await?;
     serde_json::from_value(found).map_err(|_| Error::Storage("A cached search is damaged.".into()))

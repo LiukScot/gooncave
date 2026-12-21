@@ -348,9 +348,8 @@ async fn a_favorite_that_can_never_be_saved_does_not_stop_removals() {
     server.abort();
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(progress["removed"], 1);
-    let errors = progress["errors"].to_string();
-    assert!(errors.contains("Post 7"), "{errors}");
-    assert!(!errors.contains("Retry"), "{errors}");
+    // Post 7 is in the log, not among the errors: no retry can save it.
+    assert_eq!(progress["errors"], json!([]));
 }
 #[tokio::test]
 async fn sync_follows_choices_another_device_made_after_its_page_was_fetched() {

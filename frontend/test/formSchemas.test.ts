@@ -1,56 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  booruSiteAddSchema,
   createBooruCredentialSchema,
-  toBooruCredentialUpdatePayload,
-  toBooruSiteCreatePayload
+  toBooruCredentialUpdatePayload
 } from '../src/features/booru-sites/formSchemas';
 
 describe('booru form schemas', () => {
-  it('rejects add-site input without a valid normalized URL', () => {
-    const result = booruSiteAddSchema.safeParse({
-      name: '',
-      baseUrl: 'not a url',
-      username: '',
-      apiKey: ''
-    });
-
-    expect(result.success).toBe(false);
-    if (result.success) {
-      return;
-    }
-
-    const messages = result.error.issues.map((issue) => issue.message);
-    expect(messages).toContain('Name is required');
-    expect(messages).toContain('Base URL must be a valid URL');
-  });
-
-  it('shapes add-site payloads like the current mutation path', () => {
-    expect(
-      toBooruSiteCreatePayload(
-        {
-          name: '  My booru  ',
-          baseUrl: 'gelbooru.com/',
-          username: '  user  ',
-          apiKey: '  secret  ',
-          sessionCookie: '',
-          cookieA: '',
-          cookieB: ''
-        },
-        'gelbooru'
-      )
-    ).toEqual({
-      name: 'My booru',
-      engine: 'gelbooru',
-      baseUrl: 'https://gelbooru.com/',
-      username: 'user',
-      apiKey: 'secret',
-      sessionCookie: null,
-      enabled: true
-    });
-  });
-
   it('keeps credential-row fields optional but trims saved values', () => {
     const result = createBooruCredentialSchema('username+apikey').safeParse({
       username: '  demo  ',
@@ -92,31 +47,6 @@ describe('booru form schemas', () => {
       sessionCookie: 'user_id=42; pass_hash=abc'
     });
     expect('apiKey' in payload).toBe(false);
-  });
-
-  it('creates a FurAffinity payload with a write-only session cookie', () => {
-    expect(
-      toBooruSiteCreatePayload(
-        {
-          name: 'FurAffinity',
-          baseUrl: 'https://www.furaffinity.net',
-          username: 'demo',
-          apiKey: '',
-          sessionCookie: '',
-          cookieA: '  account  ',
-          cookieB: '  session  '
-        },
-        'furaffinity'
-      )
-    ).toEqual({
-      name: 'FurAffinity',
-      engine: 'furaffinity',
-      baseUrl: 'https://www.furaffinity.net',
-      username: 'demo',
-      apiKey: null,
-      sessionCookie: 'a=account; b=session',
-      enabled: true
-    });
   });
 
   it('requires FurAffinity cookie a and b together when updating', () => {

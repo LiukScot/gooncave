@@ -6,6 +6,7 @@ use std::{
     collections::BTreeSet,
     future::Future,
     ptr::NonNull,
+    rc::Rc,
     sync::Arc,
 };
 
@@ -552,6 +553,60 @@ impl Engine {
         }
         answer
     }
+
+    /// Deletes the session cookies the web views hold for `site` at `base`.
+    fn forget_session(
+        &self,
+        site: &'static Site,
+        base: &str,
+        mtm: MainThreadMarker,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        let (reply, answer) = oneshot::channel();
+        let reply = Rc::new(Cell::new(Some(reply)));
+        let host = base.strip_prefix("https://").unwrap_or(base).to_owned();
+        let read = RcBlock::new(move |jar: NonNull<NSArray<NSHTTPCookie>>| {
+            // SAFETY: WebKit passes a valid array.
+            let jar = unsafe { jar.as_ref() };
+            let session: Vec<_> = jar
+                .iter()
+                .filter(|cookie| {
+                    let domain = cookie.domain().to_string();
+                    let domain = domain.trim_start_matches('.');
+                    (host == domain || host.ends_with(&format!(".{domain}")))
+                        && site.session.contains(&cookie.name().to_string().as_str())
+                })
+                .collect();
+            let left = Rc::new(Cell::new(session.len()));
+            if session.is_empty() {
+                if let Some(reply) = reply.take() {
+                    let _ = reply.send(Ok(()));
+                }
+                return;
+            }
+            // SAFETY: the data store is WebKit's own and lives for the app's lifetime.
+            let store = unsafe { WKWebsiteDataStore::defaultDataStore(mtm).httpCookieStore() };
+            for cookie in session {
+                let (left, reply) = (left.clone(), reply.clone());
+                let done = RcBlock::new(move || {
+                    left.set(left.get() - 1);
+                    if left.get() == 0 {
+                        if let Some(reply) = reply.take() {
+                            let _ = reply.send(Ok(()));
+                        }
+                    }
+                });
+                // SAFETY: WebKit copies the completion block.
+                unsafe { store.deleteCookie_completionHandler(&cookie, Some(&done)) };
+            }
+        });
+        // SAFETY: the data store is WebKit's own and lives for the app's lifetime.
+        unsafe {
+            WKWebsiteDataStore::defaultDataStore(mtm)
+                .httpCookieStore()
+                .getAllCookies(&read);
+        }
+        answer
+    }
 }
 
 /// The cookies WebKit holds for `origin`, by name, each marked when it ends with the app.
@@ -895,9 +950,10 @@ async fn session_cookie(site: &'static Site, base: &str) -> Result<Option<String
 async fn sign_in(base: &str) -> Result<SignIn, String> {
     let base = base.trim_end_matches('/').to_owned();
     let site = site(&base).ok_or_else(|| UNREACHABLE.to_owned())?;
-    // An expired session leaves its cookies behind, so they count only once they change
-    // or the page shows a signed-in account.
-    let stale = session_cookie(site, &base).await?;
+    // A session already held, even an expired one, would count as signing in at the first
+    // page and close the window before the person signs in.
+    let forget = base.clone();
+    main_thread_later(move |engine, mtm| engine.forget_session(site, &forget, mtm)).await?;
     let login = format!("{base}{}", site.login);
     let _sheet = Sheet;
     let mut events = main_thread(move |engine, mtm| {
@@ -935,8 +991,6 @@ async fn sign_in(base: &str) -> Result<SignIn, String> {
                 .and_then(|json| serde_json::from_str::<String>(&json).ok()),
         }
         .filter(|name| !name.is_empty());
-        if username.is_some() || stale.as_ref() != Some(&session) {
-            return Ok(Some((session, username)));
-        }
+        return Ok(Some((session, username)));
     }
 }

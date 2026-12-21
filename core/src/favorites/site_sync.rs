@@ -271,7 +271,12 @@ pub(super) async fn sync_site(
     let mut retry = false;
     for n in 1..=remote::PAGE_LIMIT {
         let listed = library::iso_millis(SystemTime::now());
-        let (posts, next) = remote::page(t, site, n, cursor).await?;
+        let read = remote::page(t, site, n, cursor).await;
+        // A listing that works says nothing about adding favorites; one the site refuses does.
+        if read.is_err() {
+            crate::boorus::access::record(db, site, "favorites", &read).await;
+        }
+        let (posts, next) = read?;
         mark_refavorited(db, site, &posts, listed.clone()).await?;
         if mode == Mode::Short && all_saved(db, site, &posts).await? {
             return Ok(());
@@ -324,8 +329,16 @@ pub(super) async fn sync_site(
                         let field = if added { "added" } else { "skipped" };
                         p[field] = json!(p[field].as_u64().unwrap() + 1);
                     }
+                    // A post no sync can save (gone, no file, not media) is no fault of the
+                    // sync: it goes to the log, and only what a retry can fix is shown.
+                    Err(error) if crate::favorite_library::cannot_save(&error) => {
+                        eprintln!(
+                            "[developer] {}: favorite {id} is not saved: {error}",
+                            site.name
+                        );
+                    }
                     Err(error) => {
-                        retry |= !crate::favorite_library::cannot_save(&error);
+                        retry = true;
                         let errors = p["errors"].as_array_mut().unwrap();
                         if errors.len() < 100 {
                             errors.push(json!(format!("Post {id}: {error}")));

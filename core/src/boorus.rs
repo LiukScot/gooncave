@@ -14,6 +14,7 @@ use axum::{
 use rusqlite::{params, OptionalExtension, Row};
 use serde_json::{json, Value};
 
+pub(crate) mod access;
 mod handlers;
 mod site_keys;
 mod validation;
@@ -76,7 +77,7 @@ fn row(r: &Row) -> rusqlite::Result<Site> {
  "sortOrder":r.get::<_,i64>("sort_order")?,"createdAt":r.get::<_,String>("created_at")?,"updatedAt":r.get::<_,String>("updated_at")?,
  "engineCredentialSchema":schema(&engine),"engineSupportsSessionCookie":matches!(engine.as_str(),"gelbooru"|"furaffinity"),
  "browserSignIn":browser_site(&engine,&base).map(|site|site.name)});
-    Ok(Site {
+    let mut site = Site {
         id: r.get("id")?,
         name: r.get("name")?,
         engine,
@@ -86,12 +87,14 @@ fn row(r: &Row) -> rusqlite::Result<Site> {
         cookie,
         enabled: r.get("enabled")?,
         public,
-    })
+    };
+    site.public["access"] = access::offline(&site);
+    Ok(site)
 }
 pub(crate) async fn sites(db: &Database) -> Result<Vec<Site>> {
     db.call(|c| {
         let mut s = c.prepare(
-            "SELECT * FROM user_booru_sites WHERE user_id=?1 ORDER BY sort_order,id LIMIT ?2",
+            "SELECT * FROM user_booru_sites WHERE user_id=?1 ORDER BY name COLLATE NOCASE,id LIMIT ?2",
         )?;
         let rows = s
             .query_map(params![OWNER_ID, (MAX_SITES + 1) as i64], row)?
@@ -127,7 +130,6 @@ pub(crate) fn routes() -> Router<Database> {
         .route("/booru-sites", get(list).post(create))
         .route("/booru-sites/engines", get(catalog))
         .route("/booru-sites/detect", post(detect))
-        .route("/booru-sites/reorder", post(reorder))
         .route(
             "/booru-sites/{id}",
             axum::routing::put(update).delete(remove),
@@ -138,8 +140,10 @@ pub(crate) fn routes() -> Router<Database> {
         .merge(crate::site_tags::routes())
 }
 async fn list(State(db): State<Database>) -> Result<Json<Value>> {
+    let mut found = sites(&db).await?;
+    access::known(&db, &mut found).await?;
     Ok(Json(
-        json!({"sites":sites(&db).await?.into_iter().map(|s|s.public).collect::<Vec<_>>()}),
+        json!({"sites":found.into_iter().map(|s|s.public).collect::<Vec<_>>()}),
     ))
 }
 fn presets() -> Value {

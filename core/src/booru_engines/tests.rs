@@ -11,6 +11,11 @@ fn cookie_checks_require_authenticated_actions() {
         "gelbooru",
         "<a href='index.php?page=account&amp;s=login'>Log in</a>"
     ));
+    // Rule34 logs out through a form since December 2026.
+    assert!(authenticated_page(
+        "gelbooru",
+        "<form method='post' action='index.php?page=account&amp;s=login&amp;code=01'><button>Logout</button></form>"
+    ));
     assert!(authenticated_page(
         "furaffinity",
         "<a href='/fav/7/?key=fake'>Favorite</a>"
@@ -265,20 +270,14 @@ async fn a_gelbooru_refusal_says_why_and_broken_lists_are_not_read_as_empty() {
     )
     .await
     .unwrap_err();
-    assert!(
-        error.to_string().contains("Missing authentication."),
-        "{error}"
-    );
+    assert_eq!(error.to_string(), NEEDS_KEY);
     let rule34 = xml_posts(
         r#"<?xml version="1.0"?><error>Missing authentication. Go to api.rule34.xxx</error>"#,
     )
     .unwrap_err();
-    assert!(
-        rule34
-            .to_string()
-            .contains("refused the search: Missing authentication."),
-        "{rule34}"
-    );
+    assert_eq!(rule34.to_string(), NEEDS_KEY);
+    let banned = xml_posts(r#"<response success="false" reason="Banned."/>"#).unwrap_err();
+    assert_eq!(banned.to_string(), "The site refused the search: Banned.");
     assert!(xml_posts("<posts><post id='1' broken></posts>").is_err());
     assert!(xml_posts("<html><body>Challenge</body></html>").is_err());
     let many = format!("<posts>{}</posts>", "<post id='1'/>".repeat(101));

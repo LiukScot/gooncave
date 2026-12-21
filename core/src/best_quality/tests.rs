@@ -1676,3 +1676,46 @@ async fn a_file_s_favorites_are_looked_up_by_its_path() {
         "{plan}"
     );
 }
+
+#[tokio::test]
+async fn a_file_without_dimensions_still_gets_its_original() {
+    let (_dir, db) = open();
+    let order = db
+        .call(|c| {
+            c.execute(&format!("INSERT INTO folders (id,path,type,created_at,updated_at,status) VALUES ('f','/f','LOCAL',{NOW},{NOW},'ok')"), [])?;
+            // A video whose probe found no size, as on a device without ffprobe.
+            c.execute(&format!("INSERT INTO files (id,folder_id,location_type,path,size_bytes,mtime,sha256,media_type,created_at,updated_at) VALUES ('v','f','REMOTE','/f/v',1,{NOW},'v','VIDEO',{NOW},{NOW})"), [])?;
+            own_copy_first(c, "v", vec!["a", "b"], |id| ("e621".into(), id.to_string()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(order, ["a", "b"]);
+}
+
+#[tokio::test]
+async fn the_progress_shows_a_replacement_whose_new_file_has_no_size() {
+    let (_dir, db) = open();
+    let root = db.library().root.clone();
+    picture(&root.join("old.png"), "testsrc=s=80x60", &[]);
+    picture(&root.join("new.png"), "testsrc=s=160x120", &[]);
+    library::scan(&db).await.unwrap();
+    let (_, old) = file(&db, "old.png").await;
+    let (_, new) = file(&db, "new.png").await;
+    db.call(move |c| {
+        record(c, &old, &new)?;
+        // The new file is a video whose probe found no size, as on a device without ffprobe.
+        c.execute(
+            "UPDATE files SET width = NULL, height = NULL WHERE sha256 = ?1",
+            [&new],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let progress = db.call(summary).await.unwrap();
+
+    let recent = &progress["recent"][0];
+    assert_eq!(recent["before"]["width"], 80);
+    assert_eq!(recent["after"], Value::Null);
+}

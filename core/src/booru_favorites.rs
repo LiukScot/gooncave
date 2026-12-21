@@ -34,15 +34,31 @@ pub(crate) fn require(site: &Site, writing: bool) -> Result<()> {
             "Enable a site that supports favorites in Accounts.".into(),
         ));
     }
-    if site.username.as_ref().is_none_or(|s| s.is_empty())
-        || (site.engine != "furaffinity" && site.key.as_ref().is_none_or(|s| s.is_empty()))
-        || (matches!(site.engine.as_str(), "furaffinity" | "gelbooru")
-            && (writing || site.engine == "furaffinity")
-            && site.cookie.as_ref().is_none_or(|s| s.is_empty()))
-    {
+    if missing(site, writing).is_some() {
         return Err(Error::Invalid("Favorites need your account credentials. Save the API key or session cookie in Accounts.".into()));
     }
     Ok(())
+}
+/// The credential `site` lacks to read its favorites, or also to change them when `writing`.
+pub(crate) fn missing(site: &Site, writing: bool) -> Option<String> {
+    let blank = |value: &Option<String>| value.as_ref().is_none_or(|s| s.is_empty());
+    if site.engine == "furaffinity" {
+        return (blank(&site.username) || blank(&site.cookie))
+            .then(|| "Sign in to FurAffinity first.".into());
+    }
+    let user = if site.engine == "gelbooru" {
+        "User ID"
+    } else {
+        "username"
+    };
+    match (blank(&site.username), blank(&site.key)) {
+        (true, true) => return Some(format!("Add your {user} and API key.")),
+        (true, false) => return Some(format!("Add your {user}.")),
+        (false, true) => return Some("Add your API key.".into()),
+        (false, false) => {}
+    }
+    (writing && site.engine == "gelbooru" && blank(&site.cookie))
+        .then(|| "Sign in to add and remove favorites.".into())
 }
 pub(crate) fn provider(site: &Site) -> String {
     site.public["presetKey"]

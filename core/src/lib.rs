@@ -56,6 +56,7 @@ mod subscription_remote;
 mod subscription_store;
 mod subscriptions;
 mod sync;
+pub use sync::limit_memory_arenas;
 mod tags;
 pub mod transfers;
 mod wd14;
