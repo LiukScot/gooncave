@@ -326,7 +326,7 @@ FA's headline feature that no booru in the registry has: you **watch artists**, 
 
 | endpoint                | result                                                                 | shape                                                          |
 | ----------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `/watchlist/by/<user>/` | 200, **92 `/user/` links** on one page                                 | plain `/user/<name>/` anchors; no pagination seen at this size |
+| `/watchlist/by/<user>/` | 200, **92 `/user/` links** on one page                                 | plain `/user/<name>/` anchors; no pagination seen at this size, longer lists continue at `?page=N` |
 | `/msg/submissions/`     | 200, **48 new submissions**, each with full `data-tags` + rating class | cursor pagination: `/msg/submissions/new~<id>@48/`            |
 | `/gallery/<artist>/`    | 200, **48 submissions**/page, ids strictly descending                  | numeric pages: `/gallery/<artist>/2/`                         |
 | `/user/<artist>/`       | 200, renders exactly one of `/watch/` or `/unwatch/` with a token      | the follow action, and a state oracle for it                  |

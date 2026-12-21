@@ -146,3 +146,66 @@ async fn a_library_moves_with_its_records() {
         "a second start moves nothing"
     );
 }
+
+/// In a folder that cannot be written a rename fails, as it does across file systems, and the
+/// library is copied instead.
+fn writable(folder: &Path, yes: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if yes { 0o755 } else { 0o555 };
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[tokio::test]
+async fn a_library_whose_records_cannot_move_stays_whole_where_it_was() {
+    for renamed in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, old, new) = (
+            dir.path().join("data"),
+            dir.path().join("Pictures/gooncave"),
+            dir.path().join("data/library"),
+        );
+        std::fs::create_dir_all(&old).unwrap();
+        crate::sync::tests::picture(&old.join("one.png"), "testsrc=s=64x48");
+        {
+            let db = Database::open(&data, &old).unwrap();
+            crate::library::scan(&db).await.unwrap();
+            db.call(|c| {
+                c.execute_batch(
+                    "CREATE TRIGGER refuse BEFORE UPDATE OF path ON files BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        }
+
+        writable(old.parent().unwrap(), renamed);
+        let db = Database::open_moving(&data, &new, &old).unwrap();
+        writable(old.parent().unwrap(), true);
+        assert_eq!(db.library().root, old.canonicalize().unwrap());
+        assert!(old.join("one.png").is_file(), "the files are back");
+        assert!(
+            std::fs::read_dir(&new).unwrap().next().is_none(),
+            "the target is empty, so the next start tries again"
+        );
+    }
+}
+
+#[test]
+fn a_library_that_cannot_be_renamed_is_copied_even_if_the_old_folder_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, old, new) = (
+        dir.path().join("data"),
+        dir.path().join("Pictures/gooncave"),
+        dir.path().join("data/library"),
+    );
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("one.png"), b"one").unwrap();
+    drop(Database::open(&data, &old).unwrap());
+
+    writable(old.parent().unwrap(), false);
+    let db = Database::open_moving(&data, &new, &old).unwrap();
+    writable(old.parent().unwrap(), true);
+    assert_eq!(db.library().root, new.canonicalize().unwrap());
+    assert_eq!(std::fs::read(new.join("one.png")).unwrap(), b"one");
+}

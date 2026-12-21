@@ -117,3 +117,87 @@ fn progress_polls_do_not_count_as_the_person_using_the_app() {
     assert!(!polled("/api/v1/files"));
     assert!(!polled("/api/v1/favorites"));
 }
+
+#[tokio::test]
+async fn a_large_library_is_checked_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    picture(&db.library().root.join("a.png"), "testsrc=s=160x120");
+    library::scan(&db).await.unwrap();
+    db.call(|c| {
+        c.execute(
+            &format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5001)
+                 INSERT INTO favorite_items (user_id,provider,remote_id,file_path,created_at,updated_at)
+                 SELECT ?1, 'fixture', n.i, files.path, {NOW}, {NOW} FROM n, files"
+            ),
+            [OWNER_ID],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(load_links(&db).await.unwrap().len(), 5001);
+}
+
+#[tokio::test]
+async fn a_site_that_is_turned_off_is_not_asked() {
+    let asked = std::sync::Arc::new(AtomicBool::new(false));
+    let seen = asked.clone();
+    let app = Router::new().fallback(any(move || {
+        seen.store(true, Ordering::Relaxed);
+        async { "{}" }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut sites = vec![Site {
+        id: "fixture".into(),
+        name: "Fixture".into(),
+        engine: "e621".into(),
+        base,
+        username: None,
+        key: None,
+        cookie: None,
+        enabled: false,
+        public: Value::Null,
+    }];
+    let link = Link {
+        provider: "fixture".into(),
+        remote_id: "1".into(),
+        file_path: String::new(),
+        file: Fingerprint {
+            id: String::new(),
+            folder: String::new(),
+            path: String::new(),
+            thumb: None,
+            phash: String::new(),
+            width: 1,
+            height: 1,
+        },
+        post: None,
+        gone: false,
+    };
+    let transport = Transport {
+        allow_loopback: true,
+    };
+    assert!(matches!(
+        fetch_post(&transport, &sites, &link).await,
+        Fetched::Unread
+    ));
+    assert!(
+        matches!(
+            verdict(&transport, &sites, &link, &[]).await,
+            Verdict::Skipped
+        ),
+        "no retry can judge the link, so it does not hold its file back"
+    );
+    assert!(!asked.load(Ordering::Relaxed));
+    sites[0].enabled = true;
+    fetch_post(&transport, &sites, &link).await;
+    assert!(
+        asked.load(Ordering::Relaxed),
+        "the site is asked when it is on"
+    );
+    server.abort();
+}

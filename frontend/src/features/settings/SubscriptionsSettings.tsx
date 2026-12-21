@@ -2,7 +2,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
-import { ListGroup, ListItem, ListTextEditor, offerUndo, PILL_ROWS } from './EditableList';
+import { ListGroup, ListItem, ListTextEditor, offerUndo, PILL_ROWS, useRemoveWithUndo } from './EditableList';
 import { useSubscriptionFilter } from './useSubscriptionFilter';
 
 import type { BooruSite, PoolSubscription } from '@/api';
@@ -170,11 +170,8 @@ function Subscriptions() {
     addTag.mutate({ search: normalizedNew }, { onSuccess: () => setNewSearch('') });
   };
 
-  const remove = async (search: string) => {
-    const before = tags;
-    if (!(await save(tags.filter((tag) => tag !== search)))) return;
-    offerUndo(`Unsubscribed from “${search}”`, () => save(before));
-  };
+  const removeWithUndo = useRemoveWithUndo(tags, save);
+  const remove = (search: string) => removeWithUndo(search, `Unsubscribed from “${search}”`);
 
   const removePool = async (pool: PoolSubscription) => {
     const target = { siteId: pool.siteId, poolId: pool.poolId };

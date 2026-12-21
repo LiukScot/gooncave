@@ -192,6 +192,30 @@ fn move_library(data_directory: &Path, target: &Path, previous: &Path) -> Result
             return Err(error);
         }
     }
+    if let Err(error) = move_records(&mut connection, &from, &to) {
+        // The records still name the old folder: a scan that found it empty would forget them.
+        if renamed {
+            std::fs::rename(&to, &from)?;
+        } else {
+            std::fs::remove_dir_all(&to)?;
+        }
+        std::fs::create_dir_all(&to)?;
+        return Err(error);
+    }
+    if !renamed {
+        if let Err(error) = std::fs::remove_dir_all(&from) {
+            eprintln!(
+                "The library moved to {}, but {} could not be deleted: {error}",
+                to.display(),
+                from.display()
+            );
+        }
+    }
+    Ok(true)
+}
+
+/// Points every record that names `from` or a file under it at `to`.
+fn move_records(connection: &mut Connection, from: &Path, to: &Path) -> Result<()> {
     let (old, new) = (from.to_string_lossy(), to.to_string_lossy());
     let tx = connection.transaction()?;
     for (table, column) in [
@@ -212,16 +236,7 @@ fn move_library(data_directory: &Path, target: &Path, previous: &Path) -> Result
         params![OWNER_ID, new],
     )?;
     tx.commit()?;
-    if !renamed {
-        if let Err(error) = std::fs::remove_dir_all(&from) {
-            eprintln!(
-                "The library moved to {}, but {} could not be deleted: {error}",
-                to.display(),
-                from.display()
-            );
-        }
-    }
-    Ok(true)
+    Ok(())
 }
 
 /// Copies every file under `from` into `to`, checking each copy's size. Symbolic links are
