@@ -15,7 +15,7 @@ rm -rf "$site"
 mkdir -p "$site"
 root=$(dirname "$0")/../..
 cp "$root"/website/* "$site/"
-cp "$root/docs/images/explore.png" "$site/explore.png"
+cp "$root"/docs/images/*.png "$site/"
 cp "$root/desktop/icons/app-icon-512.png" "$site/icon.png"
 ostree init --mode=archive --repo="$site/repo"
 flatpak build-import-bundle --gpg-sign="$key" "$site/repo" "$bundle"

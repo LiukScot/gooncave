@@ -5,29 +5,93 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GoonCave</title>
 <meta name="description" content="One gallery for your booru favorites, on your own devices.">
+<meta property="og:title" content="GoonCave">
+<meta property="og:description" content="One gallery for your booru favorites, on your own devices.">
+<meta property="og:image" content="https://liukscot.github.io/gooncave/hero.png">
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="home">
+<!-- Icons: Lucide (https://lucide.dev), ISC licence. -->
 <header>
 <a class="brand" href="./"><img src="icon.png" alt="">GoonCave</a>
 <nav aria-label="Site"><a href="privacy.html">Privacy</a><a href="https://github.com/LiukScot/gooncave">Source code</a></nav>
 </header>
 <main>
+<section class="feature intro">
+<div>
 <h1>Your favorites from every site, in one gallery</h1>
 <p class="lead">GoonCave collects the art you favorite on booru sites such as e621, Danbooru and FurAffinity. It keeps it in a library on your own computer and phone.</p>
 <a class="button" href="https://github.com/LiukScot/gooncave/releases/latest">Download GoonCave</a>
-<img class="shot" src="explore.png" width="2400" height="1350" alt="Explore: one grid of posts from three sites, with the panel that picks the sites, the order and the tags">
-<h2>What it does</h2>
-<ul>
-<li><strong>One library.</strong> Favorites from all your sites land in one gallery, with one search. Favorite a picture in GoonCave and the site follows.</li>
-<li><strong>On your disk.</strong> There is no GoonCave account and no GoonCave server.</li>
-<li><strong>On Linux and iPhone.</strong> Your devices can share the library through a folder you choose.</li>
-</ul>
-<h2>How GoonCave uses Google Drive</h2>
-<p>Google Drive is optional. If you connect it, GoonCave makes a folder named GoonCave in your Drive. Your devices use it to share your library's details, such as tags, stars, favorites and settings, and to keep a daily backup. Pictures and videos go there only if you turn that on.</p>
-<p>GoonCave can open only the files it made itself. It cannot see anything else in your Drive. The <a href="privacy.html">privacy policy</a> says what is stored and how to remove it.</p>
+<p class="quiet">Free and open source, for Linux and iPhone.</p>
+</div>
+<img class="shot" src="hero.png" width="2400" height="1350" alt="The GoonCave library on a phone and on a computer: a grid of artwork from several sites">
+</section>
+
+<section class="feature">
+<div>
+<h2>Favorite it once</h2>
+<p>Connect your accounts on e621, e926, Danbooru, Gelbooru, Rule34, FurAffinity and Szurubooru sites. GoonCave downloads your favorites and keeps them up to date.</p>
+<p>It works both ways. Favorite a picture in GoonCave and the site follows. Favorite it on the site and it lands in your library.</p>
+<h3>Search every site together</h3>
+<p>Explore shows posts from all your sites in one grid. Pick the sites, the order and the tags, then vote, favorite, read the comments or open a whole pool.</p>
+</div>
+<img class="shot" src="explore.png" width="2400" height="1350" loading="lazy" alt="Explore: posts from three sites in one grid, with the panel that picks the sites, the order and the tags">
+</section>
+
+<section class="feature">
+<div>
+<h2>Find where a picture came from</h2>
+<p>Drop in a file you saved long ago. GoonCave looks for its original post through Fluffle and SauceNAO, then brings back the artist, the characters and every other tag.</p>
+<p>If no post turns up, a tagging model on your own device can describe the picture, so you can still search for it.</p>
+<h3>Tags that understand each other</h3>
+<p>Sites name the same thing in different ways. Search for one tag and you also find its other names and everything filed under it. Searches work as on a booru: <code>fox -sketch score:&gt;5</code>.</p>
+</div>
+<img class="shot narrow" src="sources.png" width="2400" height="1350" loading="lazy" alt="A file with no tags, and the same file after GoonCave found its post on e621, with tags for artist, characters and species">
+</section>
+
+<section class="feature">
+<div>
+<h2>Never miss an artist</h2>
+<p>Follow artists and tags on any of your sites. Their new posts arrive in one feed, grouped by day.</p>
+<p>Your blacklist hides the tags you never want to see. History remembers what you have already looked at.</p>
+</div>
+<img class="shot tall" src="subscriptions.png" width="2400" height="1350" loading="lazy" alt="Subscriptions: new posts from the artists you follow, grouped by day">
+</section>
+
+<section>
+<h2>Yours, on your disk</h2>
+<p>There is no GoonCave account and no GoonCave server. The files live on your devices, and so do the logins for your sites.</p>
+<dl>
+<div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-3.96 3.15"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/></svg><dt>One library, several devices</dt><dd>Your computer and phone can share the library through a WebDAV folder or Google Drive. With Drive, GoonCave stores your tags, favorites, settings and a daily backup there, and your pictures only if you turn that on. It sees only the files it made. <a href="privacy.html">Privacy policy</a></dd></div>
+<div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/></svg><dt>Works offline</dt><dd>Without a network you can still browse everything saved on the device.</dd></div>
+<div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 15 2 2 4-4"/><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg><dt>No copies in the way</dt><dd>GoonCave finds matching pictures and can keep only the best one.</dd></div>
+<div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10l-3.1-3.1a2 2 0 0 0-2.814.014L6 21"/><path d="m14 19.5 3-3 3 3"/><path d="M17 22v-5.5"/><circle cx="9" cy="9" r="2"/></svg><dt>Better versions</dt><dd>If a site has a sharper copy of a picture you own, GoonCave can swap it in.</dd></div>
+<div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/></svg><dt>Private on the phone</dt><dd>Lock the iPhone app with Face ID or a code.</dd></div>
+<div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/></svg><dt>Set up your way</dt><dd>Choose light or dark, your accent color, the keyboard shortcuts and each page's quick button.</dd></div>
+</dl>
+</section>
+
+<section>
+<h2>Download</h2>
+<dl>
+<div><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg><dt>Linux</dt><dd>Get the <a href="https://github.com/LiukScot/gooncave/releases/latest/download/GoonCave-linux-x86_64.flatpak">Flatpak</a> and open it. Updates arrive with your other Flatpak apps.</dd></div>
+<div><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg><dt>iPhone</dt><dd>Get the <a href="https://github.com/LiukScot/gooncave/releases/latest/download/GoonCave-iphone.ipa">IPA</a>, then sign and install it with a sideloading tool.</dd></div>
+</dl>
+</section>
+
+<section>
+<h2>Contact</h2>
+<dl class="contacts">
+<div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/><rect x="2" y="4" width="20" height="16" rx="2"/></svg><dt>Email</dt><dd><a href="mailto:catnap-trace-twice@duck.com">catnap-trace-twice@duck.com</a></dd></div>
+<div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/></svg><dt>Telegram</dt><dd><a href="https://t.me/luscott">@luscott</a></dd></div>
+<div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/></svg><dt>GitHub</dt><dd><a href="https://github.com/LiukScot">LiukScot</a></dd></div>
+</dl>
+</section>
 </main>
-<footer>GoonCave is free software under the GPL-3.0-or-later licence. <a href="privacy.html">Privacy policy</a></footer>
+<footer>
+<p>Logo by <a href="https://www.instagram.com/laskystar/">laskywolf</a>. Inspired by <a href="https://github.com/clynamic/e1547">e1547</a>.</p>
+<p>GoonCave is free software under the GPL-3.0-or-later licence. <a href="privacy.html">Privacy policy</a></p>
+</footer>
 </body>
 </html>
