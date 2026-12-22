@@ -71,7 +71,27 @@ async fn an_old_server_account_moves_with_its_votes_sites_and_keys() {
             |r| r.get(0),
         )?;
         assert_eq!(untouched, None, "a key must not reach another address");
-        keep_credentials(c, &credentials)
+        // An answer given without the key must not outlive it.
+        c.execute(
+            "INSERT INTO site_access (site_id, line, state, checked_at)
+             SELECT id, 'read', 'missing', 0 FROM user_booru_sites WHERE preset_key = 'e621'",
+            [],
+        )?;
+        let before = "2000-01-01T00:00:00.000Z";
+        c.execute(
+            "UPDATE user_booru_sites SET updated_at = ?1 WHERE preset_key = 'e621'",
+            [before],
+        )?;
+        keep_credentials(c, &credentials)?;
+        let (answers, after): (i64, String) = c.query_row(
+            "SELECT (SELECT count(*) FROM site_access WHERE site_id = s.id), updated_at
+             FROM user_booru_sites s WHERE preset_key = 'e621'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(answers, 0, "the old answer must be forgotten");
+        assert_ne!(after, before, "an answer in flight must be dropped");
+        Ok(())
     })
     .await
     .unwrap();
