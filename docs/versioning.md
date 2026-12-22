@@ -116,6 +116,11 @@ the release's Flatpak into a signed Flatpak repository on GitHub Pages
 update. The repository holds only the latest published release. To publish it
 again, run `gh workflow run flatpak-repo.yml --ref main`.
 
+The same run publishes the home page and the privacy policy in `website/`,
+which Google requires for the Google Drive sign-in. A change to them goes
+online with the next release or with that command. Update the policy, and its
+date, in the change that sends new data anywhere or stores new data in Drive.
+
 Both workflows need the `FLATPAK_GPG_PRIVATE_KEY` secret holding an
 ASCII-armored signing key without a passphrase, and the repository workflow
 needs GitHub Pages with the source set to GitHub Actions. The public half is
