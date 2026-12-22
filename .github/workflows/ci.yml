@@ -162,8 +162,18 @@ jobs:
         if: needs.changes.outputs.memory != 'false'
         run: cargo test --locked -p gooncave-core --lib sync::tests::large_import_memory -- --ignored --nocapture
 
+      # The test checks the hash of a kept file and downloads only what is missing.
+      - name: Cache the WD14 model
+        if: needs.changes.outputs.wd14 != 'false'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/gooncave-wd14
+          key: wd14-${{ hashFiles('core/src/wd14_model.rs') }}
+
       - name: Verify WD14 model parity
         if: needs.changes.outputs.wd14 != 'false'
+        env:
+          WD14_TEST_MODEL_DIR: /home/runner/.cache/gooncave-wd14
         run: cargo test --locked -p gooncave-core wd14::tests::matches_python_reference_images -- --ignored
 
       - name: Setup Node

@@ -103,7 +103,9 @@ async fn matches_python_reference_images() {
         &temporary.path().join("library"),
     )
     .unwrap();
-    let directory = temporary.path().join("model");
+    // CI keeps the model between runs: Hugging Face refuses runners that ask too often.
+    let directory = std::env::var_os("WD14_TEST_MODEL_DIR")
+        .map_or_else(|| temporary.path().join("model"), Into::into);
     download(&db, &directory).await.unwrap();
     let mut model = Model::load(&directory).unwrap();
     let reference: Value =
