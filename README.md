@@ -7,7 +7,6 @@
 [![Latest release](https://img.shields.io/github/v/release/LiukScot/gooncave)](https://github.com/LiukScot/gooncave/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/LiukScot/gooncave/total)](https://github.com/LiukScot/gooncave/releases)
 [![Stars](https://img.shields.io/github/stars/LiukScot/gooncave)](https://github.com/LiukScot/gooncave/stargazers)
-[![CI](https://github.com/LiukScot/gooncave/actions/workflows/ci.yml/badge.svg)](https://github.com/LiukScot/gooncave/actions/workflows/ci.yml)
 [![Licence: GPL-3.0](https://img.shields.io/github/license/LiukScot/gooncave)](LICENSE)
 
 GoonCave is one library for everything you favorite on e621, FurAffinity,
