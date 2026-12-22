@@ -73,7 +73,9 @@ export function SitePage({ siteId }: { siteId: string }) {
   const signingIn = actions.signingInId === site.id;
   const refresh = actions.refreshProgress?.siteId === site.id ? actions.refreshProgress : null;
   const working = allWork(access);
-  const showForm = hasForm && (editing || !working);
+  // The credential form has no field to show where the sign-in window replaces all of them.
+  const signInOnly = site.engine === 'furaffinity' && signInAvailable;
+  const showForm = hasForm && !signInOnly && (editing || !working);
 
   const signIn = async () => {
     if (await actions.signIn(site)) await refetch();
@@ -196,23 +198,25 @@ export function SitePage({ siteId }: { siteId: string }) {
                   <span className="text-muted-foreground">saved</span>
                 </div>
               ) : null}
-              {site.hasSessionCookie ? (
+              {site.hasSessionCookie || signInOnly ? (
                 <div className="list-group-item flex items-center gap-3 text-sm">
                   <span className="flex-1">{signInAvailable ? 'Sign-in' : 'Session cookie'}</span>
                   {signInAvailable ? (
                     <button type="button" className="btn btn-sm btn-link p-0" onClick={() => void signIn()} disabled={signingIn}>
-                      {signingIn ? 'Waiting for sign-in…' : 'Sign in again'}
+                      {signingIn ? 'Waiting for sign-in…' : site.hasSessionCookie ? 'Sign in again' : 'Sign in'}
                     </button>
                   ) : (
                     <span className="text-muted-foreground">saved</span>
                   )}
                 </div>
               ) : null}
-              <div className="list-group-item">
-                <button type="button" className="btn btn-sm btn-outline-light" onClick={() => setEditing(true)}>
-                  Change
-                </button>
-              </div>
+              {signInOnly ? null : (
+                <div className="list-group-item">
+                  <button type="button" className="btn btn-sm btn-outline-light" onClick={() => setEditing(true)}>
+                    Change
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>

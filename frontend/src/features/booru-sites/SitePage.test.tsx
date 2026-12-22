@@ -179,3 +179,19 @@ it('sums up a site where everything works and opens its fields on Change', async
   expect(m.actions.saveCredentials).toHaveBeenCalledOnce();
   expect(page.querySelector('.credential-form')).toBeNull();
 });
+
+it('shows FurAffinity sign-in in place of a credential form that would have no field', async () => {
+  const furAffinity = { ...rule34, name: 'FurAffinity', engine: 'furaffinity', baseUrl: 'https://www.furaffinity.net', browserSignIn: 'FurAffinity' };
+  m.sites = [furAffinity];
+  const page = await render();
+  expect(page.querySelector('.credential-form')).toBeNull();
+  expect(button('Sign in')).toBeDefined();
+  expect(button('Change')).toBeUndefined();
+
+  const ok = { state: 'ok', message: null } as const;
+  m.sites = [{ ...furAffinity, hasSessionCookie: true, access: { read: ok, favorites: ok, login: ok } }];
+  m.check.data = { read: ok, favorites: ok, login: ok };
+  await act(async () => root?.render(<SitePage siteId="s1" />));
+  expect(button('Sign in again')).toBeDefined();
+  expect(button('Change')).toBeUndefined();
+});

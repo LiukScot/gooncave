@@ -2,7 +2,9 @@
 //! old GoonCave server to take over. Both merge like a sync, so nothing on this device is deleted.
 
 use crate::{
+    boorus::access,
     db::{migrate_reference, Database, OWNER_ID},
+    library::NOW,
     sync::{self, Device},
     Error, Result,
 };
@@ -206,16 +208,27 @@ fn read_old(path: &Path, username: &str) -> Result<(sync::Records, Vec<Credentia
 }
 
 /// Gives sites without credentials on this device the ones they had on the old server, only
-/// where the site still has the same address and engine.
+/// where the site still has the same address and engine. Like a credentials change in Accounts,
+/// it forgets what the site answered without them.
 fn keep_credentials(c: &Connection, credentials: &[Credentials]) -> Result<()> {
     for (site, base, engine, username, api_key, cookie) in credentials {
-        c.execute(
-            "UPDATE user_booru_sites SET username = ?4, api_key = ?5, session_cookie = ?6
-             WHERE user_id = ?7 AND coalesce(preset_key, 'url:' || base_url) = ?1
-               AND base_url = ?2 AND engine = ?3
-               AND username IS NULL AND api_key IS NULL AND session_cookie IS NULL",
-            params![site, base, engine, username, api_key, cookie, OWNER_ID],
-        )?;
+        let filled = c
+            .prepare(&format!(
+                "UPDATE user_booru_sites SET username = ?4, api_key = ?5, session_cookie = ?6,
+                   updated_at = {NOW}
+                 WHERE user_id = ?7 AND coalesce(preset_key, 'url:' || base_url) = ?1
+                   AND base_url = ?2 AND engine = ?3
+                   AND username IS NULL AND api_key IS NULL AND session_cookie IS NULL
+                 RETURNING id"
+            ))?
+            .query_map(
+                params![site, base, engine, username, api_key, cookie, OWNER_ID],
+                |r| r.get::<_, String>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in filled {
+            access::forget(c, &id)?;
+        }
     }
     Ok(())
 }
