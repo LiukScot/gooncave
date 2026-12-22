@@ -22,11 +22,12 @@ pub(crate) fn routes() -> Router<Database> {
 
 /// The connected folder without its password or token. `onlyInFolder` counts the files this
 /// device can open only from the folder it is or was connected to: with another one they leave
-/// the Gallery.
+/// the Gallery. Deleted files have already left it.
 fn public(c: &Connection) -> Result<Json<Value>> {
     let saved = connection(c)?;
     let only_in_folder: i64 = c.query_row(
         "SELECT COUNT(DISTINCT f.sha256) FROM files f WHERE f.location_type = 'REMOTE'
+           AND f.sha256 NOT IN (SELECT sha256 FROM trash)
            AND NOT EXISTS (SELECT 1 FROM favorite_items fav
              WHERE fav.user_id = ?1 AND fav.file_path = f.path)",
         [OWNER_ID],

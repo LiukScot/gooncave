@@ -1526,6 +1526,19 @@ async fn a_removed_site_takes_its_online_only_posts_from_a_device_that_keeps_dow
 }
 
 #[tokio::test]
+async fn a_deleted_file_is_not_counted_as_leaving_the_gallery_with_another_folder() {
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    a.sql(&format!("INSERT INTO folders (id, user_id, path, type, created_at, updated_at, status) VALUES ('f', '{OWNER_ID}', '/library', 'LOCAL', {NOW}, {NOW}, 'IDLE');
+            INSERT INTO files (id, folder_id, location_type, path, size_bytes, mtime, sha256, media_type, created_at, updated_at) VALUES
+              ('shown', 'f', 'REMOTE', '/library/shown', 1, {NOW}, 'shown', 'IMAGE', {NOW}, {NOW}),
+              ('deleted', 'f', 'REMOTE', '/library/deleted', 1, {NOW}, 'deleted', 'IMAGE', {NOW}, {NOW});
+            INSERT INTO trash (sha256, trashed_at) VALUES ('deleted', {NOW});")).await;
+    let axum::Json(settings) = routes::get_settings(State(a.db.clone())).await.unwrap();
+    assert_eq!(settings["onlyInFolder"], json!(1));
+}
+
+#[tokio::test]
 async fn a_synced_site_with_an_unknown_engine_waits() {
     let (url, _) = serve().await;
     let a = Device::open(&url, &[]).await;

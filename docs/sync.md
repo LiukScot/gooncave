@@ -11,7 +11,9 @@ recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
   answered. A cancelled or failed Google sign-in leaves the old folder
   connected ([ADR 0012](../adr/0012-google-drive-sync.md)).
 - Files that are only in the old folder leave the Gallery with another folder.
-  GoonCave says how many before it connects one.
+  GoonCave says how many before it connects one. Files in the trash are not
+  counted; those whose original is only in the old folder can no longer be
+  restored.
 - The owner chooses the folder in the app. Each device connects to the same
   folder.
 - Another address or another user name counts as another folder. The device

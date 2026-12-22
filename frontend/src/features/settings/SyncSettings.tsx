@@ -232,7 +232,7 @@ function DeviceSync() {
     if (count === 0) return true;
     return confirm(
       `${count === 1 ? '1 file is' : `${count} files are`} only in the folder you ${connected ? 'use now' : 'used last'}. If you connect another folder, ${count === 1 ? 'it leaves' : 'they leave'} the Gallery. To keep ${count === 1 ? 'it' : 'them'}, turn on Keep every file on this device first and wait for the download.`,
-      { title: 'Connect another folder?', confirmLabel: 'Connect it' }
+      { title: 'Connect another folder?', confirmLabel: 'Connect' }
     );
   };
 
