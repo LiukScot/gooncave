@@ -50,11 +50,10 @@ notify = { version = "8", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 
-[build-dependencies]
-# ring instead of ureq's default aws-lc-rs: Xcode points SDKROOT at the iPhone SDK, where the C code
-# of aws-lc-sys does not compile for the Mac that runs this build script.
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# Only the Linux app embeds ONNX Runtime. On a Mac, Xcode points SDKROOT at the iPhone SDK, where the
+# C code of ureq's TLS (aws-lc-sys) does not compile for the build script.
+[target.'cfg(target_os = "linux")'.build-dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

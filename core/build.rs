@@ -24,10 +24,14 @@ fn main() {
     )
     .expect("embed migrations");
     if env::var("TARGET").as_deref() == Ok("x86_64-unknown-linux-gnu") {
+        #[cfg(not(target_os = "linux"))]
+        panic!("the Linux app embeds ONNX Runtime, so it builds only on Linux");
+        #[cfg(target_os = "linux")]
         embed_runtime().expect("download and verify Microsoft's ONNX Runtime 1.30 package; check the network and retry cargo build");
     }
 }
 
+#[cfg(target_os = "linux")]
 fn embed_runtime() -> Result<(), Box<dyn std::error::Error>> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -51,9 +55,6 @@ fn embed_runtime() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
     }
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .map_err(|_| "a TLS provider is already installed")?;
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(1800)))
         .build();
