@@ -138,6 +138,12 @@ pub(crate) fn remove_site(
         "DELETE FROM favorite_items WHERE user_id = ?1 AND provider IN (?2, ?3)",
         params![OWNER_ID, id, preset],
     )?;
+    for table in ["missing_favorites", "favorite_listings"] {
+        c.execute(
+            &format!("DELETE FROM {table} WHERE provider IN (?1, ?2)"),
+            params![id, preset],
+        )?;
+    }
     c.execute(
         "DELETE FROM pending_favorites WHERE user_id = ?1 AND site_id = ?2",
         params![OWNER_ID, id],

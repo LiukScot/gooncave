@@ -66,6 +66,14 @@ pub(crate) fn provider(site: &Site) -> String {
         .unwrap_or(&site.id)
         .to_owned()
 }
+/// Whether nothing follows a page of `page`. Gelbooru engines leave deleted posts out of a page,
+/// so a short page there can still link to a next one.
+pub(crate) fn last_page(site: &Site, posts: &[Value], next: Option<&Url>) -> bool {
+    match site.engine.as_str() {
+        "furaffinity" => next.is_none(),
+        _ => posts.len() < PAGE_SIZE && next.is_none(),
+    }
+}
 pub(crate) async fn page(
     t: &Transport,
     site: &Site,

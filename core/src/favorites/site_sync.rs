@@ -1,6 +1,7 @@
 //! When and how the favorites of each site are synced with the library.
 
 use super::*;
+use crate::library::NOW;
 
 /// When the automatic syncs are next due, on the wall clock so a device that slept catches up on wake.
 pub(super) struct Schedule {
@@ -173,29 +174,51 @@ pub(super) async fn all_saved(db: &Database, site: &Site, posts: &[Value]) -> Re
     })
     .await
 }
+/// Whether the listing says the site has no file for this post. The other engines list only ids,
+/// so their posts always count as having one.
+fn without_file(site: &Site, post: &Value) -> bool {
+    matches!(site.engine.as_str(), "e621" | "danbooru" | "szurubooru") && post["fileUrl"].is_null()
+}
+/// The posts a site lists as favorites.
+#[derive(Default)]
+pub(super) struct Listed {
+    ids: HashSet<String>,
+    without_file: HashSet<String>,
+}
+impl Listed {
+    /// Adds the post; `false` when it was already there.
+    fn add(&mut self, site: &Site, post: &Value) -> Result<bool> {
+        let id = engines::id(&post["remoteId"])?;
+        if without_file(site, post) {
+            self.without_file.insert(id.clone());
+        }
+        Ok(self.ids.insert(id))
+    }
+    /// Whether the site can give the file of this favorite.
+    fn offers(&self, id: &str) -> bool {
+        self.ids.contains(id) && !self.without_file.contains(id)
+    }
+}
 /// Every post the site lists as a favorite now, read without importing anything.
-pub(super) async fn listed_ids(t: &Transport, site: &Site) -> Result<HashSet<String>> {
-    let mut ids = HashSet::new();
+pub(super) async fn listed_now(t: &Transport, site: &Site) -> Result<Listed> {
+    let mut listed = Listed::default();
     let mut cursor = None;
     let mut cursors = HashSet::new();
     for n in 1..=remote::PAGE_LIMIT {
         let (posts, next) = remote::page(t, site, n, cursor).await?;
-        let done = if site.engine == "furaffinity" {
-            next.is_none()
-        } else {
-            posts.len() < remote::PAGE_SIZE
-        };
-        let before = ids.len();
+        let done = remote::last_page(site, &posts, next.as_ref());
+        let before = listed.ids.len();
+        let empty = posts.is_empty();
         for post in &posts {
-            ids.insert(engines::id(&post["remoteId"])?);
+            listed.add(site, post)?;
         }
         if done {
-            return Ok(ids);
+            return Ok(listed);
         }
         let repeated = next
             .as_ref()
             .is_some_and(|url| !cursors.insert(url.to_string()));
-        if repeated || ids.len() == before {
+        if repeated || (!empty && listed.ids.len() == before) {
             return Err(Error::Remote(
                 "The favorites page repeated. Sync stopped safely.".into(),
             ));
@@ -206,35 +229,80 @@ pub(super) async fn listed_ids(t: &Transport, site: &Site) -> Result<HashSet<Str
         "Favorites exceeded the safe pagination limit. Sync stopped safely.".into(),
     ))
 }
+/// The saved favorites of `site`, by post id.
+async fn saved_ids(db: &Database, site: &Site) -> Result<Vec<String>> {
+    let provider = remote::provider(site);
+    let mut saved = Vec::new();
+    let mut after = String::new();
+    loop {
+        let (provider, cursor) = (provider.clone(), after.clone());
+        let items=db.call(move|c|{let mut s=c.prepare("SELECT remote_id FROM favorite_items WHERE user_id=?1 AND provider=?2 AND remote_id>?3 ORDER BY remote_id LIMIT 100")?;let rows=s.query_map(params![OWNER_ID,provider,cursor],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(rows)}).await?;
+        let Some(last) = items.last() else {
+            return Ok(saved);
+        };
+        after = last.clone();
+        saved.extend(items);
+    }
+}
+/// Notes which saved favorites the site no longer offers, so that a device short of space keeps
+/// their files. `seen` is the whole list this sync read.
+async fn note_missing(db: &Database, t: &Transport, site: &Site, seen: &Listed) -> Result<()> {
+    let provider = remote::provider(site);
+    let mut missing = saved_ids(db, site).await?;
+    missing.retain(|id| !seen.offers(id));
+    let known: HashSet<String> = {
+        let provider = provider.clone();
+        db.call(move |c| {
+            let mut s = c.prepare("SELECT remote_id FROM missing_favorites WHERE provider=?1")?;
+            let rows = s.query_map([provider], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await?
+    };
+    // A favorite can slip between two pages while files download. The list is read again only for
+    // favorites not known to be missing yet.
+    if missing.iter().any(|id| !known.contains(id)) {
+        let listed = listed_now(t, site).await?;
+        missing.retain(|id| !listed.offers(id));
+    }
+    db.call(move |c| {
+        let tx = c.transaction()?;
+        tx.execute(
+            "DELETE FROM missing_favorites WHERE provider=?1 AND remote_id NOT IN (SELECT value FROM json_each(?2))",
+            params![provider, json!(missing).to_string()],
+        )?;
+        tx.execute(
+            &format!("INSERT OR IGNORE INTO missing_favorites (provider,remote_id,noticed_at) SELECT ?1,value,{NOW} FROM json_each(?2)"),
+            params![provider, json!(missing).to_string()],
+        )?;
+        tx.execute(
+            &format!("INSERT INTO favorite_listings (provider,completed_at) VALUES (?1,{NOW}) ON CONFLICT(provider) DO UPDATE SET completed_at=excluded.completed_at"),
+            [provider],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+    .await
+}
 /// Removes the favorites the site no longer lists, except those added since the sync `started`.
 pub(super) async fn remove_missing(
     db: &Database,
     t: &Transport,
     site: &Site,
-    seen: &HashSet<String>,
+    seen: &Listed,
     started: &str,
     p: &mut Value,
 ) -> Result<()> {
-    let mut missing = Vec::new();
-    let mut after = String::new();
-    loop {
-        let provider = remote::provider(site);
-        let cursor = after.clone();
-        let items=db.call(move|c|{let mut s=c.prepare("SELECT remote_id FROM favorite_items WHERE user_id=?1 AND provider=?2 AND remote_id>?3 ORDER BY remote_id LIMIT 100")?;let rows=s.query_map(params![OWNER_ID,provider,cursor],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(rows)}).await?;
-        if items.is_empty() {
-            break;
-        }
-        after = items.last().unwrap().clone();
-        missing.extend(items.into_iter().filter(|id| !seen.contains(id)));
-    }
+    let mut missing = saved_ids(db, site).await?;
+    missing.retain(|id| !seen.ids.contains(id));
     if missing.is_empty() {
         return Ok(());
     }
     // Pages are read by number while files download: a favorite removed meanwhile moves every
     // later post up one page, and one is never seen. Only what a second, quick listing also lacks
     // is gone.
-    let listed = listed_ids(t, site).await?;
-    for id in missing.into_iter().filter(|id| !listed.contains(id)) {
+    let listed = listed_now(t, site).await?;
+    for id in missing.into_iter().filter(|id| !listed.ids.contains(id)) {
         let _guard = db.favorites.writes.lock().await;
         let added = db
             .favorites
@@ -266,7 +334,7 @@ pub(super) async fn sync_site(
     let started = library::iso_millis(SystemTime::now());
     let mut cursor = None;
     let mut cursors = HashSet::new();
-    let mut seen = HashSet::new();
+    let mut seen = Listed::default();
     // A post that is gone or is not media is listed, but asks for no retry and holds up nothing.
     let mut retry = false;
     for n in 1..=remote::PAGE_LIMIT {
@@ -281,11 +349,7 @@ pub(super) async fn sync_site(
         if mode == Mode::Short && all_saved(db, site, &posts).await? {
             return Ok(());
         }
-        let done = if site.engine == "furaffinity" {
-            next.is_none()
-        } else {
-            posts.len() < remote::PAGE_SIZE
-        };
+        let done = remote::last_page(site, &posts, next.as_ref());
         if let Some(ref url) = next {
             if !cursors.insert(url.to_string()) {
                 return Err(Error::Remote(
@@ -293,16 +357,17 @@ pub(super) async fn sync_site(
                 ));
             }
         }
+        let empty = posts.is_empty();
         let mut fresh = 0;
         let added_before = p["added"].as_u64();
         for post in posts {
             let id = engines::id(&post["remoteId"])?;
-            if !seen.insert(id.clone()) {
+            if !seen.add(site, &post)? {
                 continue;
             }
             fresh += 1;
-            p["fetched"] = json!(seen.len());
-            p["total"] = json!(seen.len());
+            p["fetched"] = json!(seen.ids.len());
+            p["total"] = json!(seen.ids.len());
             p["stage"] = json!("downloading");
             {
                 let kept = || async {
@@ -346,7 +411,7 @@ pub(super) async fn sync_site(
                     }
                 }
             }
-            p["processed"] = json!(seen.len());
+            p["processed"] = json!(seen.ids.len());
             db.favorites.update(|s| {
                 s["message"] = json!(format!("{}: importing favorites", site.name));
                 s["progress"]["providers"] = json!([p]);
@@ -356,6 +421,15 @@ pub(super) async fn sync_site(
         // it holds a post that cannot be saved.
         let quiet = mode == Mode::Short && p["added"].as_u64() == added_before;
         if done || quiet {
+            if done && mode != Mode::Short {
+                // The files stay on the device until a later sync can tell.
+                if let Err(error) = note_missing(db, t, site, &seen).await {
+                    eprintln!(
+                        "[developer] {}: cannot tell which favorites the site deleted: {error}",
+                        site.name
+                    );
+                }
+            }
             if delete_missing && !retry {
                 p["stage"] = json!("deleting");
                 remove_missing(db, t, site, &seen, &started, p).await?;
@@ -368,7 +442,7 @@ pub(super) async fn sync_site(
                 ))
             };
         }
-        if fresh == 0 {
+        if !empty && fresh == 0 {
             return Err(Error::Remote(
                 "The favorites page repeated. Sync stopped safely.".into(),
             ));

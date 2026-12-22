@@ -1037,3 +1037,137 @@ fn a_sync_runs_on_the_sites_chosen_or_every_site_ready_for_it() {
     let unusable = HashSet::from(["off".to_owned(), "no-favorites".to_owned()]);
     assert!(chosen_sites(all(), Some(&unusable)).is_err());
 }
+
+/// What a full sync of three saved favorites leaves in `missing_favorites`. The answers to the
+/// listing requests are `listings`, in order; the last one repeats.
+async fn missing_after_full_syncs(listings: Vec<Value>, syncs: usize) -> (Vec<String>, bool) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let app = axum::Router::new().route(
+        "/posts.json",
+        axum::routing::get(move || {
+            let n = asked.fetch_add(1, Ordering::SeqCst).min(listings.len() - 1);
+            let answer = listings[n].clone();
+            async move {
+                match answer.is_null() {
+                    true => Err(axum::http::StatusCode::SERVICE_UNAVAILABLE),
+                    false => Ok(Json(json!({ "posts": answer }))),
+                }
+            }
+        }),
+    );
+    missing_after(app, "e621", syncs).await
+}
+/// What `syncs` full syncs of the site `app` serves leave noted about the saved favorites 1, 2
+/// and 3: those missing, and whether the list counts as read.
+async fn missing_after(app: axum::Router, engine: &str, syncs: usize) -> (Vec<String>, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site = Site {
+        id: "fixture".into(),
+        name: "Fixture".into(),
+        engine: engine.into(),
+        base: format!("http://{}", listener.local_addr().unwrap()),
+        username: Some("fake-user".into()),
+        key: Some("fake-key".into()),
+        cookie: None,
+        enabled: true,
+        public: Value::Null,
+    };
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    db.call(|c| {
+        c.execute(&format!("INSERT INTO folders (id,user_id,path,type,status,created_at,updated_at) VALUES ('folder',?1,'/fixture','LOCAL','IDLE',{NOW},{NOW})"),[OWNER_ID])?;
+        for id in ["1", "2", "3"] {
+            c.execute(&format!("INSERT INTO files (id,folder_id,location_type,path,size_bytes,mtime,sha256,media_type,created_at,updated_at) VALUES (?1,'folder','LOCAL',?2,1,{NOW},?1,'IMAGE',{NOW},{NOW})"), params![id, format!("favorite-{id}.png")])?;
+            c.execute(&format!("INSERT INTO favorite_items (user_id,provider,remote_id,file_path,created_at,updated_at) VALUES (?1,'fixture',?2,?3,{NOW},{NOW})"), params![OWNER_ID, id, format!("favorite-{id}.png")])?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let t = Transport {
+        allow_loopback: true,
+    };
+    let mode = Mode::Full {
+        delete_missing: false,
+    };
+    for _ in 0..syncs {
+        // A post that cannot be imported again fails the sync, not the note about the list.
+        let _ = sync_site(&db, &t, &site, mode, &mut progress(&site)).await;
+    }
+    server.abort();
+    db.call(|c| {
+        let mut s = c.prepare("SELECT remote_id FROM missing_favorites ORDER BY remote_id")?;
+        let missing = s
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let listed = c.query_row("SELECT count(*) = 1 FROM favorite_listings", [], |r| {
+            r.get(0)
+        })?;
+        Ok((missing, listed))
+    })
+    .await
+    .unwrap()
+}
+/// Posts as e621 lists them; `true` when the site still has the file.
+fn listing(posts: &[(usize, bool)]) -> Value {
+    posts.iter().map(|(id, file)| json!({"id":id,"file":{"url":file.then(|| format!("https://cdn.example.com/{id}.png")),"ext":"png"},"tags":{},"pools":[],"relationships":{}})).collect()
+}
+
+#[tokio::test]
+async fn a_full_sync_notes_the_favorites_whose_post_or_file_is_gone_from_the_site() {
+    let (missing, listed) =
+        missing_after_full_syncs(vec![listing(&[(1, true), (2, false)])], 1).await;
+    assert_eq!(missing, ["2", "3"]);
+    assert!(listed);
+}
+
+#[tokio::test]
+async fn a_favorite_the_second_reading_finds_or_that_comes_back_is_not_missing() {
+    let all = listing(&[(1, true), (2, true), (3, true)]);
+    let two = listing(&[(1, true), (2, true)]);
+    // 3 slipped between two pages of the first reading.
+    let (missing, _) = missing_after_full_syncs(vec![two.clone(), all.clone()], 1).await;
+    assert!(missing.is_empty(), "{missing:?}");
+    // 3 was gone from both readings of the first sync, and is back in the second sync.
+    let (missing, _) = missing_after_full_syncs(vec![two.clone(), two, all], 2).await;
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[tokio::test]
+async fn a_list_that_could_not_be_checked_vouches_for_nothing() {
+    let (missing, listed) =
+        missing_after_full_syncs(vec![listing(&[(1, true)]), Value::Null], 1).await;
+    assert!(missing.is_empty());
+    assert!(!listed);
+}
+
+#[tokio::test]
+async fn a_gelbooru_page_whose_posts_were_all_deleted_does_not_end_the_list() {
+    let app = axum::Router::new().route(
+        "/index.php",
+        axum::routing::get(
+            |axum::extract::Query(query): axum::extract::Query<
+                std::collections::HashMap<String, String>,
+            >| async move {
+                let post =
+                    |id: usize| format!("<a href='?page=post&amp;s=view&amp;id={id}'>post</a>");
+                let link = |pid: usize| {
+                    format!("<a href='#' onclick=\"document.location='?pid={pid}'\">page</a>")
+                };
+                let (posts, links) = match query["pid"].as_str() {
+                    "0" => (post(1), link(50)),
+                    "50" => (String::new(), link(0) + &link(100)),
+                    _ => (post(3), link(50)),
+                };
+                axum::response::Html(format!(
+                    "Favorites {posts}<div id='paginator'>{links}</div>"
+                ))
+            },
+        ),
+    );
+    let (missing, listed) = missing_after(app, "gelbooru", 1).await;
+    assert_eq!(missing, ["2"]);
+    assert!(listed);
+}
