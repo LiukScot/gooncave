@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
+import { CloudUpload, HardDrive } from 'lucide-react';
 import { useEffect } from 'react';
 
 import { api } from '@/api';
@@ -91,6 +92,7 @@ export function OriginalsSettings() {
   return (
     <>
       <div className="list-group-item flex items-center gap-3">
+        <CloudUpload className="size-5 text-muted-foreground shrink-0" aria-hidden="true" />
         <span className="flex-1 min-w-0">
           <label className="block font-medium" htmlFor="originals-upload">Sync pictures and videos</label>
           <span className="block text-muted-foreground text-xs">
@@ -105,6 +107,7 @@ export function OriginalsSettings() {
       </div>
 
       <div className={`list-group-item flex items-center gap-3${asked ? ' settings-row-asked' : ''}`}>
+        <HardDrive className="size-5 text-muted-foreground shrink-0" aria-hidden="true" />
         <span className="flex-1 min-w-0">
           <label className="block font-medium" htmlFor={KEEP_ALL_ID}>Keep every file on this device</label>
           <span className="block text-muted-foreground text-xs">
