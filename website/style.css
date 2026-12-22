@@ -21,12 +21,12 @@ body {
   font: 1.0625rem/1.6 system-ui, sans-serif;
 }
 header, main, footer { width: min(100% - 2.5rem, 60rem); margin-inline: auto; }
-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1.5rem; padding-block: 1.25rem; }
-nav { display: flex; gap: 1.25rem; }
+header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding-block: 1.25rem; }
+nav { display: flex; gap: 1rem; font-size: .9375rem; }
 footer { padding-block: 3rem 2rem; color: var(--quiet); font-size: .9375rem; }
 .brand { display: flex; align-items: center; gap: .6rem; font: 700 1.4rem/1 'Bricolage Grotesque', sans-serif; text-decoration: none; }
 .brand img { width: 2rem; height: 2rem; }
-h1, h2 { font-family: 'Bricolage Grotesque', sans-serif; line-height: 1.15; text-wrap: balance; }
+h1, h2, h3 { font-family: 'Bricolage Grotesque', sans-serif; line-height: 1.15; text-wrap: balance; }
 h1 { font-size: clamp(2.4rem, 7vw, 4rem); letter-spacing: -.02em; margin: 2.5rem 0 1rem; }
 h2 { font-size: 1.6rem; margin: 3rem 0 .75rem; }
 p, ul { max-width: 68ch; margin: 0 0 1rem; }
@@ -36,6 +36,40 @@ a { color: var(--accent); text-underline-offset: .2em; }
 .lead { font-size: 1.25rem; color: var(--quiet); }
 .button { display: inline-block; margin: .75rem 0 2.5rem; padding: .7rem 1.4rem; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-weight: 600; text-decoration: none; }
 .button:hover { filter: brightness(1.08); }
-.shot { display: block; width: 100%; height: auto; border-radius: 1.25rem; }
+.quiet { color: var(--quiet); font-size: .9375rem; }
+code { font-size: .9em; background: var(--panel); border-radius: .4rem; padding: .1em .4em; white-space: nowrap; }
+/* The left third of each picture holds a headline, which the page has as text. */
+.shot { display: block; width: 100%; height: auto; aspect-ratio: 11 / 10; object-fit: cover; object-position: right; border-radius: 1.25rem; }
+.shot.narrow { aspect-ratio: 21 / 20; }
+.shot.tall { aspect-ratio: 4 / 5; object-position: 90%; }
+.home :is(header, main, footer) { width: min(100% - 2.5rem, 72rem); }
+.home { overflow-x: clip; }
+.home section { margin-top: clamp(4rem, 10vw, 7rem); }
+.home .intro { margin-top: 1.5rem; }
+.home h1 { font-size: clamp(2.4rem, 5vw, 3.75rem); margin-top: 0; }
+.home h2 { font-size: clamp(1.8rem, 4vw, 2.5rem); margin-top: 0; }
+.home h3 { font-size: 1.25rem; margin: 2rem 0 .5rem; }
+.home .button { margin-bottom: 1rem; }
+.feature { display: grid; gap: 2rem; }
+dl { display: grid; gap: 1.75rem 3rem; margin: 2rem 0 0; }
+dl > div { display: grid; grid-template-columns: auto 1fr; column-gap: 1.1rem; align-content: start; }
+dl svg { grid-row: span 2; width: 3rem; height: 3rem; padding: .7rem; border-radius: 1rem; background: color-mix(in srgb, var(--accent) 16%, var(--page)); fill: none; stroke: var(--accent); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+dt { font-weight: 650; }
+dd { margin: .25rem 0 0; color: var(--quiet); max-width: 48ch; }
+@media (min-width: 52rem) {
+  .feature { grid-template-columns: 5fr 6fr; gap: clamp(2.5rem, 6vw, 5rem); align-items: center; }
+  .feature:nth-of-type(even) { grid-template-columns: 6fr 5fr; }
+  .feature:nth-of-type(even) .shot { order: -1; --from: -5rem; }
+  .shot.tall { max-width: 28rem; justify-self: center; }
+  dl { grid-template-columns: 1fr 1fr; }
+  .contacts { grid-template-columns: repeat(3, auto); justify-content: start; }
+}
 .panel { background: var(--panel); border-radius: 1.25rem; padding: 1.25rem 1.5rem; }
 .panel > :last-child { margin-bottom: 0; }
+/* Each picture slides in from its own side as the page scrolls to it. */
+@media (min-width: 52rem) and (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .feature:not(.intro) .shot { animation: arrive linear both; animation-timeline: view(); animation-range: entry 0% entry 90%; }
+  }
+}
+@keyframes arrive { from { opacity: .3; transform: translateX(var(--from, 5rem)) scale(.96); } }
