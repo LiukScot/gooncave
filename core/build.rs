@@ -24,10 +24,14 @@ fn main() {
     )
     .expect("embed migrations");
     if env::var("TARGET").as_deref() == Ok("x86_64-unknown-linux-gnu") {
+        #[cfg(not(target_os = "linux"))]
+        panic!("the Linux app embeds ONNX Runtime, so it builds only on Linux");
+        #[cfg(target_os = "linux")]
         embed_runtime().expect("download and verify Microsoft's ONNX Runtime 1.30 package; check the network and retry cargo build");
     }
 }
 
+#[cfg(target_os = "linux")]
 fn embed_runtime() -> Result<(), Box<dyn std::error::Error>> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
