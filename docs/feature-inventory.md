@@ -62,6 +62,7 @@ These jobs run in the core without a route of their own.
 | Missing source scan | Files without a found source are matched with Fluffle and SauceNAO, newest first, daily for a week and then after 1, 2 and 4 weeks and every 3 months. SauceNAO follows the quota its answers report; a pause survives a restart. With Debug info on, a file's Sources say its place in the queue. |
 | Duplicate policy runs | A confirmed policy runs again when the library changes. |
 | Device sync folder | Settings → Backup & sync connects Google Drive or a WebDAV folder, one at a time. |
+| Device sync download | While the app is open, changes of other devices are looked for every 2 minutes, or every 10 on an iPhone on mobile data. |
 | Device sync upload | A change uploads to the sync folder within 2 minutes; read marks alone within 10 minutes; leaving the app uploads at once. |
 | Preview cache cleanup | Old and least recently viewed booru previews are removed. |
 | Keep the best quality worker | With the option on, while the app is idle, posts due for a comparison are compared one a second until none is left, then again every 30 minutes; the iPhone also runs it in the long background window. The favorites sync queues favorites whose post says its file is better. A copy is downloaded only when the disk keeps 1 GiB free; on iPhone, videos and GIFs only on Wi-Fi. |

@@ -69,13 +69,31 @@ pub(super) async fn stamp_dirty(db: &Database, at: String) -> Result<bool> {
     result
 }
 
+/// What the folder holds now, when this device knows what it held and owes it nothing.
+async fn look(job: &Job, folder: &Folder, place: &str) -> Result<Option<Fetched>> {
+    let known = job.known_etag(place);
+    if known.is_none() || job.pending_upload.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    folder.get(SNAPSHOT, known.as_deref()).await.map(Some)
+}
+
+/// Returns whether it did more than find the folder unchanged.
 pub(super) async fn cycle(
     db: &Database,
     folder: &Folder,
     place: &str,
     trigger: Trigger,
-) -> Result<()> {
+) -> Result<bool> {
     let job = &db.sync;
+    let mut early = match trigger {
+        Trigger::Check => look(job, folder, place).await?,
+        _ => None,
+    };
+    if matches!(early, Some(Fetched::Unchanged)) {
+        // Local changes stay counted and keep their own pace.
+        return Ok(false);
+    }
     job.changed.store(false, Ordering::Relaxed);
     let fresh = never_applied(db).await?;
     if fresh {
@@ -89,21 +107,34 @@ pub(super) async fn cycle(
     }
     apply_pending_in_steps(db).await?;
     if trigger == Trigger::Change && !job.pending_upload.load(Ordering::Relaxed) {
-        return Ok(());
+        return Ok(true);
     }
     let mut first = fresh;
     for _ in 0..ATTEMPTS {
+        let started = Instant::now();
         let known = job.known_etag(place);
-        let (mut behind, absent, etag) = match folder.get(SNAPSHOT, known.as_deref()).await? {
+        let fetched = match early.take() {
+            Some(fetched) => fetched,
+            None => folder.get(SNAPSHOT, known.as_deref()).await?,
+        };
+        let (mut behind, absent, etag) = match fetched {
             // The folder still holds exactly the records this device had then; only the
             // changes stamped since are new.
             Fetched::Unchanged => (job.pending_upload.load(Ordering::Relaxed), false, known),
             fetched => merge_snapshot(db, folder, fetched).await?,
         };
+        let read = started.elapsed();
         if first {
             mark_equal_applied(db).await?;
         }
-        apply_pending_in_steps(db).await?;
+        let applied = apply_pending_in_steps(db).await?;
+        if applied > 0 {
+            eprintln!(
+                "[developer] Sync read the folder in {:.1} s and applied {applied} changes of other devices in {:.1} s.",
+                read.as_secs_f32(),
+                (started.elapsed() - read).as_secs_f32()
+            );
+        }
         if first {
             first = false;
             behind |= stamp_dirty(db, now()).await?;
@@ -112,7 +143,8 @@ pub(super) async fn cycle(
         if !behind {
             job.pending_upload.store(false, Ordering::Relaxed);
             job.set_in_step(place, etag);
-            return backup(db, folder, None).await;
+            backup(db, folder, None).await?;
+            return Ok(true);
         }
         let body = db.sync_read(snapshot).await?;
         let condition = match &etag {
@@ -128,7 +160,8 @@ pub(super) async fn cycle(
             Put::Written(etag) => {
                 job.pending_upload.store(false, Ordering::Relaxed);
                 job.set_in_step(place, etag);
-                return backup(db, folder, Some(body)).await;
+                backup(db, folder, Some(body)).await?;
+                return Ok(true);
             }
             Put::Stale => job.set_in_step(place, None),
         }

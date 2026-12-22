@@ -67,6 +67,10 @@ const CHANGE_GAP: Duration = Duration::from_secs(120);
 /// the upload waits this long instead, so browsing does not rewrite the whole snapshot every
 /// [`CHANGE_GAP`]. Leaving the app still uploads them at once.
 const READ_MARK_GAP: Duration = Duration::from_secs(600);
+/// How often the open app asks the folder for changes on a network that costs per byte: the
+/// snapshot of a large library is about 30 MB. Elsewhere it asks every [`CHANGE_GAP`], since no
+/// device uploads more often.
+const METERED_GAP: Duration = Duration::from_secs(600);
 const ATTEMPTS: usize = 3;
 /// How long closing the app waits for the last upload.
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -275,6 +279,8 @@ pub(crate) enum Trigger {
     Full,
     /// A local change: read and write the folder only when something needs uploading.
     Change,
+    /// Time passed: ask the folder for changes of other devices, and do nothing when it has none.
+    Check,
 }
 
 /// Runs one cycle if a folder is connected and records the outcome in the status. Waits for a
@@ -319,11 +325,13 @@ async fn run_once(db: &Database, trigger: Trigger, resumed: bool) -> Result<()> 
     }
     .await;
     match &result {
-        Ok(()) => {
+        Ok(did) => {
             db.sync
                 .set_status(json!({"state": "idle", "lastSyncAt": now(), "error": null}));
-            db.originals.wake.notify_one();
-            db.originals.previews_wake.notify_one();
+            if *did {
+                db.originals.wake.notify_one();
+                db.originals.previews_wake.notify_one();
+            }
         }
         Err(error) => {
             eprintln!("Sync failed: {error}");
@@ -331,11 +339,12 @@ async fn run_once(db: &Database, trigger: Trigger, resumed: bool) -> Result<()> 
                 .set_status(json!({"state": "error", "error": error.to_string()}));
         }
     }
-    result
+    result.map(|_| ())
 }
 
-/// Reads the folder on start, then uploads a few seconds after a change, at most once per
-/// [`CHANGE_GAP`]. Runs until dropped.
+/// Reads the folder on start and while the app runs, and uploads a few seconds after a change, at
+/// most once per [`CHANGE_GAP`]. iOS suspends it with the app, so the first look on return finds
+/// the read due. Runs until dropped.
 pub(crate) async fn watch(db: Database) {
     let mut trigger = Some(Trigger::Full);
     let mut retry_at: Option<Instant> = None;
@@ -352,8 +361,20 @@ pub(crate) async fn watch(db: Database) {
         if trigger.is_none() && retry_at.is_some_and(|at| Instant::now() >= at) {
             trigger = Some(Trigger::Full);
         }
+        if trigger.is_none()
+            && retry_at.is_none()
+            && db.sync.read_due(crate::best_quality::on_unmetered())
+        {
+            trigger = Some(Trigger::Check);
+        }
         if let Some(current) = trigger.take() {
-            last_run = Some(Instant::now());
+            if current != Trigger::Change {
+                db.sync.last_read.store(millis(), Ordering::Relaxed);
+            }
+            // A check uploads nothing by itself, so it does not hold up the next upload.
+            if current != Trigger::Check {
+                last_run = Some(Instant::now());
+            }
             retry_at = run(&db, current)
                 .await
                 .err()

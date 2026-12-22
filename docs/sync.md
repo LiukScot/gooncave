@@ -42,6 +42,11 @@ recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
 
 - On every start, the app reads the remote copy and merges new data into its
   own database.
+- While the app is open it asks the folder every 2 minutes whether another
+  device changed it, and downloads the sync file only then. On the iPhone, on
+  mobile data, a hotspot or in Low Data Mode, it asks every 10 minutes: the sync
+  file of a large library is about 30 MB. An iPhone app that comes back after
+  longer than that asks at once.
 - After each change, the app waits a few seconds, then uploads. Each upload
   rewrites the whole sync file, so uploads are at least 2 minutes apart. When
   only read marks changed, as while scrolling Subscriptions, they wait up to

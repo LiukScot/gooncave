@@ -92,7 +92,7 @@ fn live(change: impl FnOnce(&mut Live)) {
     );
 }
 
-/// Whether this device may download videos and GIFs now: unset where any network will do, as on
+/// Whether the network costs nothing per byte: unset where any network will do, as on
 /// desktop. The iPhone sets it from what iOS says about its network (see [`network_changed`]).
 fn unmetered() -> &'static OnceLock<AtomicBool> {
     // Each test has its own, so one that turns Wi-Fi off does not hold back the others.
@@ -117,7 +117,8 @@ pub(crate) fn network_changed(unmetered_now: bool) {
         .store(unmetered_now, Ordering::Relaxed);
 }
 
-fn clips_allowed() -> bool {
+/// Whether the network costs nothing per byte, as far as this device knows.
+pub(crate) fn on_unmetered() -> bool {
     unmetered()
         .get()
         .is_none_or(|unmetered| unmetered.load(Ordering::Relaxed))
@@ -820,7 +821,7 @@ async fn compare(
     local: &Local,
     candidate: &Candidate,
 ) -> Result<Option<(Outcome, Option<Quality>)>> {
-    if local.quality.format.clip() && !clips_allowed() {
+    if local.quality.format.clip() && !on_unmetered() {
         return Ok(None);
     }
     let Some(post) = engines::single(t, site, &candidate.remote_id).await? else {
@@ -1127,7 +1128,7 @@ async fn round(
             let (outcome, remote) = match compare(db, t, site, &local, &candidate).await {
                 Ok(Some(result)) => result,
                 Ok(None) => {
-                    if !clips_allowed() {
+                    if !on_unmetered() {
                         live(|l| l.waiting_wifi = true);
                     }
                     waiting_files.insert(local.sha.clone());

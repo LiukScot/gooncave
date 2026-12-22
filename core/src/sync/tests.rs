@@ -2258,3 +2258,70 @@ async fn another_user_at_the_same_address_is_another_folder() {
     drop(connect("bob").await.unwrap());
     assert_eq!(a.value(applied).await.as_deref(), Some("0"));
 }
+
+#[tokio::test]
+async fn a_change_of_another_device_arrives_while_the_app_stays_open() {
+    let pictures = fixtures();
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[("one.png", &pictures.first)]).await;
+    let b = Device::open(&url, &[("one.png", &pictures.first)]).await;
+    a.sync(Trigger::Full).await;
+    let open = tokio::spawn(watch(b.db.clone()));
+    let limit = Duration::from_secs(20);
+    let wait_for = |query: &'static str, wanted: &'static str| {
+        let b = &b;
+        tokio::time::timeout(limit, async move {
+            while b.value(query).await.as_deref() != Some(wanted) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+    };
+    tokio::time::timeout(limit, async {
+        while b.db.sync.snapshot()["state"] != "idle" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the sync at start ended");
+    a.sql(&vote(7)).await;
+    a.sync(Trigger::Change).await;
+    // The gap between two reads passed.
+    b.db.sync.last_read.store(0, Ordering::Relaxed);
+    wait_for("SELECT CAST(score AS TEXT) FROM file_votes", "7")
+        .await
+        .expect("the vote arrived without a restart or Sync now");
+    open.abort();
+}
+
+#[tokio::test]
+async fn a_check_of_an_unchanged_folder_uploads_nothing_and_keeps_local_changes_due() {
+    let pictures = fixtures();
+    let (url, store) = serve().await;
+    let a = Device::open(&url, &[("one.png", &pictures.first)]).await;
+    a.sync(Trigger::Full).await;
+    a.sync(Trigger::Full).await;
+    let before = store.files()["/dav/GoonCave/library.json.gz"].1;
+    a.sql(&vote(3)).await;
+    a.sync(Trigger::Check).await;
+    assert_eq!(store.files()["/dav/GoonCave/library.json.gz"].1, before);
+    assert!(a.db.sync.changed.load(Ordering::Relaxed));
+    a.sync(Trigger::Change).await;
+    assert!(store.files()["/dav/GoonCave/library.json.gz"].1 > before);
+}
+
+#[test]
+fn the_folder_is_read_less_often_on_a_metered_network() {
+    let job = Job::default();
+    let ago = |gap: Duration| millis() - gap.as_millis() as u64;
+    job.last_read.store(ago(CHANGE_GAP), Ordering::Relaxed);
+    assert!(job.read_due(true));
+    assert!(!job.read_due(false));
+    job.last_read.store(ago(METERED_GAP), Ordering::Relaxed);
+    assert!(job.read_due(false));
+    job.last_read.store(millis(), Ordering::Relaxed);
+    assert!(!job.read_due(true));
+    // The clock was set back a day.
+    let day = Duration::from_secs(24 * 60 * 60).as_millis() as u64;
+    job.last_read.store(millis() + day, Ordering::Relaxed);
+    assert!(job.read_due(true));
+}

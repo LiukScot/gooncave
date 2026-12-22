@@ -43,6 +43,11 @@ Accepted on 2026-12-22. Completes the "later Google Drive" of
 - **Client secret.** Google does not treat it as confidential in an installed
   app. It still stays out of the repository: the build receives it from a
   GitHub secret.
+- **Ask, do not listen.** The open app asks the folder every 2 minutes whether
+  the sync file changed, with one small request. Before, a device read the
+  folder only at its start, so an app left open never showed what another device
+  did. On mobile data the iPhone asks every 10 minutes, because each change
+  downloads the whole file.
 - **Limits.** 5 minutes for the sign-in. A token is renewed 5 minutes before it
   ends. A busy Google is asked again after 1, 2 and 4 seconds, then by the
   sync's own retry every minute.
@@ -58,6 +63,8 @@ Accepted on 2026-12-22. Completes the "later Google Drive" of
   and GoonCave would be able to read every file.
 - **Replace the file's content in place:** the later of two uploads would erase
   the changes of the first without a trace.
+- **Drive's change notifications:** they need a public server to receive them,
+  and WebDAV has none.
 - **A lock file:** a device that stops while holding it blocks the others.
 - **A trait for folders:** there are two, known at build time; an enum is
   shorter.

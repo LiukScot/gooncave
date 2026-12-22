@@ -34,6 +34,9 @@ impl Dirty {
 pub(crate) struct Job {
     pub(super) changed: AtomicBool,
     pub(super) last_change: AtomicU64,
+    /// When [`watch`] last read the folder, in wall time: the monotonic clock stops while an
+    /// iPhone sleeps, and the first look after a long sleep must read at once.
+    pub(super) last_read: AtomicU64,
     /// Set while a cycle applies remote records, so its own writes do not count as changes.
     pub(super) applying: AtomicBool,
     /// Local changes were stamped but not uploaded yet.
@@ -67,6 +70,7 @@ impl Default for Job {
         Self {
             changed: AtomicBool::new(false),
             last_change: AtomicU64::new(0),
+            last_read: AtomicU64::new(0),
             applying: AtomicBool::new(false),
             pending_upload: AtomicBool::new(false),
             dirty: Mutex::new(Dirty::all()),
@@ -178,6 +182,13 @@ impl Job {
         self.changed.load(Ordering::Relaxed)
             && millis().saturating_sub(self.last_change.load(Ordering::Relaxed))
                 >= QUIET.as_millis() as u64
+    }
+
+    /// Whether the folder should be asked for the changes of other devices. A clock set back
+    /// counts as time passed, or the reads would stop until it catches up.
+    pub(super) fn read_due(&self, unmetered: bool) -> bool {
+        let gap = if unmetered { CHANGE_GAP } else { METERED_GAP };
+        millis().abs_diff(self.last_read.load(Ordering::Relaxed)) >= gap.as_millis() as u64
     }
 
     pub(super) fn set_status(&self, patch: Value) {
