@@ -97,16 +97,33 @@ pub(super) async fn never_applied(db: &Database) -> Result<bool> {
 
 /// Stores the records of the folder's snapshot that are newer than this device's. Returns
 /// whether the folder lacks records of this device, whether it has no snapshot, and its ETag.
+/// Several versions, left by uploads at the same moment, are all merged, and the folder then
+/// needs one that holds them together.
 pub(super) async fn merge_snapshot(
     db: &Database,
     folder: &Folder,
     fetched: Fetched,
 ) -> Result<(bool, bool, Option<String>)> {
     let absent = matches!(fetched, Fetched::Missing);
-    let (bytes, etag) = match fetched {
-        Fetched::Found(bytes, etag) => (Some(bytes), etag),
-        _ => (None, None),
+    let (versions, etag) = match fetched {
+        Fetched::Found(versions, etag) => (versions.into_iter().map(Some).collect(), etag),
+        _ => (vec![None], None),
     };
+    let mut behind = versions.len() > 1;
+    for bytes in versions {
+        behind |= merge_version(db, folder, bytes, etag.as_deref()).await?;
+    }
+    Ok((behind, absent, etag))
+}
+
+/// Merges one version of the snapshot, `None` for a folder without one. Returns whether it
+/// lacks records of this device.
+async fn merge_version(
+    db: &Database,
+    folder: &Folder,
+    bytes: Option<Vec<u8>>,
+    etag: Option<&str>,
+) -> Result<bool> {
     let received = bytes.as_ref().map_or(0, Vec::len);
     let read = db
         .sync_read(move |c| newer_than_stored(c, bytes.as_deref()))
@@ -119,14 +136,14 @@ pub(super) async fn merge_snapshot(
             eprintln!("The sync file is damaged; rebuilding it from the latest backup.");
             eprintln!(
                 "[developer] The damaged sync file had {received} bytes and ETag {}",
-                etag.as_deref().unwrap_or("none")
+                etag.unwrap_or("none")
             );
             (latest_backup(db, folder).await?, true)
         }
         Err(Unreadable::Newer) => return Err(newer_format()),
     };
     db.call(move |c| save_newer(c, newer)).await?;
-    Ok((behind, absent, etag))
+    Ok(behind)
 }
 
 pub(super) fn newer_format() -> Error {
@@ -142,7 +159,12 @@ pub(super) async fn latest_backup(db: &Database, folder: &Folder) -> Result<Vec<
     names.retain(|name| name.ends_with(".json.gz"));
     names.sort();
     for name in names.iter().rev() {
-        let Fetched::Found(bytes, _) = folder.get(&format!("{BACKUPS}{name}"), None).await? else {
+        let Fetched::Found(mut versions, _) = folder.get(&format!("{BACKUPS}{name}"), None).await?
+        else {
+            continue;
+        };
+        // Several backups of one day hold the same library; any of them will do.
+        let Some(bytes) = versions.pop() else {
             continue;
         };
         match db

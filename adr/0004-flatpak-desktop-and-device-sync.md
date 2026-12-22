@@ -42,7 +42,8 @@ local apps matched it.
   removed. iPhone builds run on hosted macOS in CI and produce an unsigned
   IPA; no Mac is needed.
 - **Sync between devices:** every app connects to a WebDAV folder, and later
-  to Google Drive. Details: [docs/sync.md](../docs/sync.md).
+  to Google Drive ([ADR 0012](0012-google-drive-sync.md)). Details:
+  [docs/sync.md](../docs/sync.md).
   - On every start the app reads the remote copy and merges new data.
   - It uploads a few seconds after each change and again when it closes.
   - One backup per day; the last 14 are kept.

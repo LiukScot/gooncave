@@ -5,6 +5,8 @@ import { API_BASE, apiFetch, handle, jsonHeaders } from './apiHttp';
 import {
   syncSettingsSchema,
   syncStatusSchema,
+  googlePageSchema,
+  googleSignInSchema,
   originalsSchema,
   keepPreviewSchema,
   trashSettingsSchema,
@@ -73,6 +75,19 @@ export const api = {
   disconnectSync: async () => {
     const response = await apiFetch(`${API_BASE}/sync/settings`, { method: 'DELETE' });
     return syncSettingsSchema.parse(await handle<unknown>(response));
+  },
+  /** Starts the Google sign-in; `open` is the page to open, or null when the system shows it. */
+  startGoogleSignIn: async () => {
+    const response = await apiFetch(`${API_BASE}/sync/google`, { method: 'POST' });
+    return googlePageSchema.parse(await handle<unknown>(response));
+  },
+  getGoogleSignIn: async () => {
+    const response = await apiFetch(`${API_BASE}/sync/google`);
+    return googleSignInSchema.parse(await handle<unknown>(response));
+  },
+  cancelGoogleSignIn: async () => {
+    const response = await apiFetch(`${API_BASE}/sync/google`, { method: 'DELETE' });
+    return googleSignInSchema.parse(await handle<unknown>(response));
   },
   getSyncStatus: async () => {
     const response = await apiFetch(`${API_BASE}/sync/status`);

@@ -97,7 +97,7 @@ mkdir -p "$APP/Frameworks"
 xcrun --sdk iphoneos swiftc -O -target arm64-apple-ios16.0 -module-name GoonCavePhotos \
   -parse-as-library -emit-library \
   -Xlinker -install_name -Xlinker @rpath/libGoonCavePhotos.dylib \
-  -o "$APP/Frameworks/libGoonCavePhotos.dylib" PhotoLibrary/PhotoLibrary.swift PhotoLibrary/Background.swift PhotoLibrary/Tagger.swift PhotoLibrary/Downloads.swift PhotoLibrary/AppLock.swift
+  -o "$APP/Frameworks/libGoonCavePhotos.dylib" PhotoLibrary/PhotoLibrary.swift PhotoLibrary/Background.swift PhotoLibrary/Tagger.swift PhotoLibrary/Downloads.swift PhotoLibrary/AppLock.swift PhotoLibrary/GoogleSignIn.swift
 
 if codesign -dv "$APP" >/dev/null 2>&1; then
   echo "Error: the app is signed; the IPA must be unsigned." >&2

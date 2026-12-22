@@ -440,6 +440,8 @@ jobs:
       skip: ${{ needs.changes.outputs.flatpak == 'false' }}
       package: false
       version: pr-${{ github.event.pull_request.number }}
+    secrets:
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
 
   ios:
     name: iPhone app

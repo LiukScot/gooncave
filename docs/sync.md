@@ -6,12 +6,33 @@ recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
 
 ## Where the data goes
 
-- The first supported target is a WebDAV folder.
-- Google Drive comes later.
+- The owner connects either Google Drive or a WebDAV folder. A device uses one
+  at a time: connecting one disconnects the other, and only once the new one
+  answered. A cancelled or failed Google sign-in leaves the old folder
+  connected ([ADR 0012](../adr/0012-google-drive-sync.md)).
+- Files that are only in the old folder leave the Gallery with another folder.
+  GoonCave says how many before it connects one.
 - The owner chooses the folder in the app. Each device connects to the same
   folder.
 - Another address or another user name counts as another folder. The device
   first takes what that folder holds, then adds its own records.
+
+### Google Drive
+
+- GoonCave makes a `GoonCave` folder in My Drive, or finds the one another
+  device of the same account made. It may be renamed or moved: its id and a
+  mark on it find it, not its name.
+- GoonCave asks Google only for the files it made itself (`drive.file`). It
+  cannot see the rest of the Drive.
+- The sign-in stays in this device's database. Sync and backups never carry it.
+  Disconnect deletes it here and leaves the folder in Drive.
+- Drive cannot refuse a write that would replace another device's. Each upload
+  is a new file, and then deletes only the versions it had read. Two uploads at
+  the same moment leave two sync files; the next device merges both and writes
+  one.
+- When the folder is deleted or in Drive's trash, sync stops and says so. It
+  does not take it for an empty folder.
+- Files GoonCave deletes skip Drive's trash: GoonCave has its own.
 
 ## When the app syncs
 
@@ -163,7 +184,11 @@ opposite ways. Custom sites in its preferred list travel by address.
     downloaded it: that original leaves when the detail view closes.
 - On iPhone the downloads of originals go on while the app is suspended or
   locked: the system downloads them and wakes the app to add each file. When
-  the iPhone is full they stop with a message until a file fits again.
+  the iPhone is full they stop with a message until a file fits again. A
+  download that Google Drive refuses because its login ended, or because it is
+  busy, is handed over again.
+- When the owner connects another folder or disconnects, uploads to the old
+  folder stop at once.
 - The detail view of a file has **Keep on this device**. It downloads the
   original and keeps it whatever the setting says.
 - An original that is not on the device loads when it is opened: from the sync

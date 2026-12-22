@@ -88,7 +88,7 @@ pub(super) async fn enqueue(db: &Database, transfers: &dyn Transfers, sha: &str)
         Ok(Some(folder)) => match listed_original(db, &folder, sha).await {
             Ok(Some((name, extension))) => {
                 let (_, directory) = db.call(|c| synced_folder(c)).await?;
-                let (url, headers) = folder.download_request(&format!("{MEDIA}{name}"))?;
+                let (url, headers) = folder.download_request(&format!("{MEDIA}{name}")).await?;
                 let destination = directory.join(format!(".original-{sha}.{extension}"));
                 let key = format!("{FOLDER_KEY}{sha}");
                 hand_over(db, transfers, sha, key, &url, &headers, &destination);
@@ -157,7 +157,7 @@ pub(super) async fn install_transfer(db: &Database, key: &Key<'_>, part: &Path) 
         Key::Folder { .. } => {
             if tokio::fs::metadata(part).await?.len() > u64::try_from(size).unwrap_or(0) {
                 return Err(Error::Remote(
-                    "A file in the WebDAV folder is larger than expected.".into(),
+                    "A file in the sync folder is larger than expected.".into(),
                 ));
             }
             let extension = part
@@ -223,9 +223,17 @@ pub(crate) async fn transfer_finished(db: &Database, key: &str, outcome: Outcome
             installed
         }
         Outcome::Full => Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into()),
-        Outcome::Failed(message) => Err(Error::Remote(message)),
         // Dropped on purpose, or by the system: the next pass downloads it again if it is wanted.
         Outcome::Cancelled => return forget(),
+        // Google Drive's login ends after an hour: the next pass sends a new one.
+        Outcome::Expired if from_drive(db, &parsed).await => {
+            forget();
+            return wake_for_room(db);
+        }
+        // Not woken at once: a pass a minute later leaves Google the time to recover.
+        Outcome::Busy(_) if from_drive(db, &parsed).await => return forget(),
+        Outcome::Expired => Err(Error::Remote("The server refused the login.".into())),
+        Outcome::Failed(message) | Outcome::Busy(message) => Err(Error::Remote(message)),
     };
     match result {
         Ok(()) => db.originals.disk_full.store(false, Ordering::Relaxed),
@@ -244,13 +252,23 @@ pub(crate) async fn transfer_finished(db: &Database, key: &str, outcome: Outcome
     }
     // Forgotten only now, so a pass meanwhile does not start the same download again.
     forget();
+    wake_for_room(db);
+}
+
+/// Whether the transfer reads the connected Google Drive.
+async fn from_drive(db: &Database, key: &Key<'_>) -> bool {
+    matches!(key, Key::Folder { .. })
+        && matches!(sync::connected_folder(db).await, Ok(Some(Folder::Drive(_))))
+}
+
+/// Starts a pass, which lists the folder again, once the queue has room for a batch.
+fn wake_for_room(db: &Database) {
     let waiting = db
         .originals
         .enqueued
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .len();
-    // One pass lists the folder again, so it waits until the queue has room for a batch.
     if waiting <= MAX_OUTSTANDING / 2 {
         db.originals.wake.notify_one();
     }
@@ -349,6 +367,9 @@ pub(super) async fn download(db: &Database, keep_all: bool) -> Result<()> {
             match enqueue(db, transfers.as_ref(), &sha).await {
                 Ok(true) => continue,
                 Ok(false) => {}
+                // The folder does not answer: every other file would fail too, and wait for a
+                // restart. The next pass tries again.
+                Err(error @ Error::Remote(_)) => return Err(error),
                 Err(error) => {
                     eprintln!("Cannot start the download of {sha}: {error}");
                     db.originals

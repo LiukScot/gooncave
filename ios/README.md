@@ -149,10 +149,10 @@ verify that taps and scrolling work.
   the Rust core.
 - While the app is closed to the Home Screen, iOS wakes it from time to time
   (`Background.swift`). Each time the app reads new favorites and syncs the
-  database with the WebDAV folder. Subscriptions are read when you open them. iOS decides
+  database with the sync folder. Subscriptions are read when you open them. iOS decides
   when and how often, and gives the longest runs while the phone charges;
   nothing runs after the app is force quit.
-- When the app leaves the screen, it uploads its last changes to the WebDAV
+- When the app leaves the screen, it uploads its last changes to the sync
   folder in the seconds iOS allows.
 - On iOS 26 or later, a favorites sync you start keeps going after you leave
   the app, with its progress and a Stop button on the Lock Screen. Before

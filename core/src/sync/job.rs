@@ -48,6 +48,9 @@ pub(crate) struct Job {
     /// cycle never overwrites imported records between its read of the folder and its save.
     pub(crate) running: tokio::sync::Mutex<()>,
     pub(super) status: Mutex<Value>,
+    /// The client of the connected Google Drive folder.
+    pub(super) drive: Mutex<Option<Arc<crate::drive::Drive>>>,
+    pub(super) sign_in: Mutex<google_drive::SignIn>,
     /// What the waiting records depended on after the last pass that left some waiting.
     pub(super) waited_on: Mutex<Option<String>>,
     /// Thumbnails of rows that applied records forgot, deleted from disk after the next stepped
@@ -67,6 +70,8 @@ impl Default for Job {
             wake: tokio::sync::Notify::new(),
             running: tokio::sync::Mutex::new(()),
             status: Mutex::new(json!({"state": "off", "lastSyncAt": null, "error": null})),
+            drive: Mutex::default(),
+            sign_in: Mutex::default(),
             waited_on: Mutex::new(None),
             freed_thumbnails: Mutex::default(),
         }

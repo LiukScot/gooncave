@@ -40,6 +40,12 @@ The workflows give the core this version and its commit through the
 `GOONCAVE_VERSION` and `GOONCAVE_COMMIT` build variables, shown on Settings →
 Report issue. Other builds show `development` and `unknown`.
 
+`GOONCAVE_GOOGLE_CLIENT_SECRET` gives the Linux build the secret of GoonCave's
+Google client, from the `GOOGLE_CLIENT_SECRET` repository secret. A build
+without it works, but offers only WebDAV, so a release stops when the secret is
+missing; the iPhone needs none. See
+[development](development.md) to use Google Drive in a local build.
+
 Database migrations, sync and backup formats keep their own versions.
 
 ### Migration from platform versions
@@ -115,6 +121,11 @@ the release's Flatpak into a signed Flatpak repository on GitHub Pages
 (`https://liukscot.github.io/gooncave/`), from which installed desktop copies
 update. The repository holds only the latest published release. To publish it
 again, run `gh workflow run flatpak-repo.yml --ref main`.
+
+The same run publishes the home page and the privacy policy in `website/`,
+which Google requires for the Google Drive sign-in. A change to them goes
+online with the next release or with that command. Update the policy, and its
+date, in the change that sends new data anywhere or stores new data in Drive.
 
 Both workflows need the `FLATPAK_GPG_PRIVATE_KEY` secret holding an
 ASCII-armored signing key without a passphrase, and the repository workflow

@@ -3,14 +3,20 @@ import { z } from 'zod';
 export const syncSettingsSchema = z.object({
   url: z.string().nullable(),
   username: z.string().nullable(),
-  hasPassword: z.boolean()
+  hasPassword: z.boolean(),
+  googleAccount: z.string().nullable(),
+  googleAvailable: z.boolean(),
+  onlyInFolder: z.number().int().nonnegative()
 });
+export const googleSignInSchema = z.object({ waiting: z.boolean(), error: z.string().nullable() });
+export const googlePageSchema = z.object({ open: z.string().nullable() });
 export type SyncSettings = z.infer<typeof syncSettingsSchema>;
 export const syncStatusSchema = z.object({
   state: z.enum(['off', 'idle', 'syncing', 'error']),
   lastSyncAt: z.string().nullable(),
   error: z.string().nullable()
 });
+export type SyncStatus = z.infer<typeof syncStatusSchema>;
 export const originalsSchema = z.object({
   upload: z.boolean(),
   keepAll: z.boolean(),

@@ -1,4 +1,4 @@
-//! The photo library and the share sheet, through `ios/PhotoLibrary`: a Swift library the build
+//! The photo library, the share sheet and the Google sign-in sheet, through `ios/PhotoLibrary`: a Swift library the build
 //! puts in the app's `Frameworks` folder, because PhotoKit and UIKit have no Rust bindings in use
 //! here. The core calls the picker, the deletion and the share sheet through the traits it
 //! registers.
@@ -51,6 +51,16 @@ fn parse_deleted(answer: &str) -> Result<usize, String> {
     }
 }
 
+/// What the Swift library answers to `gooncave_sign_in`: the address Google sent the person to,
+/// or `None` when they closed the sheet.
+fn parse_signed_in(answer: &str) -> Result<Option<String>, String> {
+    let answer: Value = serde_json::from_str(answer).map_err(|error| error.to_string())?;
+    match answer["error"].as_str() {
+        Some(error) => Err(error.to_owned()),
+        None => Ok(answer["url"].as_str().map(str::to_owned)),
+    }
+}
+
 /// What the Swift library answers to `gooncave_share`.
 fn parse_shared(answer: &str) -> Result<bool, String> {
     let answer: Value = serde_json::from_str(answer).map_err(|error| error.to_string())?;
@@ -69,13 +79,14 @@ mod native {
     };
 
     use gooncave_core::eprintln;
+    use gooncave_core::google::{self, SignInSheet};
     use gooncave_core::native_share::{self, ShareItem, ShareSheet};
     use gooncave_core::photos::{self, Pending, PhotoLibrary, Picks};
     use libloading::Library;
     use objc2_foundation::NSBundle;
     use tokio::sync::oneshot;
 
-    use super::{parse_deleted, parse_picked, parse_shared};
+    use super::{parse_deleted, parse_picked, parse_shared, parse_signed_in};
 
     type Done = unsafe extern "C" fn(*mut c_void, *const c_char);
     type Pick = unsafe extern "C" fn(Done, *mut c_void);
@@ -83,6 +94,7 @@ mod native {
     type Share = unsafe extern "C" fn(*const c_char, Done, *mut c_void);
     type Haptic = unsafe extern "C" fn();
     type Lock = unsafe extern "C" fn(*const c_char, Done, *mut c_void);
+    type SignIn = unsafe extern "C" fn(*const c_char, Done, *mut c_void);
 
     const LIBRARY: &str = "Frameworks/libGoonCavePhotos.dylib";
     const STOPPED: &str = "The photo library did not answer.";
@@ -97,6 +109,8 @@ mod native {
         haptic: Option<Haptic>,
         // Missing in an older library: the app lock is unavailable.
         lock: Option<Lock>,
+        // Missing in an older library: Google Drive is unavailable.
+        sign_in: Option<SignIn>,
     }
 
     static SWIFT: OnceLock<Swift> = OnceLock::new();
@@ -119,6 +133,10 @@ mod native {
                     .get::<Lock>(b"gooncave_lock\0")
                     .ok()
                     .map(|symbol| *symbol);
+                let sign_in = library
+                    .get::<SignIn>(b"gooncave_sign_in\0")
+                    .ok()
+                    .map(|symbol| *symbol);
                 Ok(Swift {
                     _library: library,
                     pick,
@@ -126,6 +144,7 @@ mod native {
                     share,
                     haptic,
                     lock,
+                    sign_in,
                 })
             })
         };
@@ -134,6 +153,9 @@ mod native {
                 if SWIFT.set(swift).is_ok() {
                     photos::register(Box::new(Native));
                     native_share::register(Box::new(Native));
+                    if SWIFT.get().is_some_and(|swift| swift.sign_in.is_some()) {
+                        google::register(Box::new(Native));
+                    }
                     if SWIFT.get().is_some_and(|swift| swift.haptic.is_none()) {
                         eprintln!("[developer] The Swift library has no gooncave_haptic; haptic feedback is off");
                     }
@@ -210,6 +232,26 @@ mod native {
         answer.await
     }
 
+    impl SignInSheet for Native {
+        fn open(&self, url: String, scheme: String) -> Pending<Option<String>> {
+            let sign_in = SWIFT
+                .get()
+                .and_then(|swift| swift.sign_in)
+                .expect("registered after loading");
+            let request = serde_json::json!({ "url": url, "scheme": scheme }).to_string();
+            let request = match CString::new(request) {
+                Ok(request) => request,
+                Err(error) => {
+                    let error = error.to_string();
+                    return Box::pin(async move { Err(error) });
+                }
+            };
+            // SAFETY: as for `pick`; Swift reads `request` before returning.
+            let answer = ask(|done, context| unsafe { sign_in(request.as_ptr(), done, context) });
+            Box::pin(async move { parse_signed_in(&answer.await?) })
+        }
+    }
+
     impl ShareSheet for Native {
         fn share(&self, item: ShareItem) -> Pending<bool> {
             let swift = SWIFT.get().expect("registered after loading");
@@ -283,6 +325,19 @@ mod tests {
         assert_eq!(parse_shared(r#"{"shared":false}"#), Ok(false));
         assert_eq!(
             parse_shared(r#"{"error":"No window."}"#),
+            Err("No window.".into())
+        );
+    }
+
+    #[test]
+    fn signing_in_reports_the_address_a_closed_sheet_or_the_reason() {
+        assert_eq!(
+            parse_signed_in(r#"{"url":"com.example:/oauth2redirect?code=x"}"#),
+            Ok(Some("com.example:/oauth2redirect?code=x".into()))
+        );
+        assert_eq!(parse_signed_in(r#"{"closed":true}"#), Ok(None));
+        assert_eq!(
+            parse_signed_in(r#"{"error":"No window."}"#),
             Err("No window.".into())
         );
     }

@@ -9,7 +9,7 @@ use std::{path::Path, process::Command, sync::Arc};
 
 #[test]
 fn the_saved_password_only_goes_to_the_server_it_was_saved_for() {
-    let saved = Saved {
+    let saved = Webdav {
         url: "https://dav.example/remote.php/dav".into(),
         username: "someone".into(),
         password: "fake-password".into(),
@@ -1050,7 +1050,7 @@ async fn an_upload_cut_halfway_leaves_the_sync_file_as_it_was() {
 #[tokio::test]
 async fn a_write_never_replaces_what_another_device_wrote_during_the_upload() {
     let (url, dav) = serve().await;
-    let folder = Folder::new(&url, "", "").unwrap();
+    let folder = Folder::webdav(&url, "", "").unwrap();
     for refuse_if in [false, true] {
         dav.0
             .lock()
@@ -1091,7 +1091,7 @@ async fn a_write_never_replaces_what_another_device_wrote_during_the_upload() {
 #[tokio::test]
 async fn a_refused_move_is_not_repeated_when_the_folder_does_not_say_its_version() {
     let (url, dav) = serve().await;
-    let folder = Folder::new(&url, "", "").unwrap();
+    let folder = Folder::webdav(&url, "", "").unwrap();
     dav.1.lock().unwrap().no_head_etag = true;
     folder
         .put(SNAPSHOT, temporary(), b"first".to_vec(), Condition::Absent)
@@ -1141,7 +1141,7 @@ async fn the_daily_cleanup_removes_only_old_unfinished_uploads() {
             files.insert(path.into(), (Vec::new(), 1));
         }
     }
-    prune(&Folder::new(&url, "", "").unwrap()).await.unwrap();
+    prune(&Folder::webdav(&url, "", "").unwrap()).await.unwrap();
     assert_eq!(leftovers(&dav), [other.to_owned(), recent]);
 }
 
@@ -2053,12 +2053,12 @@ fn large_import_memory() {
 async fn a_snapshot_from_a_newer_version_stores_nothing_and_asks_for_an_update() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
-    let folder = Folder::new("http://127.0.0.1:9", "", "").unwrap();
+    let folder = Folder::webdav("http://127.0.0.1:9", "", "").unwrap();
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder
         .write_all(br#"{"format": 2, "records": [{"kind": "alias", "id": "x"}]}"#)
         .unwrap();
-    let fetched = Fetched::Found(encoder.finish().unwrap(), Some("etag".into()));
+    let fetched = Fetched::Found(vec![encoder.finish().unwrap()], Some("etag".into()));
     let error = merge_snapshot(&db, &folder, fetched).await.err().unwrap();
     assert!(error.to_string().contains("newer GoonCave"), "{error}");
     let stored: i64 = db

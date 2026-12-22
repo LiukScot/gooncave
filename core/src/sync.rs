@@ -1,4 +1,4 @@
-//! Sync through a WebDAV folder. The folder holds one snapshot of every shared record with the
+//! Sync through a WebDAV folder or Google Drive. The folder holds one snapshot of every shared record with the
 //! time of its last change; each device merges it into its own database, newest change winning.
 //!
 //! Change times and deletion markers live in `sync_records`, not in the shared tables: a cycle
@@ -10,7 +10,7 @@
 use crate::{
     db::{read_setting, write_setting, Database, OWNER_ID},
     library::iso_millis,
-    webdav::{Condition, Fetched, Folder, Put},
+    remote_folder::{Condition, Fetched, Folder, Put},
     Error, Result,
 };
 use axum::{
@@ -40,6 +40,7 @@ use {snapshot::*, state::*};
 
 mod cycle;
 mod device;
+mod google_drive;
 mod job;
 mod pending;
 use {cycle::*, pending::*};
@@ -70,7 +71,9 @@ const ATTEMPTS: usize = 3;
 /// How long closing the app waits for the last upload.
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// The folder this device syncs through; at most one of the two is stored.
 const CONNECTION_KEY: &str = "sync.webdav";
+const DRIVE_KEY: &str = "sync.googleDrive";
 const BACKUP_KEY: &str = "sync.lastBackup";
 /// Settings shared between devices. Grid columns, the cache size, WD14 and sync itself stay on
 /// each device.
@@ -250,24 +253,8 @@ use apply::apply;
 
 // ---- Cycle -------------------------------------------------------------------------------
 
-struct Saved {
-    url: String,
-    username: String,
-    password: String,
-}
-
-fn connection(c: &Connection) -> Result<Option<Saved>> {
-    let saved = read_setting(c, CONNECTION_KEY, &Value::Null)?;
-    if saved.is_null() {
-        return Ok(None);
-    }
-    let invalid = || Error::Storage("invalid sync connection setting".into());
-    Ok(Some(Saved {
-        url: saved["url"].as_str().ok_or_else(invalid)?.to_owned(),
-        username: saved["username"].as_str().ok_or_else(invalid)?.to_owned(),
-        password: saved["password"].as_str().ok_or_else(invalid)?.to_owned(),
-    }))
-}
+mod connection;
+use connection::*;
 
 /// Whether a sync folder is connected.
 pub(crate) fn connected(c: &Connection) -> Result<bool> {
@@ -277,11 +264,7 @@ pub(crate) fn connected(c: &Connection) -> Result<bool> {
 /// The connected sync folder, if any.
 pub(crate) async fn connected_folder(db: &Database) -> Result<Option<Folder>> {
     match db.call(|c| connection(c)).await? {
-        Some(saved) => Ok(Some(Folder::new(
-            &saved.url,
-            &saved.username,
-            &saved.password,
-        )?)),
+        Some(saved) => open_folder(&db.sync, saved).map(Some),
         None => Ok(None),
     }
 }
@@ -308,14 +291,9 @@ pub(crate) async fn run(db: &Database, trigger: Trigger) -> Result<()> {
     db.sync
         .set_status(json!({"state": "syncing", "error": null}));
     let result = async {
-        let folder = Folder::new(&saved.url, &saved.username, &saved.password)?;
-        cycle(
-            db,
-            &folder,
-            &format!("{}\n{}", saved.url, saved.username),
-            trigger,
-        )
-        .await
+        let place = saved.place();
+        let folder = open_folder(&db.sync, saved)?;
+        cycle(db, &folder, &place, trigger).await
     }
     .await;
     match &result {

@@ -29,7 +29,7 @@ FurAffinity's watchlist in one feed, synced in the background. File source match
 and SauceNAO and refreshes tags from configured booru sites. Optional WD14
 tagging runs on Linux x86-64 computers with AVX2 and on the iPhone. The gallery stacks visual
 copies into one tile, and a confirmed duplicate policy resolves them. Device
-sync through a WebDAV folder shares tags, stars, favorites, read marks,
+sync through Google Drive or a WebDAV folder shares tags, stars, favorites, read marks,
 sources and settings; media files are not copied yet.
 
 The browser suite is `tests/`: `core-foundations`, `core-library` and
@@ -142,7 +142,9 @@ next start.
 
 ## Sync
 
-Settings → Backup & sync connects a WebDAV folder. The folder address must use
+Settings → Backup & sync connects Google Drive or a WebDAV folder, one at a
+time. `remote_folder::Folder` is the folder either way; `drive.rs` and
+`webdav.rs` are the two clients, and `google.rs` signs in. A WebDAV address must use
 `https://`, except on this computer or a private network address, because the
 password goes with every request. The core keeps
 `GoonCave/library.json.gz` there: every shared record with the time of its
@@ -259,7 +261,8 @@ allowlist is enabled.
 | `GET /duplicates/favorites/recheck` | `{running, percent}`: whether the one-time repair of favorite links is running and how many of the files it must settle are settled (0 to 100, kept in `favorite_link_checks`, so it survives a restart). The core starts it at launch until it has run to the end (recorded in `meta` as `favorite_links.checked`). For each library image linked from more than one post it downloads every post's preview and removes the links whose picture is not the file's (same test as `/explore/gallery-matches`). Only posts of the file's exact width and height are judged; others stay, and a file where no linked post matches keeps all its links. Posts a site would not show are tried again after 30 minutes; after 4 rounds the repair is recorded as done anyway. A stop part way resumes on the next launch, skipping settled files. It starts a file only after the app has made no request for 3 seconds, so screens the person opens are not queued behind its downloads. After each round a full favorites sync starts, so posts that lost their link are downloaded again. Posts of sites that are turned off or read through the browser engine (FurAffinity, Gelbooru) and GIF or video posts are left alone. A picture counts as the same when its sample matches the file with no sharp difference. Migrations `0029` and `0030` clear earlier checks so the repair runs again. |
 | `GET/PUT /duplicates/settings` | Saved policy; PUT accepts only `{ "enabled": false }` |
 | `GET/PUT /duplicates/thumbnails` | `{ "enabled": bool }`: whether scans read the thumbnail of a picture whose original is not on this device |
-| `GET /sync/settings`, `PUT /sync/settings`, `DELETE /sync/settings` | Read, connect or disconnect the WebDAV folder: `{ url, username, hasPassword }`. `PUT` takes `{ url, username, password? }`, checks the folder before saving and, when `password` is left out, keeps the saved password if the address stays on the same server (scheme, host and port). The password is never returned |
+| `GET /sync/settings`, `PUT /sync/settings`, `DELETE /sync/settings` | Read the connected folder, connect a WebDAV folder or disconnect: `{ url, username, hasPassword, googleAccount, googleAvailable, onlyInFolder }`. `googleAccount` is set for Google Drive and `url` for WebDAV, never both. `onlyInFolder` counts the files that leave the Gallery with another folder. `PUT` takes `{ url, username, password? }`, checks the folder before saving and, when `password` is left out, keeps the saved password if the address stays on the same server (scheme, host and port). The password is never returned |
+| `POST /sync/google`, `GET /sync/google`, `DELETE /sync/google` | Start, follow or cancel a Google sign-in. `POST` returns `{ open }`, the page to open in the browser, or null when the iPhone shows it. The others return `{ waiting, error }`. The desktop core receives the answer on a random `127.0.0.1` port for at most 5 minutes. The folder connected before stays connected until the sign-in ends well |
 | `GET /backup`, `POST /backup` | Download the backup file (`application/gzip`), or import one as the multipart field `file`: `{ applied, waiting }`, where `waiting` counts records whose file this device lacks. HTTP 400 for a damaged file or one from a newer GoonCave |
 | `POST /backup/old-database` | Multipart fields `username` and `file`, a copy of an old server's SQLite database. Imports that account like a backup: `{ applied, waiting }`. HTTP 400 when the file is not a GoonCave database, its version is unknown or the account is missing |
 | `GET /sync/status`, `POST /sync/now` | `{ state: off\|idle\|syncing\|error, lastSyncAt, error }`; `POST /sync/now` reads the folder at once and returns HTTP 400 without a connected folder |

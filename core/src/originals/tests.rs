@@ -1339,6 +1339,78 @@ async fn the_system_downloads_the_originals_and_the_core_checks_each_file() {
 }
 
 #[tokio::test]
+async fn a_download_whose_google_login_ended_starts_again_with_a_new_one() {
+    let recorder = Arc::new(Recorder::default());
+    let (b, _dav, good, damaged) = waiting_downloads(&recorder).await;
+    let failed = |sha: &str| b.db.originals.failed.lock().unwrap().contains(sha);
+    // A WebDAV login does not end by itself: the same one would be refused again.
+    transfers::finished(&b.db, &format!("folder:{damaged}"), Outcome::Expired).await;
+    assert!(failed(&damaged));
+
+    crate::drive::tests::serve().await.join(&b).await;
+    use futures_util::FutureExt;
+    let woken = || b.db.originals.wake.notified().now_or_never().is_some();
+    woken();
+    transfers::finished(&b.db, &format!("folder:{good}"), Outcome::Expired).await;
+    assert!(!failed(&good));
+    assert!(!b.db.originals.enqueued.lock().unwrap().contains_key(&good));
+    assert!(woken(), "the next batch starts while the app is suspended");
+
+    let busy = || Outcome::Busy("The server answered 503.".into());
+    transfers::finished(&b.db, &format!("folder:{good}"), busy()).await;
+    assert!(!failed(&good));
+    assert!(!woken(), "Google gets a pause before the next try");
+}
+
+#[tokio::test]
+async fn a_drive_that_does_not_answer_does_not_mark_every_download_as_failed() {
+    let recorder = Arc::new(Recorder::default());
+    let (b, _dav, good, damaged) = waiting_downloads(&recorder).await;
+    for sha in [&good, &damaged] {
+        transfers::finished(&b.db, &format!("folder:{sha}"), Outcome::Cancelled).await;
+    }
+    let google = crate::drive::tests::serve().await;
+    google.join(&b).await;
+    google.revoke();
+    assert!(super::queue::download(&b.db, true).await.is_err());
+    assert!(b.db.originals.failed.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn connecting_another_folder_stops_the_uploads_to_the_old_one() {
+    use tower::ServiceExt;
+    // Takes connections and never answers.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let old = format!("http://{}/dav", silent.local_addr().unwrap());
+    let (url, dav) = serve().await;
+    let files = fixtures();
+    let device = Device::open(&old, &[("a.png", &files.first)]).await;
+    choose(&device, json!({"upload": true})).await;
+    let worker = tokio::spawn(move_originals(device.db.clone()));
+    let _held = silent.accept().await.unwrap();
+
+    let request = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/sync/settings")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            json!({"url": url, "username": "", "password": ""}).to_string(),
+        ))
+        .unwrap();
+    let app = crate::sync::routes().with_state(device.db.clone());
+    assert_eq!(app.oneshot(request).await.unwrap().status(), 200);
+    let uploaded = async {
+        while !dav.files().keys().any(|path| path.contains("/media/")) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), uploaded)
+        .await
+        .expect("the picture goes to the new folder");
+    worker.abort();
+}
+
+#[tokio::test]
 async fn a_download_the_system_still_runs_at_launch_is_not_started_again() {
     let recorder = Arc::new(Recorder::default());
     let (b, _dav, good, damaged) = waiting_downloads(&recorder).await;

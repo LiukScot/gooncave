@@ -26,6 +26,10 @@ pub enum Outcome {
     Full,
     /// The server refused, or the transfer broke; the text says why.
     Failed(String),
+    /// The server no longer accepts the login the transfer started with.
+    Expired,
+    /// The server could not answer now; the text says what it said.
+    Busy(String),
     /// The core or the system stopped it; the file is downloaded again if it is still wanted.
     Cancelled,
 }

@@ -26,6 +26,9 @@ pnpm-debug.log*
 !.env.example
 !.env.sample
 
+# Build variables of this computer, such as the Google client secret
+.cargo/config.toml
+
 # Local runtime data
 storage/
 *.db
