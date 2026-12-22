@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the Flatpak repository site from one release bundle.
+# Builds the GitHub Pages site: the home page and privacy policy of website/, and
+# the Flatpak repository made from one release bundle.
 # Usage: flatpak-repo.sh <bundle.flatpak> <site dir> <site URL>
 # Needs the signing key in the default GnuPG home. The site holds only this
 # release, so its size does not grow with every release.
@@ -12,6 +13,10 @@ key=$(bash "$(dirname "$0")/flatpak-key.sh")
 
 rm -rf "$site"
 mkdir -p "$site"
+root=$(dirname "$0")/../..
+cp "$root"/website/* "$site/"
+cp "$root/docs/images/explore.png" "$site/explore.png"
+cp "$root/desktop/icons/app-icon-512.png" "$site/icon.png"
 ostree init --mode=archive --repo="$site/repo"
 flatpak build-import-bundle --gpg-sign="$key" "$site/repo" "$bundle"
 flatpak build-update-repo --gpg-sign="$key" --title=GoonCave \
