@@ -51,6 +51,9 @@ fn embed_runtime() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
     }
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| "a TLS provider is already installed")?;
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(1800)))
         .build();
