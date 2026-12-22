@@ -229,6 +229,27 @@ pub(crate) fn uploads(c: &Connection) -> Result<bool> {
 
 /// SQL that is true for a row of `files f` this device keeps whatever the setting.
 const KEPT: &str = "f.sha256 IN (SELECT sha256 FROM kept_files)";
+/// How old the last full reading of a site's favorites may be to vouch for them. The full sync
+/// runs once a day, so one missed day does not stop freeing space.
+const LISTING_VOUCHES_HOURS: u32 = 48;
+/// A favorite of the file in `f` that the last full favorites sync did not find missing.
+const OFFERED: &str = "SELECT 1 FROM favorite_items fav
+    WHERE fav.user_id = lf.user_id AND fav.file_path = f.path
+      AND NOT EXISTS (SELECT 1 FROM missing_favorites m
+        WHERE m.provider = fav.provider AND m.remote_id = fav.remote_id)";
+
+/// Whether a booru can give the file in `f`, of the folder `lf`, back once it leaves this device.
+/// The site must have listed the post lately, unless this device `just_downloaded` the file.
+fn on_booru(just_downloaded: bool) -> String {
+    if just_downloaded {
+        return format!("EXISTS ({OFFERED})");
+    }
+    format!(
+        "EXISTS ({OFFERED} AND EXISTS (SELECT 1 FROM favorite_listings l
+           WHERE l.provider = fav.provider AND l.completed_at >
+             strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{LISTING_VOUCHES_HOURS} hours')))"
+    )
+}
 
 /// What the sync folder holds, by SHA-256: the name of each original and thumbnail.
 #[derive(Default)]

@@ -26,7 +26,7 @@ export const originalsSchema = z.object({
 });
 export type Originals = z.infer<typeof originalsSchema>;
 export const sizeSchema = z.object({ files: z.number().int().nonnegative(), bytes: z.number().nonnegative() });
-export const keepPreviewSchema = z.object({ download: sizeSchema, free: sizeSchema });
+export const keepPreviewSchema = z.object({ download: sizeSchema, free: sizeSchema, staying: sizeSchema });
 export type KeepPreview = z.infer<typeof keepPreviewSchema>;
 export const trashSettingsSchema = z.object({ enabled: z.boolean(), days: z.number().int().positive() });
 export const trashSchema = z.object({

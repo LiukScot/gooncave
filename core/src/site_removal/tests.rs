@@ -23,6 +23,8 @@ fn seed(c: &Connection, root: &str) -> Result<()> {
              INSERT INTO file_tags (file_id, tag, category, source, created_at, updated_at) VALUES
                ('held', 'a', 'general', 'mine', {NOW}, {NOW}), ('held', 'b', 'general', 'other', {NOW}, {NOW});
              INSERT INTO site_tag_reads (file_id, source) VALUES ('held', 'mine'), ('held', 'other');
+             INSERT INTO missing_favorites (provider, remote_id, noticed_at) VALUES ('mine', '2', {NOW}), ('other', '4', {NOW});
+             INSERT INTO favorite_listings (provider, completed_at) VALUES ('mine', {NOW}), ('other', {NOW});
              INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
                ('file', '[\"sha-online\"]', '{{}}', {NOW}, 1);"
         ))?;
@@ -99,6 +101,11 @@ async fn removing_a_site_keeps_downloaded_files_unless_asked() {
                     [],
                     |r| r.get::<_, i64>(0),
                 )?,
+                c.query_row(
+                    "SELECT (SELECT group_concat(provider) FROM missing_favorites) || (SELECT group_concat(provider) FROM favorite_listings)",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )?,
             ))
         })
         .await
@@ -109,6 +116,7 @@ async fn removing_a_site_keeps_downloaded_files_unless_asked() {
     assert_eq!(after.3, "other");
     assert_eq!(after.4, 3);
     assert_eq!(after.5, 0);
+    assert_eq!(after.6, "otherother");
     assert!(std::path::Path::new(&root).join("held.png").exists());
 }
 

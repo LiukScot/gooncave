@@ -832,7 +832,7 @@ async fn a_favorite_opens_from_its_site_while_the_sync_folder_does_not_answer() 
     favorite_of_a_local_site(&b, Some(std::fs::read(&files.first).unwrap()), false).await;
     let sha = b.value("SELECT sha256 FROM files").await.unwrap();
     let id = b.value("SELECT id FROM files").await.unwrap();
-    free_space_of(&b.db, &Listing::default(), Some(&sha))
+    free_space_of(&b.db, &Listing::default(), Some(&sha), true)
         .await
         .unwrap();
     assert_eq!(
@@ -871,7 +871,7 @@ async fn a_freed_favorite_opens_from_its_site_without_a_sync_folder_in_time() {
     favorite_of_a_local_site(&b, Some(std::fs::read(&photo).unwrap()), false).await;
     let sha = b.value("SELECT sha256 FROM files").await.unwrap();
     let id = b.value("SELECT id FROM files").await.unwrap();
-    free_space_of(&b.db, &Listing::default(), Some(&sha))
+    free_space_of(&b.db, &Listing::default(), Some(&sha), true)
         .await
         .unwrap();
     assert_eq!(
@@ -955,7 +955,7 @@ async fn an_online_only_favorite_opens_from_the_site_that_has_this_very_file() {
     ))
     .await;
     let id = b.value("SELECT id FROM files").await.unwrap();
-    free_space_of(&b.db, &Listing::default(), Some(&sha))
+    free_space_of(&b.db, &Listing::default(), Some(&sha), true)
         .await
         .unwrap();
 
@@ -987,7 +987,7 @@ async fn a_returning_original_whose_thumbnail_is_gone_gets_a_new_one() {
     favorite_of_a_local_site(&b, Some(std::fs::read(&files.first).unwrap()), false).await;
     let sha = b.value("SELECT sha256 FROM files").await.unwrap();
     let id = b.value("SELECT id FROM files").await.unwrap();
-    free_space_of(&b.db, &Listing::default(), Some(&sha))
+    free_space_of(&b.db, &Listing::default(), Some(&sha), true)
         .await
         .unwrap();
     let thumb = b.value("SELECT thumb_path FROM files").await.unwrap();
@@ -1011,7 +1011,7 @@ async fn a_favorite_removed_while_its_original_downloads_stays_removed() {
     favorite_of_a_local_site(&b, Some(picture.clone()), true).await;
     let sha = b.value("SELECT sha256 FROM files").await.unwrap();
     let id = b.value("SELECT id FROM files").await.unwrap();
-    free_space_of(&b.db, &Listing::default(), Some(&sha))
+    free_space_of(&b.db, &Listing::default(), Some(&sha), true)
         .await
         .unwrap();
     b.sql("DELETE FROM sync_folder_originals").await;
@@ -1057,7 +1057,7 @@ async fn a_site_with_a_refused_address_does_not_stop_the_sync_folder() {
     assert!(boorus::sites(&b.db).await.is_err());
     let sha = b.value("SELECT sha256 FROM files").await.unwrap();
     let id = b.value("SELECT id FROM files").await.unwrap();
-    free_space_of(&b.db, &Listing::default(), Some(&sha))
+    free_space_of(&b.db, &Listing::default(), Some(&sha), true)
         .await
         .unwrap();
 
@@ -1103,7 +1103,7 @@ async fn a_favorite_its_site_lost_still_opens_from_a_slow_sync_folder() {
     favorite_of_a_local_site(&b, None, false).await;
     let sha = b.value("SELECT sha256 FROM files").await.unwrap();
     let id = b.value("SELECT id FROM files").await.unwrap();
-    free_space_of(&b.db, &Listing::default(), Some(&sha))
+    free_space_of(&b.db, &Listing::default(), Some(&sha), true)
         .await
         .unwrap();
 
@@ -1491,6 +1491,76 @@ async fn a_deleted_file_waits_in_the_trash_on_every_device_then_goes_for_good() 
     assert_eq!(count(&b, visible).await, "1", "and it shows in the gallery");
 }
 
+/// Records a full reading of the favorites of every site in use, `hours` ago.
+async fn listed_lately(device: &Device, hours: u32) {
+    device
+        .sql(&format!(
+            "INSERT OR REPLACE INTO favorite_listings (provider, completed_at)
+             SELECT DISTINCT provider, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{hours} hours') FROM favorite_items"
+        ))
+        .await;
+}
+
+async fn free_preview(device: &Device) -> Value {
+    let query = HashMap::from([("keepAll".to_owned(), "false".to_owned())]);
+    let Json(change) = preview(State(device.db.clone()), Query(query))
+        .await
+        .unwrap();
+    change
+}
+
+#[tokio::test]
+async fn a_favorite_its_site_no_longer_has_stays_unless_the_sync_folder_holds_it() {
+    let (url, _) = serve().await;
+    let files = fixtures();
+    let a = Device::open_unshared(&url, &[("liked.png", &files.first)]).await;
+    a.sql(&format!(
+        "INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at)
+         SELECT '{OWNER_ID}', 'e621', '1', path, {NOW}, {NOW} FROM files;
+         INSERT INTO missing_favorites (provider, remote_id, noticed_at) VALUES ('e621', '1', {NOW})"
+    ))
+    .await;
+    listed_lately(&a, 1).await;
+    let liked = a.db.library().root.join("liked.png");
+    let change = free_preview(&a).await;
+    assert_eq!(change["free"]["files"], 0);
+    assert_eq!(change["staying"]["files"], 1);
+
+    choose(&a, json!({"keepAll": false})).await;
+    pass(&a.db).await.unwrap();
+    let id = a.value("SELECT id FROM files").await.unwrap();
+    free_imported_favorite(&a.db, &id).await.unwrap();
+    assert!(liked.exists(), "nobody else has this file");
+
+    // The first pass uploads it, the next one finds it in the folder.
+    choose(&a, json!({"upload": true, "keepAll": false})).await;
+    pass(&a.db).await.unwrap();
+    pass(&a.db).await.unwrap();
+    assert!(!liked.exists(), "the folder has a copy now");
+}
+
+#[tokio::test]
+async fn a_favorite_stays_while_no_recent_sync_read_its_sites_list() {
+    let (url, _) = serve().await;
+    let files = fixtures();
+    let a = Device::open_unshared(&url, &[("liked.png", &files.first)]).await;
+    a.sql(&format!(
+        "INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at)
+         SELECT '{OWNER_ID}', 'e621', '1', path, {NOW}, {NOW} FROM files"
+    ))
+    .await;
+    choose(&a, json!({"keepAll": false})).await;
+    let liked = a.db.library().root.join("liked.png");
+    pass(&a.db).await.unwrap();
+    assert!(liked.exists(), "the list was never read");
+    listed_lately(&a, LISTING_VOUCHES_HOURS + 1).await;
+    pass(&a.db).await.unwrap();
+    assert!(liked.exists(), "the list is too old");
+    listed_lately(&a, LISTING_VOUCHES_HOURS - 1).await;
+    pass(&a.db).await.unwrap();
+    assert!(!liked.exists());
+}
+
 #[tokio::test]
 async fn keeping_nothing_frees_booru_favorites_but_keeps_files_without_a_copy() {
     let (url, _) = serve().await;
@@ -1505,6 +1575,7 @@ async fn keeping_nothing_frees_booru_favorites_but_keeps_files_without_a_copy() 
              SELECT '{OWNER_ID}', 'e621', '1', path, {NOW}, {NOW} FROM files WHERE path LIKE '%liked.png'"
         ))
         .await;
+    listed_lately(&a, 1).await;
     choose(&a, json!({"keepAll": false})).await;
     pass(&a.db).await.unwrap();
     assert!(
@@ -1544,6 +1615,7 @@ async fn a_file_no_longer_kept_leaves_at_the_next_clean_up_even_when_opened() {
              SELECT '{OWNER_ID}', 'e621', '1', path, {NOW}, {NOW} FROM files"
         ))
         .await;
+    listed_lately(&a, 1).await;
     choose(&a, json!({"keepAll": false})).await;
     let id = a.value("SELECT id FROM files").await.unwrap();
     a.db.originals.opened(&id);
@@ -1570,6 +1642,7 @@ async fn a_file_downloaded_by_keeping_it_leaves_at_once_when_no_longer_kept() {
              SELECT '{OWNER_ID}', 'e621', '1', path, {NOW}, {NOW} FROM files"
         ))
         .await;
+    listed_lately(&a, 1).await;
     choose(&a, json!({"keepAll": false})).await;
     let id = a.value("SELECT id FROM files").await.unwrap();
     let unkeep = |db: &Database, id: &str| {
@@ -1599,6 +1672,28 @@ async fn a_file_downloaded_by_keeping_it_leaves_at_once_when_no_longer_kept() {
 }
 
 #[tokio::test]
+async fn letting_go_of_a_favorite_works_while_the_sync_folder_does_not_answer() {
+    let files = fixtures();
+    let a = Device::open("http://127.0.0.1:1/dav/", &[("liked.png", &files.first)]).await;
+    a.sql(&format!(
+        "INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at)
+         SELECT '{OWNER_ID}', 'e621', '1', path, {NOW}, {NOW} FROM files;
+         INSERT INTO kept_files (sha256, downloaded) SELECT sha256, 1 FROM files"
+    ))
+    .await;
+    choose(&a, json!({"keepAll": false})).await;
+    let id = a.value("SELECT id FROM files").await.unwrap();
+    let Json(answer) = put_keep(
+        State(a.db.clone()),
+        axum::extract::Path(id),
+        axum::body::Bytes::from_static(br#"{"kept":false}"#),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer, json!({"kept": false, "locationType": "LOCAL"}));
+}
+
+#[tokio::test]
 async fn a_file_that_opening_downloaded_leaves_at_once_when_kept_and_then_no_longer_kept() {
     let (url, _) = serve().await;
     let files = fixtures();
@@ -1608,6 +1703,7 @@ async fn a_file_that_opening_downloaded_leaves_at_once_when_kept_and_then_no_lon
              SELECT '{OWNER_ID}', 'e621', '1', path, {NOW}, {NOW} FROM files"
         ))
         .await;
+    listed_lately(&a, 1).await;
     choose(&a, json!({"keepAll": false})).await;
     let id = a.value("SELECT id FROM files").await.unwrap();
     // Opening the file downloaded it: the file is local by the time the button is tapped.

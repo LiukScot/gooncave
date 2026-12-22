@@ -558,6 +558,13 @@ as `site_auto_sync_midnight` and synced as `siteAutoSyncMidnight`. Credentials s
 and are never sent to media hosts. Live account checks remain separate from the
 fixture tests; they require the owner's account and permission for remote writes.
 
+A full sync also notes the saved favorites the site no longer offers in
+`missing_favorites`, and when it read the whole list in `favorite_listings`.
+A device that does not keep every file keeps the files of those favorites
+([ADR 0013](../adr/0013-keep-files-of-deleted-posts.md)). Gelbooru engines leave
+deleted posts out of a page of favorites, so a page with fewer than 50 posts is
+the last only when it has no link to a next one.
+
 ## File sources
 
 Settings → File sources selects, per site, whether its matches are listed in a
