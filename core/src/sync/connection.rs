@@ -88,7 +88,7 @@ pub(super) fn open_folder(job: &Job, saved: Saved) -> Result<Folder> {
 pub(super) async fn save_connection(db: &Database, saved: Option<&Saved>) -> Result<()> {
     let place = saved.map(Saved::place);
     let setting = saved.map(Saved::setting);
-    let _running = db.sync.running.lock().await;
+    let _running = db.sync.stop_cycle().await;
     let moved = db
         .call(move |c| {
             let tx = c.transaction()?;

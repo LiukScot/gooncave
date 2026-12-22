@@ -25,7 +25,10 @@ Accepted on 2026-12-22. Completes the "later Google Drive" of
 ## Decision
 
 - **One folder at a time.** Connecting one disconnects the other, in one
-  transaction and only after the new one answered.
+  transaction and only after the new one answered. A sync in progress stops for
+  it: the first one with a large library takes minutes, and waiting for it made
+  Disconnect look broken. Only a database write already started is waited for,
+  so no record of the old folder is stored after the change.
 - **Smallest access.** Only `drive.file`: files GoonCave made.
 - **Found by a mark.** The folder carries the property `gooncave = sync`.
   If two devices made one at the same moment, both take the oldest.

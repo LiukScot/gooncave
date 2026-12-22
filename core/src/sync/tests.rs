@@ -45,6 +45,8 @@ struct Quirks {
     no_head_etag: bool,
     /// Files whose path contains this cannot be read, written or deleted.
     refused: Option<String>,
+    /// Reads never get an answer.
+    silent: bool,
 }
 
 impl Dav {
@@ -65,6 +67,9 @@ async fn dav(
     body: Bytes,
 ) -> Response {
     let path = uri.path().to_owned();
+    if method == Method::GET && dav.1.lock().unwrap().silent {
+        std::future::pending::<()>().await;
+    }
     let mut files = dav.0.lock().unwrap();
     let mut quirks = dav.1.lock().unwrap();
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
@@ -1536,6 +1541,90 @@ async fn a_deleted_file_is_not_counted_as_leaving_the_gallery_with_another_folde
             INSERT INTO trash (sha256, trashed_at) VALUES ('deleted', {NOW});")).await;
     let axum::Json(settings) = routes::get_settings(State(a.db.clone())).await.unwrap();
     assert_eq!(settings["onlyInFolder"], json!(1));
+}
+
+#[tokio::test]
+async fn a_favorite_deleted_from_its_site_counts_as_leaving_the_gallery_with_another_folder() {
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    a.sql(&format!("INSERT INTO folders (id, user_id, path, type, created_at, updated_at, status) VALUES ('f', '{OWNER_ID}', '/library', 'LOCAL', {NOW}, {NOW}, 'IDLE');
+            INSERT INTO files (id, folder_id, location_type, path, size_bytes, mtime, sha256, media_type, created_at, updated_at) VALUES
+              ('offered', 'f', 'REMOTE', '/library/offered', 1, {NOW}, 'offered', 'IMAGE', {NOW}, {NOW}),
+              ('gone', 'f', 'REMOTE', '/library/gone', 1, {NOW}, 'gone', 'IMAGE', {NOW}, {NOW});
+            INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at) VALUES
+              ('{OWNER_ID}', 'E621', '1', '/library/offered', {NOW}, {NOW}),
+              ('{OWNER_ID}', 'E621', '2', '/library/gone', {NOW}, {NOW});
+            INSERT INTO missing_favorites (provider, remote_id, noticed_at) VALUES ('E621', '2', {NOW});")).await;
+    let axum::Json(settings) = routes::get_settings(State(a.db.clone())).await.unwrap();
+    assert_eq!(settings["onlyInFolder"], json!(1));
+}
+
+#[tokio::test]
+async fn disconnecting_does_not_wait_for_the_running_cycle() {
+    let (url, store) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    store.1.lock().unwrap().silent = true;
+    let db = a.db.clone();
+    let cycle = tokio::spawn(async move { run(&db, Trigger::Full).await });
+    while a.db.sync.snapshot()["state"] != "syncing" {
+        tokio::task::yield_now().await;
+    }
+    // The folder never answers, so waiting for the cycle would take forever.
+    let limit = Duration::from_secs(20);
+    let answer = tokio::time::timeout(limit, routes::disconnect(State(a.db.clone())));
+    assert!(answer.await.expect("disconnected").is_ok());
+    // The cycle starts over, finds no folder and ends.
+    let ended = tokio::time::timeout(limit, cycle).await;
+    ended.expect("the cycle ended").unwrap().unwrap();
+    assert_eq!(a.db.sync.snapshot()["state"], "off");
+}
+
+#[tokio::test]
+async fn stopping_a_cycle_waits_for_the_write_it_started() {
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    let (started, begun) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let db = a.db.clone();
+    let write = tokio::spawn(async move {
+        write_call(&db, move |_| {
+            started.send(()).unwrap();
+            released.recv().unwrap();
+            Ok(())
+        })
+        .await
+    });
+    begun.await.unwrap();
+    write.abort();
+    assert!(write.await.unwrap_err().is_cancelled());
+    let mut stop = std::pin::pin!(a.db.sync.stop_cycle());
+    // This wait watches for something that must not happen.
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut stop).await;
+    assert!(early.is_err());
+    release.send(()).unwrap();
+    drop(stop.await);
+}
+
+#[tokio::test]
+async fn joining_a_folder_marks_what_the_device_already_has_without_applying_it() {
+    let (url, _) = serve().await;
+    let pictures = fixtures();
+    let a = Device::open(&url, &[("first.png", &pictures.first)]).await;
+    a.sync(Trigger::Full).await;
+    a.sql(
+        "UPDATE sync_records SET applied = 0;
+        INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
+          ('vote', '[\"elsewhere\"]', '{\"score\":1}', '2026-01-01T00:00:00.000Z', 0)",
+    )
+    .await;
+    mark_equal_applied(&a.db).await.unwrap();
+    // Only the record this device lacks still waits.
+    assert_eq!(
+        a.value("SELECT group_concat(record_key) FROM sync_records WHERE applied = 0")
+            .await
+            .as_deref(),
+        Some("[\"elsewhere\"]")
+    );
 }
 
 #[tokio::test]

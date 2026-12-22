@@ -278,14 +278,36 @@ pub(crate) enum Trigger {
 }
 
 /// Runs one cycle if a folder is connected and records the outcome in the status. Waits for a
-/// cycle already running.
+/// cycle already running. When the owner connects another folder or disconnects meanwhile, it
+/// stops, lets that happen and starts over with what is connected then.
 pub(crate) async fn run(db: &Database, trigger: Trigger) -> Result<()> {
-    let _running = db.sync.running.lock().await;
+    let mut stopped = false;
+    loop {
+        // Before the wait, so no request to stop can pass between it and the cycle.
+        let mut stop = db.sync.stop.subscribe();
+        let _running = db.sync.running.lock().await;
+        tokio::select! {
+            biased;
+            _ = stop.changed() => {}
+            result = run_once(db, if stopped { Trigger::Full } else { trigger }, stopped) => return result,
+        }
+        stopped = true;
+        // The cycle may have stopped between reading the local changes and storing them.
+        db.sync.mark_all_dirty();
+        db.sync.pending_upload.store(true, Ordering::Relaxed);
+    }
+}
+
+/// `resumed` says an earlier cycle stopped halfway through applying a folder's records.
+async fn run_once(db: &Database, trigger: Trigger, resumed: bool) -> Result<()> {
     let Some(saved) = db.call(|c| connection(c)).await? else {
         // Imported records still wait for their files without a folder.
         db.sync.changed.store(false, Ordering::Relaxed);
-        apply_pending_in_steps(db).await?;
         db.sync.set_status(json!({"state": "off", "error": null}));
+        if resumed {
+            mark_equal_applied(db).await?;
+        }
+        apply_pending_in_steps(db).await?;
         return Ok(());
     };
     db.sync

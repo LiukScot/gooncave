@@ -234,7 +234,7 @@ const KEPT: &str = "f.sha256 IN (SELECT sha256 FROM kept_files)";
 /// runs once a day, so one missed day does not stop freeing space.
 const LISTING_VOUCHES_HOURS: u32 = 48;
 /// A favorite of the file in `f` that the last full favorites sync did not find missing.
-const OFFERED: &str = "SELECT 1 FROM favorite_items fav
+pub(crate) const OFFERED: &str = "SELECT 1 FROM favorite_items fav
     WHERE fav.user_id = lf.user_id AND fav.file_path = f.path
       AND NOT EXISTS (SELECT 1 FROM missing_favorites m
         WHERE m.provider = fav.provider AND m.remote_id = fav.remote_id)";

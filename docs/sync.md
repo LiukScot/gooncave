@@ -11,13 +11,15 @@ recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
   answered. A cancelled or failed Google sign-in leaves the old folder
   connected ([ADR 0012](../adr/0012-google-drive-sync.md)).
 - Files that are only in the old folder leave the Gallery with another folder.
-  GoonCave says how many before it connects one. Files in the trash are not
-  counted; those whose original is only in the old folder can no longer be
-  restored.
+  GoonCave says how many before it connects one. A booru favorite counts once
+  its post was deleted from the site. Files in the trash are not counted; those
+  whose original is only in the old folder can no longer be restored.
 - The owner chooses the folder in the app. Each device connects to the same
   folder.
 - Another address or another user name counts as another folder. The device
-  first takes what that folder holds, then adds its own records.
+  first takes what that folder holds, then adds its own records. Records that
+  say what the device already has are marked as applied in one comparison; only
+  the others are applied one by one.
 
 ### Google Drive
 
@@ -194,7 +196,9 @@ opposite ways. Custom sites in its preferred list travel by address.
   download that Google Drive refuses because its login ended, or because it is
   busy, is handed over again.
 - When the owner connects another folder or disconnects, uploads to the old
-  folder stop at once.
+  folder stop at once, and so does a sync in progress. It then starts over with
+  the folder connected by then. Without one, it only finishes applying the
+  records it had already received.
 - The detail view of a file has **Keep on this device**. It downloads the
   original and keeps it whatever the setting says.
 - An original that is not on the device loads when it is opened: from the sync

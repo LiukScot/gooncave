@@ -47,6 +47,10 @@ pub(crate) struct Job {
     /// Held by a cycle, by connecting or disconnecting a folder and by the manual imports, so a
     /// cycle never overwrites imported records between its read of the folder and its save.
     pub(crate) running: tokio::sync::Mutex<()>,
+    /// Asks the running cycle to stop. See [`Job::stop_cycle`].
+    pub(super) stop: tokio::sync::watch::Sender<()>,
+    /// Held by each write of a cycle until it ends, also when the cycle stops first.
+    pub(super) writing: Arc<tokio::sync::Mutex<()>>,
     pub(super) status: Mutex<Value>,
     /// The client of the connected Google Drive folder.
     pub(super) drive: Mutex<Option<Arc<crate::drive::Drive>>>,
@@ -69,6 +73,8 @@ impl Default for Job {
             in_step: Mutex::new(None),
             wake: tokio::sync::Notify::new(),
             running: tokio::sync::Mutex::new(()),
+            stop: tokio::sync::watch::Sender::new(()),
+            writing: Arc::default(),
             status: Mutex::new(json!({"state": "off", "lastSyncAt": null, "error": null})),
             drive: Mutex::default(),
             sign_in: Mutex::default(),
@@ -101,6 +107,24 @@ impl Job {
             self.last_change.store(millis(), Ordering::Relaxed);
             self.changed.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Stops the running cycle and returns once it writes nothing more. A first cycle with a
+    /// large folder takes minutes, and whoever connects or disconnects one must not wait for it.
+    /// No cycle runs while the returned guard is held.
+    pub(super) async fn stop_cycle(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        let mut running = std::pin::pin!(self.running.lock());
+        let guard = tokio::select! {
+            biased;
+            guard = &mut running => guard,
+            // In line for the lock already, so the cycle that starts over comes after this.
+            () = std::future::ready(()) => {
+                self.stop.send_replace(());
+                running.await
+            }
+        };
+        drop(self.writing.lock().await);
+        guard
     }
 
     /// Called by the triggers of [`track_files`] with the hash of each written file.

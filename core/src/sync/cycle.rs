@@ -2,13 +2,63 @@
 
 use super::*;
 
+/// Like [`Database::call`] for the writes of a cycle. A write that started goes on when the
+/// cycle stops, and [`Job::stop_cycle`] waits for it: records of the old folder written after
+/// the change would count as records of the new one.
+pub(super) async fn write_call<T, F>(db: &Database, operation: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+{
+    let writing = db.sync.writing.clone().lock_owned().await;
+    db.call(move |c| {
+        let _writing = writing;
+        operation(c)
+    })
+    .await
+}
+
+/// Records written at once from a folder's snapshot. Every screen waits during a write.
+const WRITE_BATCH: usize = 10_000;
+
+/// Marks the waiting records that say what this device already has as applied, all in one
+/// comparison. Applying them one by one takes minutes on a device that joins a folder with its
+/// own library, for example after it disconnected.
+pub(super) async fn mark_equal_applied(db: &Database) -> Result<()> {
+    let equal = db
+        .sync_read(|c| {
+            let waiting: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_records WHERE applied = 0)",
+                [],
+                |r| r.get(0),
+            )?;
+            if !waiting {
+                return Ok(Vec::new());
+            }
+            let mut flags = compare(c, &Dirty::all())?.flags;
+            flags.retain(|(_, applied)| *applied);
+            Ok(flags)
+        })
+        .await?;
+    let mut equal = equal.into_iter().peekable();
+    while equal.peek().is_some() {
+        let flags = equal.by_ref().take(WRITE_BATCH).collect();
+        let changes = Changes {
+            flags,
+            ..Changes::default()
+        };
+        write_call(db, move |c| write(c, "", changes)).await?;
+    }
+    Ok(())
+}
+
 /// Stamps the kinds whose tables were written since the last stamp.
 pub(super) async fn stamp_dirty(db: &Database, at: String) -> Result<bool> {
     let job = db.sync.clone();
     let dirty = db.call(move |_| Ok(job.take_dirty())).await?;
     let result = async {
         let changes = db.sync_read(move |c| compare(c, &dirty)).await?;
-        db.call(move |c| write(c, &at, changes)).await
+        write_call(db, move |c| write(c, &at, changes)).await
     }
     .await;
     if result.is_err() {
@@ -48,6 +98,9 @@ pub(super) async fn cycle(
             Fetched::Unchanged => (job.pending_upload.load(Ordering::Relaxed), false, known),
             fetched => merge_snapshot(db, folder, fetched).await?,
         };
+        if first {
+            mark_equal_applied(db).await?;
+        }
         apply_pending_in_steps(db).await?;
         if first {
             first = false;
@@ -142,7 +195,11 @@ async fn merge_version(
         }
         Err(Unreadable::Newer) => return Err(newer_format()),
     };
-    db.call(move |c| save_newer(c, newer)).await?;
+    let mut newer = newer.into_iter().peekable();
+    while newer.peek().is_some() {
+        let batch = newer.by_ref().take(WRITE_BATCH).collect();
+        write_call(db, move |c| save_newer(c, batch)).await?;
+    }
     Ok(behind)
 }
 
@@ -204,8 +261,7 @@ pub(super) async fn backup(db: &Database, folder: &Folder, body: Option<Vec<u8>>
         )
         .await?;
     prune(folder).await?;
-    db.call(move |c| write_setting(c, BACKUP_KEY, &json!(today)))
-        .await
+    write_call(db, move |c| write_setting(c, BACKUP_KEY, &json!(today))).await
 }
 
 /// A new path for an upload. [`prune`] reads the date to find what a cut upload left.
