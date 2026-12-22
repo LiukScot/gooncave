@@ -220,10 +220,10 @@ pub(super) fn write(c: &mut Connection, at: &str, changes: Changes) -> Result<bo
         save(&tx, id, data.as_deref(), &at, true)?;
     }
     for (id, applied) in &changes.flags {
-        tx.execute(
+        tx.prepare_cached(
             "UPDATE sync_records SET applied = ?3 WHERE kind = ?1 AND record_key = ?2",
-            params![id.0, id.1, applied],
-        )?;
+        )?
+        .execute(params![id.0, id.1, applied])?;
     }
     tx.commit()?;
     Ok(!changes.saves.is_empty())

@@ -19,7 +19,7 @@ where
 }
 
 /// Records written at once from a folder's snapshot. Every screen waits during a write.
-const WRITE_BATCH: usize = 10_000;
+const WRITE_BATCH: usize = 2_000;
 
 /// Marks the waiting records that say what this device already has as applied, all in one
 /// comparison. Applying them one by one takes minutes on a device that joins a folder with its
@@ -37,6 +37,8 @@ pub(super) async fn mark_equal_applied(db: &Database) -> Result<()> {
             }
             let mut flags = compare(c, &Dirty::all())?.flags;
             flags.retain(|(_, applied)| *applied);
+            // In key order each write touches few pages of the table.
+            flags.sort_unstable();
             Ok(flags)
         })
         .await?;
