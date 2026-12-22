@@ -81,7 +81,8 @@ pub(super) async fn put_settings(
     get_settings(State(db)).await
 }
 
-/// What `keepAll` would download, and at most what it would free on this device.
+/// What `keepAll` would download, at most what it would free on this device, and the favorites
+/// that would stay because their site no longer offers the post.
 pub(super) async fn preview(
     State(db): State<Database>,
     Query(query): Query<HashMap<String, String>>,
@@ -91,10 +92,14 @@ pub(super) async fn preview(
         Some("false") => KEPT,
         _ => return Err(Error::Invalid("keepAll must be true or false.".into())),
     };
-    let (download, free) = db
+    // Favorites whose post the site no longer offers, and that the sync folder lacks, stay.
+    let stays = format!(
+        "(EXISTS (SELECT 1 FROM favorite_items fav WHERE fav.user_id = lf.user_id AND fav.file_path = f.path)
+          AND NOT EXISTS ({OFFERED}) AND f.sha256 NOT IN (SELECT sha256 FROM sync_folder_originals))"
+    );
+    let (download, free, staying) = db
         .call(move |c| {
-            let count = |location: &str, kept: bool| -> Result<(i64, i64)> {
-                let condition = if kept { keeps.to_owned() } else { format!("NOT ({keeps})") };
+            let count = |location: &str, condition: &str| -> Result<(i64, i64)> {
                 Ok(c.query_row(
                     &format!("SELECT count(*), coalesce(sum(size), 0) FROM (SELECT max(f.size_bytes) AS size FROM files f
                      JOIN library_folders lf ON lf.id = f.folder_id
@@ -103,38 +108,46 @@ pub(super) async fn preview(
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )?)
             };
-            Ok((count("REMOTE", true)?, count("LOCAL", false)?))
+            Ok((
+                count("REMOTE", keeps)?,
+                count("LOCAL", &format!("NOT ({keeps}) AND NOT {stays}"))?,
+                count("LOCAL", &format!("NOT ({keeps}) AND {stays}"))?,
+            ))
         })
         .await?;
     Ok(Json(json!({
         "download": {"files": download.0, "bytes": download.1},
         "free": {"files": free.0, "bytes": free.1},
+        "staying": {"files": staying.0, "bytes": staying.1},
     })))
 }
 
 /// Deletes from this device the originals that have a copy elsewhere: in the sync folder, or
-/// on a booru for a booru favorite. Files kept by hand and files opened lately stay. The files
-/// stay in the library as missing on this device.
+/// on a booru for a favorite its site still lists. Files kept by hand and files opened
+/// lately stay. The files stay in the library as missing on this device.
 pub(super) async fn free_space(db: &Database, listing: &Listing) -> Result<()> {
-    free_space_of(db, listing, None).await
+    free_space_of(db, listing, None, false).await
 }
 
-/// `free_space` limited to the file with this SHA-256 when one is given.
+/// `free_space` limited to the file with this SHA-256 when one is given. `just_downloaded` says
+/// that this device got the file moments ago, so a booru favorite needs no recent listing.
 pub(super) async fn free_space_of(
     db: &Database,
     listing: &Listing,
     only: Option<&str>,
+    just_downloaded: bool,
 ) -> Result<()> {
     let only = only.map(str::to_owned);
     let rows: Vec<(String, String, String, String, bool)> = db
         .call(move |c| {
             let mut s = c.prepare(&format!(
                 "SELECT f.id, f.sha256, f.path, lf.path,
-                   EXISTS(SELECT 1 FROM favorite_items fav WHERE fav.user_id = lf.user_id AND fav.file_path = f.path)
+                   {}
                  FROM files f JOIN library_folders lf ON lf.id = f.folder_id
                  WHERE f.location_type = 'LOCAL' AND NOT ({KEPT})
                    AND (?1 IS NULL OR f.sha256 = ?1)
-                   AND NOT EXISTS(SELECT 1 FROM files r WHERE r.sha256 = f.sha256 AND r.location_type = 'REMOTE')"
+                   AND NOT EXISTS(SELECT 1 FROM files r WHERE r.sha256 = f.sha256 AND r.location_type = 'REMOTE')",
+                on_booru(just_downloaded)
             ))?;
             let rows = s
                 .query_map([only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
@@ -153,8 +166,8 @@ pub(super) async fn free_space_of(
     };
     // Two copies of the same content on this device: one stays, so no two rows share a remote path.
     let mut freed = HashSet::new();
-    for (id, sha, path, root, favorite) in rows {
-        let copied = favorite || listing.media.contains_key(&sha);
+    for (id, sha, path, root, on_booru) in rows {
+        let copied = on_booru || listing.media.contains_key(&sha);
         if !copied || recent.contains(&id) || !freed.insert(sha.clone()) {
             continue;
         }
@@ -275,7 +288,10 @@ pub(super) async fn put_keep(
         db.originals.release(&id);
         let keeps_all = db.call(|c| Ok(settings(c)?.keep_all)).await?;
         if downloaded && !keeps_all {
-            free_unused(&db, &sha).await?;
+            // The file is no longer kept either way, and the worker frees it later.
+            if let Err(error) = free_unused(&db, &sha, false).await {
+                eprintln!("[developer] A file no longer kept stays for now: {error}");
+            }
         }
         db.originals.wake.notify_one();
     }
@@ -284,24 +300,27 @@ pub(super) async fn put_keep(
 
 /// Frees the original with this SHA-256 when another copy exists and nothing keeps it here.
 /// A running scan may be finding originals right now, so it waits for the next clean-up.
-pub(super) async fn free_unused(db: &Database, sha: &str) -> Result<()> {
+pub(super) async fn free_unused(db: &Database, sha: &str, just_downloaded: bool) -> Result<()> {
     if db.scan.running.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(());
     }
     let lookup = sha.to_owned();
-    let favorite = db
+    let offered = db
         .call(move |c| {
             Ok(c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM files f JOIN favorite_items fav ON fav.file_path = f.path
-                   WHERE f.sha256 = ?1 AND f.location_type = 'LOCAL' AND fav.user_id = ?2)",
-                params![lookup, OWNER_ID],
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM files f JOIN library_folders lf ON lf.id = f.folder_id
+                       WHERE f.sha256 = ?1 AND f.location_type = 'LOCAL' AND {})",
+                    on_booru(just_downloaded)
+                ),
+                [lookup],
                 |r| r.get::<_, bool>(0),
             )?)
         })
         .await?;
     // A favorite's other copy is on its booru. Asking the folder too would hold the favorites
     // sync, and the openings that wait for it, while the folder cannot be reached.
-    let folder = if favorite {
+    let folder = if offered {
         None
     } else {
         sync::connected_folder(db).await?
@@ -310,7 +329,7 @@ pub(super) async fn free_unused(db: &Database, sha: &str) -> Result<()> {
         Some(folder) => listing(db, &folder, false).await?,
         None => Arc::new(Listing::default()),
     };
-    free_space_of(db, &listing, Some(sha)).await
+    free_space_of(db, &listing, Some(sha), just_downloaded).await
 }
 
 pub(super) async fn sha_of(db: &Database, file_id: &str) -> Result<Option<String>> {
@@ -334,7 +353,7 @@ pub(crate) async fn free_imported_favorite(db: &Database, file_id: &str) -> Resu
     }
     let sha = sha_of(db, file_id).await?;
     match sha {
-        Some(sha) => free_unused(db, &sha).await,
+        Some(sha) => free_unused(db, &sha, true).await,
         None => Ok(()),
     }
 }
@@ -359,7 +378,7 @@ pub(super) async fn release_opened(
     let sha = sha_of(&db, &id).await?;
     let keeps_all = db.call(|c| Ok(settings(c)?.keep_all)).await?;
     if let Some(sha) = sha.filter(|_| !keeps_all) {
-        free_unused(&db, &sha).await?;
+        free_unused(&db, &sha, true).await?;
     }
     Ok(axum::http::StatusCode::NO_CONTENT)
 }

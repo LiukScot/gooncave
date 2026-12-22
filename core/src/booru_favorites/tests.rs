@@ -181,6 +181,45 @@ fn unexpected_empty_gelbooru_pages_are_errors_not_removed_favorites() {
         .is_empty());
 }
 
+#[test]
+fn a_short_gelbooru_page_with_a_next_link_is_not_the_last() {
+    let s = site("gelbooru", "https://example.org".into());
+    let at = |pid: usize| {
+        Url::parse(&format!(
+            "https://example.org/index.php?page=favorites&s=view&id=5&pid={pid}"
+        ))
+        .unwrap()
+    };
+    let post = "<a href='index.php?page=post&s=view&id=7'>post</a>";
+    let link = |pid: usize| {
+        format!("<a href='#' onclick=\"document.location='?page=favorites&amp;s=view&amp;id=5&amp;pid={pid}'; return false;\">page</a>")
+    };
+    let back = link(0);
+    let posts = [json!({"remoteId": "7"})];
+
+    let on = format!("<div id='paginator'>{back}{}</div>", link(100));
+    let (ids, next) = html_page(&s, &at(50), &format!("Favorites {post}{on}")).unwrap();
+    assert_eq!(ids, ["7"]);
+    assert_eq!(next.as_ref(), Some(&at(100)));
+    assert!(!last_page(&s, &posts, next.as_ref()));
+    // Every post of the page was deleted, or the links are plain ones.
+    let (ids, next) = html_page(&s, &at(50), &format!("Favorites {on}")).unwrap();
+    assert!(ids.is_empty() && !last_page(&s, &[], next.as_ref()));
+    let plain =
+        "<div id='paginator'><a href='?page=favorites&amp;s=view&amp;id=5&amp;pid=50'>2</a></div>";
+    let (_, next) = html_page(&s, &at(0), &format!("Favorites {post}{plain}")).unwrap();
+    assert_eq!(next, Some(at(50)));
+
+    let last = format!("Favorites {post}<div id='paginator'>{back}</div>");
+    let (_, next) = html_page(&s, &at(100), &last).unwrap();
+    assert!(last_page(&s, &posts, next.as_ref()));
+
+    // A list of exactly 50, 100, … posts ends with a full page, and the next one is empty.
+    let past = format!("Favorites <div id='paginator'>{back}</div>");
+    assert!(html_page(&s, &at(150), &past).unwrap().0.is_empty());
+    assert!(html_page(&s, &at(0), &past).is_err());
+}
+
 #[tokio::test]
 async fn rejected_write_redirects_are_not_followed_and_secrets_stay_out_of_errors() {
     let app = Router::new().fallback(any(|| async {

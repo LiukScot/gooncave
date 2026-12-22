@@ -18,6 +18,12 @@ const KEEP_ALL_ID = 'originals-keep-all';
 
 const files = (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`;
 
+/** What the confirmation adds about favorites that only this device still has. */
+const staying = (count: number) =>
+  count === 0 ? '' : count === 1
+    ? ' 1 favorite stays here: its post is no longer on the site.'
+    : ` ${count} favorites stay here: their posts are no longer on the site.`;
+
 function statusText(status: Originals['status']): string | null {
   const progress = status.total ? ` ${status.done ?? 0} of ${status.total}` : '';
   if (status.state === 'uploading') return `Uploading pictures and videos to the folder…${progress}`;
@@ -80,7 +86,7 @@ export function OriginalsSettings() {
         ? `GoonCave downloads ${files(change.download.files)} (${formatBytes(change.download.bytes)}) to this device.`
         : null
       : change.free.files > 0
-        ? `Up to ${files(change.free.files)} (${formatBytes(change.free.bytes)}) leave this device: booru favorites at once, other files once the folder has a copy. They stay in the library and download when you open them.`
+        ? `Up to ${files(change.free.files)} (${formatBytes(change.free.bytes)}) leave this device: booru favorites at once, other files once the folder has a copy. They stay in the library and download when you open them.${staying(change.staying.files)}`
         : null;
     if (message && !(await confirm(message, {
       title: keepAll ? 'Keep every file here?' : 'Stop keeping every file?',

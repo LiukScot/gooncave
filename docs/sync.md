@@ -180,10 +180,14 @@ opposite ways. Custom sites in its preferred list travel by address.
 - **Keep every file on this device** decides what the device keeps. It is on
   by default on desktop and off on iPhone.
   - On: the device downloads every original it lacks.
-  - Off: an original leaves the device once a copy exists elsewhere. A booru
-    favorite always has one: the booru. Any other file needs a copy in the
-    sync folder. A file opened in the last 24 hours stays, unless opening it
-    downloaded it: that original leaves when the detail view closes.
+  - Off: an original leaves the device once a copy exists elsewhere: in the
+    sync folder or, for a booru favorite, on its site. The site counts only if
+    a full favorites sync of the last 48 hours found the post in the account's
+    favorites with its file. A favorite whose post was deleted stays, and the
+    confirmation says how many do
+    ([ADR 0013](../adr/0013-keep-files-of-deleted-posts.md)). A file opened in
+    the last 24 hours stays, unless opening it downloaded it: that original
+    leaves when the detail view closes.
 - On iPhone the downloads of originals go on while the app is suspended or
   locked: the system downloads them and wakes the app to add each file. When
   the iPhone is full they stop with a message until a file fits again. A

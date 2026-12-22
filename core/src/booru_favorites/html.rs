@@ -10,6 +10,15 @@ pub(super) fn web(site: &Site, path: &str) -> Result<Url> {
 pub(super) fn selector(s: &str) -> Selector {
     Selector::parse(s).unwrap()
 }
+/// The first favorite of the page a Gelbooru page link opens. The address is in `href`, or in a
+/// script beside it.
+fn linked_page(link: &scraper::ElementRef) -> Option<usize> {
+    ["href", "onclick"].into_iter().find_map(|name| {
+        let (_, pid) = link.value().attr(name)?.split_once("pid=")?;
+        let end = pid.find(|c: char| !c.is_ascii_digit()).unwrap_or(pid.len());
+        pid[..end].parse().ok()
+    })
+}
 pub(crate) fn html_page(
     site: &Site,
     target: &Url,
@@ -99,10 +108,32 @@ pub(crate) fn html_page(
             next = Some(url);
         }
     }
+    let start: usize = target
+        .query_pairs()
+        .find(|(key, _)| key == "pid")
+        .and_then(|(_, value)| value.parse().ok())
+        .unwrap_or(0);
+    let links = selector("#paginator a");
+    let mut pages = doc.select(&links).peekable();
+    // Past the last page the list is empty and links only to the pages before it.
+    let past_end = start > 0 && pages.peek().is_some();
+    if !fa && pages.any(|link| linked_page(&link).is_some_and(|pid| pid > start)) {
+        let mut url = target.clone();
+        let kept: Vec<_> = target
+            .query_pairs()
+            .filter(|(key, _)| key != "pid")
+            .collect();
+        url.query_pairs_mut()
+            .clear()
+            .extend_pairs(kept)
+            .append_pair("pid", &(start + PAGE_SIZE).to_string());
+        next = Some(url);
+    }
     if ids.len() > PAGE_SIZE * 2 {
         return Err(remote("The favorites page exceeded the supported size."));
     }
-    if !fa && ids.is_empty() {
+    // A page whose posts were all deleted is empty too, and links to the next one.
+    if !fa && ids.is_empty() && next.is_none() && !past_end {
         let text = doc
             .root_element()
             .text()
