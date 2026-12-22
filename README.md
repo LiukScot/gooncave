@@ -1,103 +1,74 @@
-<div align="center">
+<p align="center">
+  <img src="docs/images/hero.png" alt="The GoonCave library on a computer and on a phone">
+</p>
 
 # GoonCave
 
-**Your favorites from every booru, in one place on your own devices.**
+[![Latest release](https://img.shields.io/github/v/release/LiukScot/gooncave)](https://github.com/LiukScot/gooncave/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/LiukScot/gooncave/total)](https://github.com/LiukScot/gooncave/releases)
+[![Stars](https://img.shields.io/github/stars/LiukScot/gooncave)](https://github.com/LiukScot/gooncave/stargazers)
+[![CI](https://github.com/LiukScot/gooncave/actions/workflows/ci.yml/badge.svg)](https://github.com/LiukScot/gooncave/actions/workflows/ci.yml)
+[![Licence: GPL-3.0](https://img.shields.io/github/license/LiukScot/gooncave)](LICENSE)
 
-Local-first media library with a booru-style interface, dual-way favorites sync, and a real tag database.
+GoonCave is one library for everything you favorite on e621, FurAffinity,
+any booru site, and soon Twitter and Bluesky too. It lives on your own
+devices and stays in step with every site.
 
-<!-- screenshot: drop a gallery screenshot here -->
-<!-- <img src="docs/screenshot.png" alt="GoonCave gallery view" width="800"> -->
+## What you get
 
-</div>
+- **Every site, one gallery.** Favorites from e621, e926, Danbooru, Gelbooru,
+  Rule34, FurAffinity and Szurubooru sites land in one library. Favorite a
+  picture in GoonCave and the site follows; favorite it on the site and
+  GoonCave follows.
+- **Yours, on your disk.** The files live on your device. There is no server
+  and no GoonCave account, and your site logins never leave the device.
+- **Search like on a booru.** `a b`, `~a ~b`, `-a`, `score:>5`, with
+  suggestions from your own tags. A tag also finds its aliases and everything
+  filed under it, whichever site the picture came from.
+- **Tags for files that have none.** A WD14 model tags a file with no source,
+  and the source finder looks for where it came from through Fluffle and
+  SauceNAO.
+- **Explore without leaving.** Search your sites from the same screen, follow
+  artists and get a feed of their posts, and hide the tags on your blacklist.
+  Pools open page by page, and a post shows its parents and children.
+- **Computer and phone.** Linux and iPhone, sharing one library through a
+  WebDAV folder you choose.
+- **Made to be tuned.** Light or dark, with your accent colour. Remap the
+  keyboard shortcuts, choose the quick button on each page, and act on many
+  pictures at once. There is also a history of what you have seen, an offline
+  mode, and an option that swaps a picture for a better copy when a site has
+  one.
 
----
+## Screenshots
 
-## Why GoonCave
-
-Your favorites are scattered across e621, Danbooru, Gelbooru and half a dozen other sites — each with its own account and its own tags. GoonCave pulls them onto your own disk and gives you one gallery, one search, one tag vocabulary.
-
-## Features
-
-### Library
-
-- Local-first: files live on your disk, browsed through a booru-style gallery
-- Duplicate check system
-- Auto-tagging: a WD14 model labels your files, so even files without a source can have tags
-- Parent/child posts: a file whose booru post has relatives is marked in the gallery, and the whole group shows as thumbnails in the detail view — in Explore too
-- Pools: a post that belongs to a comic or a set gets a prev/next navigator in the detail view, and the pool opens as its own page-by-page view (e621 and Danbooru)
-
-### Sync
-
-- Add your own booru sites
-- Dual-way favorites sync
-- Tag fetch and source matching across every configured site
-- Source finder: automatic scans via the Fluffle and SauceNAO APIs discover where your files came from
-- Follow your favorite artists and get a feed composed of only their posts
-
-### Search
-
-- Booru syntax: `a b` requires both, `~a ~b` matches either, `-a` excludes, `score:>5` filters on votes, etc.
-- Tag autocomplete from your own library as you type
-- Tag database imported weekly from the public e621 export and the Danbooru API: `1girls`, `2girls` and `female` all find the same files, a broad tag also finds everything under it, and tags a site handed over uncategorised are filed under artist, character, species and the rest
-- Tag blacklist (Settings → Blacklist): paste a list of tags to hide, and pick whether it applies to Explore, the gallery, or both
-
-### Controls
-
-- Remappable keyboard shortcuts (Settings → Shortcuts)
-- Fullscreen: mouse wheel or pinch to zoom, two fingers or a drag to pan, double-click to reset
+<p align="center">
+  <img src="docs/images/explore.png" alt="Explore: one grid of posts from three sites, with the panel that picks the sites, the order and the tags">
+</p>
+<p align="center">
+  <img src="docs/images/sources.png" alt="A file with no tags and no source, and the same file after GoonCave found its post: tags by category and the source site">
+</p>
+<p align="center">
+  <img src="docs/images/subscriptions.png" alt="Subscriptions: the artists you follow and a feed of their new posts grouped by day">
+</p>
 
 ## Download
 
-Download GoonCave from the
-[latest release](https://github.com/LiukScot/gooncave/releases/latest).
+From the [latest release](https://github.com/LiukScot/gooncave/releases/latest):
 
-## Development
+- **Linux.** Download `GoonCave-linux-x86_64.flatpak` and open it, or run
+  `flatpak install --user GoonCave-linux-x86_64.flatpak`. Updates arrive with
+  your other Flatpak apps.
+- **iPhone.** Download `GoonCave-iphone.ipa`, then sign and install it with a
+  sideloading tool.
 
-You need [Node.js](https://nodejs.org/) 24, [Rust](https://www.rust-lang.org/tools/install)
-(the repository picks its toolchain) and [FFmpeg](https://ffmpeg.org/download.html),
-with `ffmpeg` and `ffprobe` on your `PATH`.
+## Learn more
 
-**In the browser**
+- [Development](docs/development.md): building, running and the checks.
+- [Features](docs/feature-inventory.md): every screen and setting.
+- [Sync](docs/sync.md): sharing the library between your devices.
+- [iPhone app](ios/README.md): how it is built and installed.
+- [Product](PRODUCT.md): what is built and why.
 
-```bash
-npm ci
-npm ci --prefix frontend
-npm run dev
-```
+## Licence
 
-Open `http://127.0.0.1:4100`. Put pictures and videos in `storage/library/`;
-the database is in `storage/core/`. Restart the command after frontend changes.
-
-**In the desktop window**
-
-```bash
-npm ci --prefix desktop/electron
-npm run desktop
-```
-
-The window keeps its own database and library in the app's data folder.
-
-The first Linux x86-64 build downloads Microsoft's ONNX Runtime (157.2 MB),
-used for WD14 tagging, and checks its SHA-256.
-
-**Checks**
-
-```bash
-cargo test --locked -p gooncave-core
-cargo clippy --locked -p gooncave-core -p gooncave-desktop --all-targets -- -D warnings
-npm --prefix frontend test
-npm run test:e2e
-npm run test:speed # screens against their standards, see docs/speed-standards.md
-npm run test:speed-tools
-npm run speed:compare -- origin/main # this checkout against another commit
-npm run test:desktop # needs the desktop window installed
-```
-
-[What the tests cover](docs/testing.md) lists each suite and the checks to make
-by hand. Enable the pre-commit hook with `npm run prepare`. New features go into
-`core/`: see [core architecture, API and verification](docs/core.md).
-
-## License
-
-GoonCave is free software: you can redistribute it and modify it under the terms of the GNU General Public License, version 3 or, at your option, any later version. See [LICENSE](LICENSE).
+[GPL-3.0-or-later](LICENSE).

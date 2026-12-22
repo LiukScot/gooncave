@@ -55,7 +55,8 @@ GoonCave pulls a person's favourites from every booru onto their own disk and gi
 - Feature list: `README.md`; features the core must cover: `docs/feature-inventory.md`.
 - Platforms and sync: `adr/0004-flatpak-desktop-and-device-sync.md`, `docs/sync.md`.
 - iOS direction: `ios/README.md`, `ios/roadmap.md`.
-- No screenshots, testimonials, user counts or press exist in the repository. Do not invent them.
+- Screenshots: `docs/images/`, taken from the app with safe-for-work posts of e926 and Safebooru.
+- No testimonials, user counts or press exist in the repository. Do not invent them.
 
 ## Product Principles
 
