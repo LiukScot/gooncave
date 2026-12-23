@@ -8,7 +8,7 @@ import { Switch } from '@/components/ui/switch';
 import { queryKeys } from '@/lib/query-keys';
 import { useErrorToast } from '@/lib/useErrorToast';
 
-const NEW_ISSUE = 'https://github.com/LiukScot/gooncave/issues/new';
+const NEW_ISSUE = 'https://github.com/lu-scot/gooncave/issues/new';
 // GitHub refuses addresses of about 8 KB; this leaves room for the note on removed lines.
 const MAX_ADDRESS_LENGTH = 7500;
 const DESCRIPTION_HINT = 'What you did, what you expected and what you saw.';

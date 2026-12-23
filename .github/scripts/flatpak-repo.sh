@@ -28,7 +28,7 @@ cat > "$site/gooncave.flatpakrepo" <<EOF
 [Flatpak Repo]
 Title=GoonCave
 Url=$url/repo/
-Homepage=https://github.com/LiukScot/gooncave
+Homepage=https://github.com/lu-scot/gooncave
 DefaultBranch=master
 GPGKey=$public_key
 EOF

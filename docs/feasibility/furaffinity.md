@@ -1,14 +1,14 @@
 # FurAffinity integration — feasibility report
 
-> **Issue:** [#7](https://github.com/LiukScot/gooncave/issues/7) (closed) — _Verificare possibile implementazione di furaffinity in sync fav, tags, download etc_
+> **Issue:** [#7](https://github.com/lu-scot/gooncave/issues/7) (closed) — _Verificare possibile implementazione di furaffinity in sync fav, tags, download etc_
 >
-> **Follow-ups:** engine implementation in [#295](https://github.com/LiukScot/gooncave/issues/295); the artist-vs-tag question this raised for subscriptions in [#293](https://github.com/LiukScot/gooncave/issues/293).
+> **Follow-ups:** engine implementation in [#295](https://github.com/lu-scot/gooncave/issues/295); the artist-vs-tag question this raised for subscriptions in [#293](https://github.com/lu-scot/gooncave/issues/293).
 >
 > **Status:** ✅ **FEASIBLE** — spike executed 2026-08-30 against a real account. Cloudflare passed, cookies authenticated, favorites, tags, downloads and favorite-state all confirmed. Recommended path: **strategy A** (§5). Coverage is good but partial — see "Coverage" in §3 for what was never exercised.
 >
 > **Revision note (2026-08):** this report was rewritten against the current engine-registry architecture (`backend/src/lib/booruEngines/`). The original version predated that refactor and referenced code that no longer exists (`dataStore.ts`, `resolveE621Auth`, the `syncProvider()` switch).
 >
-> **Historical (2026-10-17):** the TypeScript backend this report describes was removed in [#563](https://github.com/LiukScot/gooncave/pull/563) and replaced by the Rust core ([ADR 0003](../../adr/0003-local-first-without-server.md)). Names such as `BooruEngineModule`, `fetchPostTags`, `searchPosts`, `extractIdFromUrl`, `engineEnum` and `safeFetch`, and every `backend/src/…` path, refer to [the backend at its last commit](https://github.com/LiukScot/gooncave/tree/98eb632157b904533984f1a7d3dd4555567076e1/backend/src); `spikes/furaffinity/probe.ts` is in the same tree. FurAffinity support today lives in `core/src/booru_engines.rs` (requests and post URLs), `core/src/booru_favorites/` (favorites read from HTML and favorite writes), `core/src/subscription_remote.rs` (the watchlist) and `core/src/booru_http/` (transport, retries and the private-address guard). Unlike the spike's finding in §2, FurAffinity's pages now require a real browser engine: the app signs in and fetches them through `core/src/browser.rs`.
+> **Historical (2026-10-17):** the TypeScript backend this report describes was removed in [#563](https://github.com/lu-scot/gooncave/pull/563) and replaced by the Rust core ([ADR 0003](../../adr/0003-local-first-without-server.md)). Names such as `BooruEngineModule`, `fetchPostTags`, `searchPosts`, `extractIdFromUrl`, `engineEnum` and `safeFetch`, and every `backend/src/…` path, refer to [the backend at its last commit](https://github.com/lu-scot/gooncave/tree/98eb632157b904533984f1a7d3dd4555567076e1/backend/src); `spikes/furaffinity/probe.ts` is in the same tree. FurAffinity support today lives in `core/src/booru_engines.rs` (requests and post URLs), `core/src/booru_favorites/` (favorites read from HTML and favorite writes), `core/src/subscription_remote.rs` (the watchlist) and `core/src/booru_http/` (transport, retries and the private-address guard). Unlike the spike's finding in §2, FurAffinity's pages now require a real browser engine: the app signs in and fetches them through `core/src/browser.rs`.
 
 ## 1. Executive summary
 
@@ -490,7 +490,7 @@ Scope for the follow-up implementation issue:
 
 Subscriptions (§4.5) are tracked separately in #293 — they are a different feature that FA happens to serve well, not part of the engine's v1.
 
-That issue is **[#295](https://github.com/LiukScot/gooncave/issues/295)**, and #7 is closed against it.
+That issue is **[#295](https://github.com/lu-scot/gooncave/issues/295)**, and #7 is closed against it.
 
 > **Caveat on sample size:** the empirical results come from one account, one theme, 7 requests, on 2026-08-30. They prove scraping works _today_, not that it is stable. Cloudflare posture and FA markup can change without notice; treat the engine as maintenance-bearing code, not fire-and-forget.
 

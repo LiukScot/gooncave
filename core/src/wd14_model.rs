@@ -67,7 +67,7 @@ pub(crate) const ARTIFACTS: &[Artifact] = &[
         size: 617,
         sha256: "4e0692930895495db79261e6d7c1cadca4f63b5d799ed27c33d0caaa28f9a930",
         url: Some(
-            "https://github.com/LiukScot/gooncave/releases/download/wd14-coreml-3/Manifest.json",
+            "https://github.com/lu-scot/gooncave/releases/download/wd14-coreml-3/Manifest.json",
         ),
     },
     Artifact {
@@ -75,16 +75,14 @@ pub(crate) const ARTIFACTS: &[Artifact] = &[
         size: 676_187,
         sha256: "f0ad8f1c48b2454f1e7df3c8a8c3c46db9d252bfdbc95365be0c134ea834a4ac",
         url: Some(
-            "https://github.com/LiukScot/gooncave/releases/download/wd14-coreml-3/model.mlmodel",
+            "https://github.com/lu-scot/gooncave/releases/download/wd14-coreml-3/model.mlmodel",
         ),
     },
     Artifact {
         path: "WD14.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
         size: 388_035_884,
         sha256: "ea00637852b31562446d002b2322bcda6f9245c712a8d4411fee8b7518d406c4",
-        url: Some(
-            "https://github.com/LiukScot/gooncave/releases/download/wd14-coreml-3/weight.bin",
-        ),
+        url: Some("https://github.com/lu-scot/gooncave/releases/download/wd14-coreml-3/weight.bin"),
     },
     VOCABULARY,
 ];

@@ -8,7 +8,7 @@ iPhone run the shared Rust core without a server
 
 | Platform | Release file | Status |
 | --- | --- | --- |
-| Desktop | none: the [Flatpak repository](https://liukscot.github.io/gooncave/) | Linux supported; Windows installer planned |
+| Desktop | none: the [Flatpak repository](https://lu-scot.github.io/gooncave/) | Linux supported; Windows installer planned |
 | iPhone | `GoonCave-iphone.ipa` | Unsigned IPA; the owner signs it with KravaSign |
 | Android | None | No release target is approved |
 
@@ -118,7 +118,7 @@ reporting the draft ready, as [AGENTS.md](../AGENTS.md) describes.
 Test the IPA and the Flatpak attached to the draft before publishing. Only the
 owner publishes. Publishing starts the `Flatpak repository` workflow: it puts
 the release's Flatpak into a signed Flatpak repository on GitHub Pages
-(`https://liukscot.github.io/gooncave/`), from which installed desktop copies
+(`https://lu-scot.github.io/gooncave/`), from which installed desktop copies
 update. The repository holds only the latest published release. To publish it
 again, run `gh workflow run flatpak-repo.yml --ref main`.
 
@@ -145,7 +145,7 @@ shows the remote with `no-gpg-verify`. Turn the checks back on with the
 repository key:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/LiukScot/gooncave/main/desktop/flatpak/gooncave-repo.gpg -o /tmp/gooncave-repo.gpg && flatpak remote-modify --gpg-verify --gpg-import=/tmp/gooncave-repo.gpg desktop-origin && flatpak update app.gooncave.desktop
+curl -fL https://raw.githubusercontent.com/lu-scot/gooncave/main/desktop/flatpak/gooncave-repo.gpg -o /tmp/gooncave-repo.gpg && flatpak remote-modify --gpg-verify --gpg-import=/tmp/gooncave-repo.gpg desktop-origin && flatpak update app.gooncave.desktop
 ```
 
 To reject a draft, the owner deletes the draft and its `v<version>`

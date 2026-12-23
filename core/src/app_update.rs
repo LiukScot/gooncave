@@ -11,8 +11,8 @@ use crate::{
     Error, Result,
 };
 
-const LATEST: &str = "https://api.github.com/repos/LiukScot/gooncave/releases/latest";
-const RELEASES: &str = "https://github.com/LiukScot/gooncave/releases";
+const LATEST: &str = "https://api.github.com/repos/lu-scot/gooncave/releases/latest";
+const RELEASES: &str = "https://github.com/lu-scot/gooncave/releases";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn routes() -> Router<Database> {

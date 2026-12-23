@@ -141,7 +141,7 @@ async fn refresh(db: &Database, sources: &Sources<'_>) -> Result<()> {
     db.call(|c| {let tx=c.transaction()?;set_meta(&tx,"state","running")?;
         tx.execute(&format!("INSERT INTO tag_db_meta (key,value) VALUES ('attempted_at',{NOW}) ON CONFLICT(key) DO UPDATE SET value=excluded.value"),[])?;tx.commit()?;Ok(())}).await?;
     let client = Client::builder()
-        .user_agent("GoonCave/0.0 (https://github.com/LiukScot/gooncave)")
+        .user_agent("GoonCave/0.0 (https://github.com/lu-scot/gooncave)")
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(120))
         .redirect(reqwest::redirect::Policy::none())
