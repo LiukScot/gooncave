@@ -16,17 +16,12 @@ Delete this file in the change that completes the last step.
 
 ## Steps
 
-1. Merge the pull request that replaces the old name on `main`, then merge
-   `main` into this branch.
-2. In this branch, replace the old name in
-   `frontend/src/features/settings/SyncSettings.tsx` (`RELEASES`). That line
-   does not exist on `main`. Check with `git grep -i liukscot`.
-3. Build a new release. The workflows take the address from the repository
-   owner, so the new `.flatpak` and the published repository get the right one.
-4. Put the notice below at the top of the release notes.
-5. After the owner publishes, check that
-   `https://lu-scot.github.io/gooncave/gooncave.flatpakrepo` contains the new
-   address.
+The links on `main` and in this branch already use the new name, and the
+website was published again from `main`.
+
+1. Build a new release. The workflow takes the address from the repository
+   owner, so the new `.flatpak` gets the right one.
+2. Put the notice below at the top of the release notes.
 
 ## Notice for the release notes
 

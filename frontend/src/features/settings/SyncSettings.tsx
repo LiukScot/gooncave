@@ -101,7 +101,7 @@ export function SyncSettings() {
 
 type Choice = 'choose' | 'webdav';
 
-const RELEASES = 'https://github.com/LiukScot/gooncave/releases/latest';
+const RELEASES = 'https://github.com/lu-scot/gooncave/releases/latest';
 
 const syncedAt = (iso: string) => {
   const date = new Date(iso);
