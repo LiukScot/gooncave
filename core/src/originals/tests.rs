@@ -237,13 +237,17 @@ async fn count(device: &Device, query: &str) -> String {
     device.value(query).await.unwrap_or_default()
 }
 
+/// Every record in the folder: the full file and the changes beside it.
 fn folder_snapshot(dav: &crate::sync::tests::Dav) -> String {
     use std::io::Read;
-    let (bytes, _) = dav.files()["/dav/GoonCave/library.json.gz"].clone();
     let mut text = String::new();
-    flate2::read::GzDecoder::new(bytes.as_slice())
-        .read_to_string(&mut text)
-        .unwrap();
+    for (path, (bytes, _)) in dav.files() {
+        if path.ends_with("/library.json.gz") || path.contains("/changes-") {
+            flate2::read::GzDecoder::new(bytes.as_slice())
+                .read_to_string(&mut text)
+                .unwrap();
+        }
+    }
     text
 }
 

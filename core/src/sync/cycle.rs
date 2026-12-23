@@ -1,4 +1,5 @@
-//! One sync cycle: stamp local changes, merge the folder's snapshot, back it up and prune old backups.
+//! One sync cycle: stamp local changes, merge what is new in the folder, send what it lacks, and
+//! back it up once a day.
 
 use super::*;
 
@@ -18,7 +19,7 @@ where
     .await
 }
 
-/// Records written at once from a folder's snapshot. Every screen waits during a write.
+/// Records written at once from a folder. Every screen waits during a write.
 const WRITE_BATCH: usize = 2_000;
 
 /// Marks the waiting records that say what this device already has as applied, all in one
@@ -55,7 +56,7 @@ pub(super) async fn mark_equal_applied(db: &Database) -> Result<()> {
 }
 
 /// Stamps the kinds whose tables were written since the last stamp.
-pub(super) async fn stamp_dirty(db: &Database, at: String) -> Result<bool> {
+pub(super) async fn stamp_dirty(db: &Database, at: String) -> Result<()> {
     let job = db.sync.clone();
     let dirty = db.call(move |_| Ok(job.take_dirty())).await?;
     let result = async {
@@ -69,13 +70,20 @@ pub(super) async fn stamp_dirty(db: &Database, at: String) -> Result<bool> {
     result
 }
 
-/// What the folder holds now, when this device knows what it held and owes it nothing.
-async fn look(job: &Job, folder: &Folder, place: &str) -> Result<Option<Fetched>> {
-    let known = job.known_etag(place);
-    if known.is_none() || job.pending_upload.load(Ordering::Relaxed) {
+/// What is new in the folder, when this device knows what it held and owes it nothing.
+async fn look(db: &Database, folder: &Folder, place: &str) -> Result<Option<News>> {
+    if db.sync.pending_upload.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    folder.get(SNAPSHOT, known.as_deref()).await.map(Some)
+    let Some(known) = folder_state(db, place).await? else {
+        return Ok(None);
+    };
+    let news = read_folder(folder, Some(known.clone())).await?;
+    // A note can move the state although nothing is new.
+    if news.is_empty() && news.state != known {
+        save_folder_state(db, place, &news.state, false).await?;
+    }
+    Ok(Some(news))
 }
 
 /// Returns whether it did more than find the folder unchanged.
@@ -87,42 +95,38 @@ pub(super) async fn cycle(
 ) -> Result<bool> {
     let job = &db.sync;
     let mut early = match trigger {
-        Trigger::Check => look(job, folder, place).await?,
+        Trigger::Check => look(db, folder, place).await?,
         _ => None,
     };
-    if matches!(early, Some(Fetched::Unchanged)) {
+    if early.as_ref().is_some_and(News::is_empty) {
         // Local changes stay counted and keep their own pace.
         return Ok(false);
     }
     job.changed.store(false, Ordering::Relaxed);
-    let fresh = never_applied(db).await?;
-    if fresh {
+    let mut first = never_applied(db).await?;
+    if first {
         // Nothing stored to compare with: every kind has to be stamped, and the folder read.
         job.mark_all_dirty();
-        job.set_in_step(place, None);
-    } else if stamp_dirty(db, now()).await? {
+        forget_folder_state(db).await?;
+        early = None;
+    } else {
         // A device joining a folder takes the folder's version of shared records first; stamping
         // first would make every local record newer than the folder's.
-        job.pending_upload.store(true, Ordering::Relaxed);
+        stamp_dirty(db, now()).await?;
     }
     apply_pending_in_steps(db).await?;
-    if trigger == Trigger::Change && !job.pending_upload.load(Ordering::Relaxed) {
+    let owes = owes(db).await?;
+    job.pending_upload.store(owes, Ordering::Relaxed);
+    if matches!(trigger, Trigger::Change | Trigger::Leave) && !owes {
         return Ok(true);
     }
-    let mut first = fresh;
     for _ in 0..ATTEMPTS {
         let started = Instant::now();
-        let known = job.known_etag(place);
-        let fetched = match early.take() {
-            Some(fetched) => fetched,
-            None => folder.get(SNAPSHOT, known.as_deref()).await?,
+        let news = match early.take() {
+            Some(news) => news,
+            None => read_folder(folder, folder_state(db, place).await?).await?,
         };
-        let (mut behind, absent, etag) = match fetched {
-            // The folder still holds exactly the records this device had then; only the
-            // changes stamped since are new.
-            Fetched::Unchanged => (job.pending_upload.load(Ordering::Relaxed), false, known),
-            fetched => merge_snapshot(db, folder, fetched).await?,
-        };
+        let merged = merge_news(db, folder, place, news).await?;
         let read = started.elapsed();
         if first {
             mark_equal_applied(db).await?;
@@ -135,36 +139,14 @@ pub(super) async fn cycle(
                 (started.elapsed() - read).as_secs_f32()
             );
         }
-        if first {
-            first = false;
-            behind |= stamp_dirty(db, now()).await?;
+        if std::mem::take(&mut first) {
+            stamp_dirty(db, now()).await?;
         }
-        behind |= absent;
-        if !behind {
+        if send(db, folder, place, merged, trigger).await? {
             job.pending_upload.store(false, Ordering::Relaxed);
-            job.set_in_step(place, etag);
-            backup(db, folder, None).await?;
             return Ok(true);
         }
-        let body = db.sync_read(snapshot).await?;
-        let condition = match &etag {
-            _ if absent => Condition::Absent,
-            Some(etag) => Condition::Matches(etag),
-            // A server without ETags cannot detect a concurrent write; the next merge repairs it.
-            None => Condition::Any,
-        };
-        match folder
-            .put(SNAPSHOT, temporary(), body.clone(), condition)
-            .await?
-        {
-            Put::Written(etag) => {
-                job.pending_upload.store(false, Ordering::Relaxed);
-                job.set_in_step(place, etag);
-                backup(db, folder, Some(body)).await?;
-                return Ok(true);
-            }
-            Put::Stale => job.set_in_step(place, None),
-        }
+        forget_folder_state(db).await?;
     }
     Err(Error::Remote(
         "Another device kept changing the sync folder. GoonCave will try again shortly.".into(),
@@ -172,7 +154,7 @@ pub(super) async fn cycle(
 }
 
 /// Whether this device has never applied a record, as on its first cycle with a folder.
-pub(super) async fn never_applied(db: &Database) -> Result<bool> {
+async fn never_applied(db: &Database) -> Result<bool> {
     db.call(|c| {
         Ok(c.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM sync_records WHERE applied = 1)",
@@ -183,59 +165,173 @@ pub(super) async fn never_applied(db: &Database) -> Result<bool> {
     .await
 }
 
-/// Stores the records of the folder's snapshot that are newer than this device's. Returns
-/// whether the folder lacks records of this device, whether it has no snapshot, and its ETag.
-/// Several versions, left by uploads at the same moment, are all merged, and the folder then
-/// needs one that holds them together.
-pub(super) async fn merge_snapshot(
-    db: &Database,
-    folder: &Folder,
-    fetched: Fetched,
-) -> Result<(bool, bool, Option<String>)> {
-    let absent = matches!(fetched, Fetched::Missing);
-    let (versions, etag) = match fetched {
-        Fetched::Found(versions, etag) => (versions.into_iter().map(Some).collect(), etag),
-        _ => (vec![None], None),
-    };
-    let mut behind = versions.len() > 1;
-    for bytes in versions {
-        behind |= merge_version(db, folder, bytes, etag.as_deref()).await?;
-    }
-    Ok((behind, absent, etag))
+/// Whether the folder lacks records this device noted.
+async fn owes(db: &Database) -> Result<bool> {
+    db.call(|c| Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sync_unsent)", [], |r| r.get(0))?))
+        .await
 }
 
-/// Merges one version of the snapshot, `None` for a folder without one. Returns whether it
-/// lacks records of this device.
-async fn merge_version(
+/// The folder after this device merged what it held.
+pub(super) struct Merged {
+    pub(super) state: FolderState,
+    /// The folder has no snapshot.
+    absent: bool,
+    /// It needs a new snapshot now: it has none, a damaged one, or several left by uploads at the
+    /// same moment.
+    broken: bool,
+}
+
+/// Sends what the folder lacks: in a small file, or in a new snapshot when that is due. Returns
+/// `false` when another device replaced the snapshot first and the folder has to be read again.
+async fn send(
     db: &Database,
     folder: &Folder,
-    bytes: Option<Vec<u8>>,
-    etag: Option<&str>,
+    place: &str,
+    merged: Merged,
+    trigger: Trigger,
 ) -> Result<bool> {
-    let received = bytes.as_ref().map_or(0, Vec::len);
-    let read = db
-        .sync_read(move |c| newer_than_stored(c, bytes.as_deref()))
-        .await?;
-    let (newer, behind) = match read {
-        Ok(read) => read,
-        // What cannot be read is lost either way: take the latest readable backup,
-        // then replace the damaged file with everything this device holds.
-        Err(Unreadable::Damaged) => {
-            eprintln!("The sync file is damaged; rebuilding it from the latest backup.");
-            eprintln!(
-                "[developer] The damaged sync file had {received} bytes and ETag {}",
-                etag.unwrap_or("none")
-            );
-            (latest_backup(db, folder).await?, true)
+    let Merged {
+        mut state,
+        absent,
+        broken,
+    } = merged;
+    let mut whole = broken;
+    if !whole {
+        match db.sync_read(unsent).await? {
+            Unsent::Nothing => {}
+            Unsent::TooMany => whole = true,
+            Unsent::Changes(body) => {
+                put_changes(folder, &mut state, body).await?;
+                save_folder_state(db, place, &state, true).await?;
+            }
         }
-        Err(Unreadable::Newer) => return Err(newer_format()),
+    }
+    let leaving = trigger == Trigger::Leave;
+    // The changes are safe in the folder: folding them can wait for a network without a price.
+    let fold = !whole && !leaving && crate::best_quality::on_unmetered() && state.fold_due();
+    let mut body = None;
+    if whole || fold {
+        body = write_snapshot(db, folder, place, state, absent, fold).await?;
+        if body.is_none() {
+            return Ok(false);
+        }
+    }
+    if !leaving {
+        backup(db, folder, body).await?;
+    }
+    Ok(true)
+}
+
+/// Writes every record as the new snapshot and clears away the files it holds. Returns it, or
+/// `None` when another device replaced the snapshot first. `fold` says it holds nothing the
+/// folder did not.
+async fn write_snapshot(
+    db: &Database,
+    folder: &Folder,
+    place: &str,
+    old: FolderState,
+    absent: bool,
+    fold: bool,
+) -> Result<Option<Vec<u8>>> {
+    let body = db.sync_read(snapshot).await?;
+    let condition = match &old.etag {
+        _ if absent => Condition::Absent,
+        Some(etag) => Condition::Matches(etag),
+        // A server without ETags cannot detect a concurrent write; the next merge repairs it.
+        None => Condition::Any,
     };
+    let Put::Written(etag) = folder
+        .put(SNAPSHOT, temporary(), body.clone(), condition)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let mut new = FolderState {
+        etag,
+        ..FolderState::default()
+    };
+    save_folder_state(db, place, &new, true).await?;
+    clear_folded(folder, &old, &mut new, fold).await;
+    save_folder_state(db, place, &new, false).await?;
+    Ok(Some(body))
+}
+
+/// Stores the records of the folder that are newer than this device's, and notes the ones the
+/// folder lacks. Several versions of the snapshot are all merged.
+pub(super) async fn merge_news(
+    db: &Database,
+    folder: &Folder,
+    place: &str,
+    news: News,
+) -> Result<Merged> {
+    let News {
+        snapshots,
+        changes,
+        state,
+    } = news;
+    let whole = snapshots.is_some();
+    let mut files = snapshots.unwrap_or_default();
+    let versions = files.len();
+    files.extend(changes);
+    let files = Arc::new(files);
+    let read = || {
+        let files = files.clone();
+        db.sync_read(move |c| match whole {
+            true => compare_folder(c, &files),
+            false => compare_files(c, &files),
+        })
+    };
+    let mut broken = whole && versions != 1;
+    if !files.is_empty() {
+        let mut incoming = read().await?;
+        for index in &incoming.damaged {
+            eprintln!(
+                "[developer] A damaged sync file had {} bytes; the folder's version is {}",
+                files[*index].len(),
+                state.etag.as_deref().unwrap_or("none")
+            );
+        }
+        // What cannot be read is lost either way: take the latest readable backup, then replace
+        // the damaged file with everything this device holds. The device that wrote damaged
+        // changes sends them again, because its upload failed.
+        if incoming.damaged.iter().any(|index| *index < versions) {
+            eprintln!("The sync file is damaged; rebuilding it from the latest backup.");
+            broken = true;
+            save_batches(db, latest_backup(db, folder).await?).await?;
+            // The backup can be older than the changes beside the damaged file.
+            incoming = read().await?;
+        }
+        save_batches(db, incoming.newer).await?;
+        if !broken && !incoming.lacking.is_empty() {
+            write_call(db, move |c| {
+                let tx = c.transaction()?;
+                for id in &incoming.lacking {
+                    owe(&tx, id)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        }
+    }
+    // Last, so a cycle that stops before reads the same files again.
+    if !broken {
+        save_folder_state(db, place, &state, false).await?;
+    }
+    Ok(Merged {
+        state,
+        absent: whole && versions == 0,
+        broken,
+    })
+}
+
+async fn save_batches(db: &Database, newer: Vec<Remote>) -> Result<()> {
     let mut newer = newer.into_iter().peekable();
     while newer.peek().is_some() {
         let batch = newer.by_ref().take(WRITE_BATCH).collect();
         write_call(db, move |c| save_newer(c, batch)).await?;
     }
-    Ok(behind)
+    Ok(())
 }
 
 pub(super) fn newer_format() -> Error {
@@ -259,16 +355,11 @@ pub(super) async fn latest_backup(db: &Database, folder: &Folder) -> Result<Vec<
         let Some(bytes) = versions.pop() else {
             continue;
         };
-        match db
-            .sync_read(move |c| newer_than_stored(c, Some(&bytes)))
-            .await?
-        {
-            Ok((newer, _)) => return Ok(newer),
-            Err(Unreadable::Damaged) => {
-                eprintln!("Sync backup {name} is damaged too; trying an older one.")
-            }
-            Err(Unreadable::Newer) => return Err(newer_format()),
+        let incoming = db.sync_read(move |c| compare_files(c, &[bytes])).await?;
+        if incoming.damaged.is_empty() {
+            return Ok(incoming.newer);
         }
+        eprintln!("Sync backup {name} is damaged too; trying an older one.");
     }
     Ok(Vec::new())
 }

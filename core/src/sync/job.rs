@@ -39,13 +39,10 @@ pub(crate) struct Job {
     pub(super) last_read: AtomicU64,
     /// Set while a cycle applies remote records, so its own writes do not count as changes.
     pub(super) applying: AtomicBool,
-    /// Local changes were stamped but not uploaded yet.
+    /// What the last cycle found in `sync_unsent`: stamped changes not uploaded yet.
     pub(super) pending_upload: AtomicBool,
     /// It starts full so the first stamp compares all.
     pub(super) dirty: Mutex<Dirty>,
-    /// A folder (address and user) and the ETag of its snapshot when that held exactly this
-    /// device's records, so an unchanged snapshot is not downloaded and merged again.
-    pub(super) in_step: Mutex<Option<(String, String)>>,
     pub(crate) wake: tokio::sync::Notify,
     /// Held by a cycle, by connecting or disconnecting a folder and by the manual imports, so a
     /// cycle never overwrites imported records between its read of the folder and its save.
@@ -74,7 +71,6 @@ impl Default for Job {
             applying: AtomicBool::new(false),
             pending_upload: AtomicBool::new(false),
             dirty: Mutex::new(Dirty::all()),
-            in_step: Mutex::new(None),
             wake: tokio::sync::Notify::new(),
             running: tokio::sync::Mutex::new(()),
             stop: tokio::sync::watch::Sender::new(()),
@@ -145,20 +141,6 @@ impl Job {
             &mut *self.dirty.lock().unwrap_or_else(|p| p.into_inner()),
             Dirty::none(),
         )
-    }
-
-    pub(super) fn known_etag(&self, place: &str) -> Option<String> {
-        self.in_step
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .filter(|(at, _)| at == place)
-            .map(|(_, etag)| etag.clone())
-    }
-
-    pub(super) fn set_in_step(&self, place: &str, etag: Option<String>) {
-        *self.in_step.lock().unwrap_or_else(|p| p.into_inner()) =
-            etag.map(|etag| (place.to_owned(), etag));
     }
 
     pub(super) fn mark_all_dirty(&self) {

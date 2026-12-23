@@ -8,8 +8,6 @@ use super::*;
 /// the folder hold. Deletion markers are dropped: an import adds and updates, and never deletes.
 /// Records of files this device lacks wait for them.
 pub(crate) fn import_backup(c: &mut Connection, job: &Job, bytes: &[u8]) -> Result<Value> {
-    // The folder lacks these records now, so its snapshot must be read and merged again.
-    job.set_in_step("", None);
     let at = now();
     let staged = (|| {
         let tx = c
@@ -37,8 +35,6 @@ pub(crate) fn import_backup(c: &mut Connection, job: &Job, bytes: &[u8]) -> Resu
 
 /// Takes records brought in by hand as changes made now, like [`import_backup`].
 pub(crate) fn take(c: &mut Connection, job: &Job, records: Records) -> Result<Value> {
-    // The folder lacks these records now, so its snapshot must be read and merged again.
-    job.set_in_step("", None);
     let at = now();
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(STAGE)?;

@@ -354,10 +354,8 @@ async fn devices_that_upload_together_end_with_each_others_changes() {
     );
     google.join(&a).await;
     google.join(&b).await;
-    a.sync(Trigger::Full).await;
-    b.sync(Trigger::Full).await;
 
-    // A second version beside the first is what two uploads at once leave.
+    // Two devices joining an empty folder at once each leave a sync file.
     a.sql(&vote(1, "a.png")).await;
     b.sql(&vote(-1, "b.png")).await;
     let before = google.store().files.clone();

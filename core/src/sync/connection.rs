@@ -103,6 +103,9 @@ pub(super) async fn save_connection(db: &Database, saved: Option<&Saved>) -> Res
             if moved {
                 tx.execute("DELETE FROM sync_records WHERE applied = 1", [])?;
                 tx.execute("DELETE FROM sync_folder_originals", [])?;
+                // The next cycle reads the new folder whole and finds what it lacks.
+                tx.execute("DELETE FROM sync_folder_state", [])?;
+                tx.execute("DELETE FROM sync_unsent", [])?;
                 tx.execute(
                     "DELETE FROM user_settings WHERE user_id = ?1 AND key = ?2",
                     params![OWNER_ID, BACKUP_KEY],

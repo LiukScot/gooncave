@@ -46,8 +46,8 @@ Accepted on 2026-12-22. Completes the "later Google Drive" of
 - **Ask, do not listen.** The open app asks the folder every 2 minutes whether
   the sync file changed, with one small request. Before, a device read the
   folder only at its start, so an app left open never showed what another device
-  did. On mobile data the iPhone asks every 10 minutes, because each change
-  downloads the whole file.
+  did. On mobile data the iPhone asks every 10 minutes. Changes travel as small
+  files ([ADR 0014](0014-sync-changes-as-small-files.md)).
 - **Limits.** 5 minutes for the sign-in. A token is renewed 5 minutes before it
   ends. A busy Google is asked again after 1, 2 and 4 seconds, then by the
   sync's own retry every minute.

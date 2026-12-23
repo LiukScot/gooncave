@@ -1,5 +1,6 @@
-//! Sync through a WebDAV folder or Google Drive. The folder holds one snapshot of every shared record with the
-//! time of its last change; each device merges it into its own database, newest change winning.
+//! Sync through a WebDAV folder or Google Drive. The folder holds a snapshot of every shared record with the
+//! time of its last change, and small files with the changes made since; each device merges them into
+//! its own database, newest change winning.
 //!
 //! Change times and deletion markers live in `sync_records`, not in the shared tables: a cycle
 //! exports the shared records, compares them with the last known state and stamps what changed.
@@ -40,10 +41,11 @@ use {snapshot::*, state::*};
 
 mod cycle;
 mod device;
+mod folder;
 mod google_drive;
 mod job;
 mod pending;
-use {cycle::*, pending::*};
+use {cycle::*, folder::*, pending::*};
 pub(crate) use {device::*, job::*};
 
 const SNAPSHOT: &str = "GoonCave/library.json.gz";
@@ -59,16 +61,13 @@ const MAX_SNAPSHOT_BYTES: u64 = 1 << 30;
 const QUIET: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(60);
-/// Each cycle reads and writes the whole snapshot, tens of megabytes for a large library, so
-/// automatic changes (a favorites sync, tagging) upload at most this often. Leaving the app and
-/// Sync now still upload at once.
+/// Each upload adds a file every device reads, so automatic changes (a favorites sync, tagging)
+/// upload at most this often. Leaving the app and Sync now still upload at once.
 const CHANGE_GAP: Duration = Duration::from_secs(120);
 /// Scrolling Subscriptions marks posts read every few seconds; when only read marks changed,
-/// the upload waits this long instead, so browsing does not rewrite the whole snapshot every
-/// [`CHANGE_GAP`]. Leaving the app still uploads them at once.
+/// the upload waits this long instead, so browsing does not add a file every [`CHANGE_GAP`]. Leaving the app still uploads them at once.
 const READ_MARK_GAP: Duration = Duration::from_secs(600);
-/// How often the open app asks the folder for changes on a network that costs per byte: the
-/// snapshot of a large library is about 30 MB. Elsewhere it asks every [`CHANGE_GAP`], since no
+/// How often the open app asks the folder for changes on a network that costs per byte. Elsewhere it asks every [`CHANGE_GAP`], since no
 /// device uploads more often.
 const METERED_GAP: Duration = Duration::from_secs(600);
 const ATTEMPTS: usize = 3;
@@ -279,6 +278,9 @@ pub(crate) enum Trigger {
     Full,
     /// A local change: read and write the folder only when something needs uploading.
     Change,
+    /// The app closes: like [`Trigger::Change`], without the uploads of the whole library that
+    /// can wait, since the system leaves it a few seconds.
+    Leave,
     /// Time passed: ask the folder for changes of other devices, and do nothing when it has none.
     Check,
 }
@@ -300,7 +302,6 @@ pub(crate) async fn run(db: &Database, trigger: Trigger) -> Result<()> {
         stopped = true;
         // The cycle may have stopped between reading the local changes and storing them.
         db.sync.mark_all_dirty();
-        db.sync.pending_upload.store(true, Ordering::Relaxed);
     }
 }
 
@@ -411,7 +412,7 @@ pub(crate) fn release_freed_memory() {
 
 /// The upload when the app closes.
 pub(crate) async fn flush(db: &Database) {
-    if let Err(error) = run(db, Trigger::Change).await {
+    if let Err(error) = run(db, Trigger::Leave).await {
         eprintln!("Cannot upload the last changes before closing: {error}");
     }
 }

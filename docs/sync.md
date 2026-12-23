@@ -43,12 +43,12 @@ recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
 - On every start, the app reads the remote copy and merges new data into its
   own database.
 - While the app is open it asks the folder every 2 minutes whether another
-  device changed it, and downloads the sync file only then. On the iPhone, on
-  mobile data, a hotspot or in Low Data Mode, it asks every 10 minutes: the sync
-  file of a large library is about 30 MB. An iPhone app that comes back after
-  longer than that asks at once.
-- After each change, the app waits a few seconds, then uploads. Each upload
-  rewrites the whole sync file, so uploads are at least 2 minutes apart. When
+  device changed it, and downloads only the changes it has not read. On the
+  iPhone, on mobile data, a hotspot or in Low Data Mode, it asks every 10
+  minutes. An iPhone app that comes back after longer than that asks at once.
+- After each change, the app waits a few seconds, then uploads the changed
+  records as one small file. Uploads are at least 2 minutes apart, so the folder
+  does not fill with files. When
   only read marks changed, as while scrolling Subscriptions, they wait up to
   10 minutes instead. Sync now and leaving the app upload at once.
 - On Linux the core keeps glibc to two memory arenas. With the default, the
@@ -65,6 +65,28 @@ recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
 - If the sync file is damaged, the next device that syncs merges the newest
   readable backup and writes a new sync file with its own records. Changes that
   reached only the damaged file come back from the devices that made them.
+
+### The files in the folder
+
+The reasons are in [ADR 0014](../adr/0014-sync-changes-as-small-files.md).
+
+| File in `GoonCave/` | Holds |
+| --- | --- |
+| `library.json.gz` (the sync file) | Every record, up to the last fold. |
+| `changes-<time>-<id>.json.gz` | The records one device changed and sent at that time. |
+| `folded-<time>-<id>.json.gz` | Which changes the last fold put into the sync file. |
+| `backups/<date>.json.gz` | The daily backup, with every record. |
+
+- A device remembers in its database which files it has read, also after a
+  restart. It downloads the sync file only when it is new to the folder, when it
+  missed a change before the fold, or when an older app wrote the file.
+- **Fold:** one device writes the changes into a new sync file and deletes them,
+  once they are a day old, 200 files or 5 MB. It does not on mobile data or
+  while the app closes.
+- A record this device changed stays in its table `sync_unsent` until the folder
+  has it, so a failed upload is repeated after a restart.
+- An older app reads and writes only the sync file. It gets the changes of newer
+  apps after the next fold.
 
 ## Backups by hand
 
@@ -140,7 +162,8 @@ The table maps each table of the current database
 | `tag_aliases` with source `e621`, `tag_implications`, `tag_categories`, `tag_db_meta` | Each device imports them from the public tag export. |
 | `folders`, `scans`, `files.path`, `files.thumb_path`, `files.folder_id` | Paths and folders exist only on one device. |
 | `file_signatures` | Duplicate-check data each device computes from its own files. |
-| `sync_folder_originals` | What this device last saw in the folder. |
+| `sync_folder_originals`, `sync_folder_state` | What this device last saw in the folder. |
+| `sync_unsent` | The records this device still has to send. |
 | `quality_checks` | The posts this device compared or queued for Keep the best quality, with what each post said about its file. |
 | Records of a file no other device can open | The file was not synced; see Media files. |
 | `duplicate_policy_runs`, `duplicate_policy_actions`, `duplicate_policy_requests` | Job history on one device. |

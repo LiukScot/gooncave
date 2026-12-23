@@ -166,7 +166,9 @@ upload cut halfway leaves the old file whole
 deletes such uploads once they are more than a day old. The move uses the old
 file's ETag, so two devices uploading at once merge again instead of
 overwriting each other. A failed cycle retries after a minute;
-changes made meanwhile wait for that retry. A damaged sync file is rebuilt
+changes made meanwhile wait for that retry. Changes travel in small files
+beside the sync file, which is rewritten about once a day
+([ADR 0014](../adr/0014-sync-changes-as-small-files.md)). A damaged sync file is rebuilt
 from the newest readable backup and this device's records.
 A remote record that cannot be applied is logged and waits; the others still
 apply. A synced site that changes address or engine loses the credentials
