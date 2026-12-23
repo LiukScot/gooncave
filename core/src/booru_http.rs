@@ -23,7 +23,7 @@ pub(crate) use {address::*, transport::*};
 
 pub(crate) const MAX_API_BYTES: usize = 8 * 1024 * 1024;
 const NETWORK_CONCURRENCY: usize = 4;
-pub(crate) const USER_AGENT: &str = "GoonCave (https://github.com/LiukScot/gooncave)";
+pub(crate) const USER_AGENT: &str = "GoonCave (https://github.com/lu-scot/gooncave)";
 /// How long a request may take, its answer included, and how long one may go without data.
 const TIMEOUT: Duration = Duration::from_secs(25);
 /// How long the download of a whole file may take. It ends much sooner when its data stops, so

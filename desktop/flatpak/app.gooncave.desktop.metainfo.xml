@@ -10,8 +10,8 @@
     <p>The sites you connect can contain adult content, which the app shows.</p>
   </description>
   <launchable type="desktop-id">app.gooncave.desktop.desktop</launchable>
-  <url type="homepage">https://github.com/LiukScot/gooncave</url>
-  <url type="bugtracker">https://github.com/LiukScot/gooncave/issues</url>
+  <url type="homepage">https://github.com/lu-scot/gooncave</url>
+  <url type="bugtracker">https://github.com/lu-scot/gooncave/issues</url>
   <content_rating type="oars-1.1">
     <content_attribute id="sex-nudity">intense</content_attribute>
     <content_attribute id="sex-themes">intense</content_attribute>

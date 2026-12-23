@@ -4,10 +4,10 @@
 
 # GoonCave
 
-[![Latest release](https://img.shields.io/github/v/release/LiukScot/gooncave)](https://github.com/LiukScot/gooncave/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/LiukScot/gooncave/total)](https://github.com/LiukScot/gooncave/releases)
-[![Stars](https://img.shields.io/github/stars/LiukScot/gooncave)](https://github.com/LiukScot/gooncave/stargazers)
-[![Licence: GPL-3.0](https://img.shields.io/github/license/LiukScot/gooncave)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/lu-scot/gooncave)](https://github.com/lu-scot/gooncave/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/lu-scot/gooncave/total)](https://github.com/lu-scot/gooncave/releases)
+[![Stars](https://img.shields.io/github/stars/lu-scot/gooncave)](https://github.com/lu-scot/gooncave/stargazers)
+[![Licence: GPL-3.0](https://img.shields.io/github/license/lu-scot/gooncave)](LICENSE)
 
 GoonCave is one library for everything you favorite on e621, FurAffinity,
 any booru site, and soon Twitter and Bluesky too. It lives on your own
@@ -52,7 +52,7 @@ devices and stays in step with every site.
 
 ## Download
 
-From the [latest release](https://github.com/LiukScot/gooncave/releases/latest):
+From the [latest release](https://github.com/lu-scot/gooncave/releases/latest):
 
 - **Linux.** Download `GoonCave-linux-x86_64.flatpak` and open it, or run
   `flatpak install --user GoonCave-linux-x86_64.flatpak`. Updates arrive with

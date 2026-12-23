@@ -1,6 +1,6 @@
 import { expect, test } from './helpers';
 
-const RELEASES = 'https://github.com/LiukScot/gooncave/releases';
+const RELEASES = 'https://github.com/lu-scot/gooncave/releases';
 
 test('a newer release shows a dot on the menu and a row at the top of Settings', async ({ page }) => {
   // The test core is a development build, which never reports a newer version by itself.
