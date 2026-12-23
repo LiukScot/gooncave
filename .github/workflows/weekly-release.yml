@@ -50,6 +50,8 @@ jobs:
     uses: ./.github/workflows/flatpak.yml
     with:
       version: ${{ needs.plan.outputs.version }}
+    secrets:
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
 
   ios:
     name: Build the iPhone app

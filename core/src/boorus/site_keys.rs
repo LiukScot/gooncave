@@ -49,9 +49,9 @@ pub(crate) fn adopt_foreign_site_keys(c: &rusqlite::Connection) -> Result<()> {
 }
 
 /// Runs [`adopt_foreign_site_keys`] once the app has started. Finding the keys reads every tag,
-/// seconds on a large library that is not in the file cache, so it holds up no other request.
+/// seconds on a large library that is not in the file cache, so it holds up no screen.
 pub(crate) async fn adopt_foreign_site_keys_in_background(db: &Database) -> Result<()> {
-    let foreign = db.read(foreign_site_keys).await?;
+    let foreign = db.background_read(foreign_site_keys).await?;
     db.call(move |c| {
         let tx = c.transaction()?;
         adopt_site_keys(&tx, foreign)?;

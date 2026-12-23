@@ -40,6 +40,12 @@ The workflows give the core this version and its commit through the
 `GOONCAVE_VERSION` and `GOONCAVE_COMMIT` build variables, shown on Settings →
 Report issue. Other builds show `development` and `unknown`.
 
+`GOONCAVE_GOOGLE_CLIENT_SECRET` gives the Linux build the secret of GoonCave's
+Google client, from the `GOOGLE_CLIENT_SECRET` repository secret. A build
+without it works, but offers only WebDAV, so a release stops when the secret is
+missing; the iPhone needs none. See
+[development](development.md) to use Google Drive in a local build.
+
 Database migrations, sync and backup formats keep their own versions.
 
 ### Migration from platform versions

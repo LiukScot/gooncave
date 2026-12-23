@@ -10,9 +10,10 @@ use crate::{
     db::{read_setting, write_setting, Database, OWNER_ID},
     favorite_library,
     library::{self, NOW},
-    media, sync,
+    media,
+    remote_folder::Folder,
+    sync,
     transfers::{self, Outcome, Transfers},
-    webdav::Folder,
     Error, Result,
 };
 use axum::{
@@ -233,7 +234,7 @@ const KEPT: &str = "f.sha256 IN (SELECT sha256 FROM kept_files)";
 /// runs once a day, so one missed day does not stop freeing space.
 const LISTING_VOUCHES_HOURS: u32 = 48;
 /// A favorite of the file in `f` that the last full favorites sync did not find missing.
-const OFFERED: &str = "SELECT 1 FROM favorite_items fav
+pub(crate) const OFFERED: &str = "SELECT 1 FROM favorite_items fav
     WHERE fav.user_id = lf.user_id AND fav.file_path = f.path
       AND NOT EXISTS (SELECT 1 FROM missing_favorites m
         WHERE m.provider = fav.provider AND m.remote_id = fav.remote_id)";
@@ -305,6 +306,8 @@ pub(crate) struct Job {
     /// these and then undoing it frees it again, as if the button had downloaded it.
     downloaded_by_opening: Mutex<HashSet<String>>,
     pub(crate) wake: tokio::sync::Notify,
+    /// Stops the worker's pass once this device uses another sync folder, or none.
+    folder_changed: tokio::sync::Notify,
     /// Wakes the preview loop, which waits apart from the originals worker.
     pub(crate) previews_wake: tokio::sync::Notify,
     /// Wakes the preview loop for a favorite saved here without a thumbnail.
@@ -332,6 +335,16 @@ impl Job {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
+    }
+
+    fn forget_listing(&self) {
+        *self.listing.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// Lets go of the last sync folder, once this device uses another one or none.
+    pub(crate) fn leave_folder(&self) {
+        self.forget_listing();
+        self.folder_changed.notify_one();
     }
 
     fn set_status(&self, value: Value) {
@@ -391,10 +404,7 @@ fn note_move(db: &Database, sha: &str, moved: bool) -> bool {
 }
 
 fn forget_listing(db: &Database) {
-    *db.originals
-        .listing
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = None;
+    db.originals.forget_listing();
 }
 
 /// Records which originals the folder holds, so sync shares a file's records only once another
@@ -517,7 +527,11 @@ fn transferring(db: &Database) -> bool {
 /// dropped.
 async fn move_originals(db: Database) {
     loop {
-        let result = pass(&db).await;
+        let result = tokio::select! {
+            result = pass(&db) => result,
+            // The rest of the pass would still go to the folder it started with.
+            () = db.originals.folder_changed.notified() => continue,
+        };
         db.originals.set_status(match &result {
             Ok(()) if transferring(&db) => json!({"state": "downloading", "error": null}),
             Ok(()) => json!({"state": "idle", "error": null}),

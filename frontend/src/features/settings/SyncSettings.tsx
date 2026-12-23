@@ -1,22 +1,30 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useState } from 'react';
+import { ChevronRight, Cloud, FolderSync } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { BackupFile, OldServerImport } from './BackupSettings';
 import { OriginalsSettings } from './OriginalsSettings';
 
 import { api } from '@/api';
-import type { SyncSettings as Saved } from '@/api';
+import type { SyncSettings as Saved, SyncStatus } from '@/api';
+import { useConfirm } from '@/components/confirm-dialog';
+import { queryKeys } from '@/lib/query-keys';
 import { useErrorToast } from '@/lib/useErrorToast';
 
 
 const SETTINGS_KEY = ['sync', 'settings'] as const;
 const STATUS_KEY = ['sync', 'status'] as const;
+const GOOGLE_KEY = ['sync', 'google'] as const;
+const SHARED = 'Every device you connect to the same folder shares tags, stars, favorites, read marks, sources and settings. Booru passwords and keys stay on each device; grid columns and automatic tagging are set per device. Pictures and videos go to the folder only if you sync them below; a file that stays on this device keeps its tags and stars here too, unless it is a booru favorite.';
 const inputClass = 'form-control form-control-sm bg-background text-foreground border-secondary';
 const when = (iso: string) =>
   new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
 
-function ConnectForm({ saved, onDone }: { saved: Saved; onDone?: () => void }) {
+function ConnectForm({ saved, mayReplaceFolder, onDone, onCancel }: {
+  saved: Saved; mayReplaceFolder: () => Promise<boolean>; onDone: () => void; onCancel: () => void;
+}) {
   const client = useQueryClient();
   const [url, setUrl] = useState(saved.url ?? '');
   const [username, setUsername] = useState(saved.username ?? '');
@@ -27,8 +35,8 @@ function ConnectForm({ saved, onDone }: { saved: Saved; onDone?: () => void }) {
     onSuccess: (value) => {
       client.setQueryData(SETTINGS_KEY, value);
       void client.invalidateQueries({ queryKey: STATUS_KEY });
-      setPassword('');
-      onDone?.();
+      void client.invalidateQueries({ queryKey: queryKeys.originals });
+      onDone();
     }
   });
   useErrorToast(connect.error);
@@ -38,7 +46,8 @@ function ConnectForm({ saved, onDone }: { saved: Saved; onDone?: () => void }) {
       className="grid gap-3 mt-3 sm:grid-cols-2"
       onSubmit={(event) => {
         event.preventDefault();
-        connect.mutate();
+        const same = saved.url === url && saved.username === username;
+        void (same ? Promise.resolve(true) : mayReplaceFolder()).then((yes) => { if (yes) connect.mutate(); });
       }}
     >
       <div className="sm:col-span-2">
@@ -64,9 +73,7 @@ function ConnectForm({ saved, onDone }: { saved: Saved; onDone?: () => void }) {
         <button className="btn btn-outline-light btn-sm" type="submit" disabled={connect.isPending || !url.trim()}>
           {connect.isPending ? 'Checking the folder…' : saved.url ? 'Save and sync' : 'Connect folder'}
         </button>
-        {onDone ? (
-          <button className="btn btn-link btn-sm" type="button" onClick={onDone}>Cancel</button>
-        ) : null}
+        <button className="btn btn-link btn-sm" type="button" onClick={onCancel}>Cancel</button>
       </div>
     </form>
   );
@@ -92,20 +99,102 @@ export function SyncSettings() {
   );
 }
 
+type Choice = 'choose' | 'webdav';
+
+const RELEASES = 'https://github.com/lu-scot/gooncave/releases/latest';
+
+const syncedAt = (iso: string) => {
+  const date = new Date(iso);
+  return date.toDateString() === new Date().toDateString()
+    ? `today, ${new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(date)}`
+    : when(iso);
+};
+
+function statusLine(status: SyncStatus | undefined): string {
+  if (status?.state === 'syncing') return 'Syncing with the folder…';
+  if (status?.state === 'error') return 'The last sync did not finish. GoonCave tries again every minute.';
+  return status?.lastSyncAt ? `Synced ${syncedAt(status.lastSyncAt)}` : 'Waiting for the first sync.';
+}
+
+function TargetRow({ icon: Icon, name, hint, disabled, onClick }: {
+  icon: LucideIcon; name: string; hint: string; disabled?: boolean; onClick: () => void;
+}) {
+  return (
+    <button className="list-group-item flex w-full items-center gap-3 text-left text-foreground" type="button"
+      disabled={disabled} onClick={onClick}>
+      <Icon className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span className="flex-1 min-w-0">
+        <span className="block font-medium">{name}</span>
+        <span className="block text-muted-foreground text-xs">{hint}</span>
+      </span>
+      <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+    </button>
+  );
+}
+
+/** Follows the Google sign-in the core runs, also one started before this page opened. */
+function useGoogleSignIn(onConnected: () => void) {
+  const client = useQueryClient();
+  const signIn = useQuery({
+    queryKey: GOOGLE_KEY,
+    queryFn: api.getGoogleSignIn,
+    refetchInterval: (query) => (query.state.data?.waiting ? 1000 : false)
+  });
+  const start = useMutation({
+    mutationFn: api.startGoogleSignIn,
+    onSuccess: ({ open }) => {
+      client.setQueryData(GOOGLE_KEY, { waiting: true, error: null });
+      if (open) window.open(open, '_blank', 'noopener');
+    }
+  });
+  const cancel = useMutation({
+    mutationFn: api.cancelGoogleSignIn,
+    onSuccess: (value) => client.setQueryData(GOOGLE_KEY, value)
+  });
+  const waiting = signIn.data?.waiting ?? false;
+  const failed = signIn.data?.error ?? null;
+  const [error, setError] = useState<string | null>(null);
+  const wasWaiting = useRef(false);
+  useEffect(() => {
+    if (wasWaiting.current && !waiting) {
+      setError(failed);
+      void client.invalidateQueries({ queryKey: SETTINGS_KEY });
+      void client.invalidateQueries({ queryKey: STATUS_KEY });
+      void client.invalidateQueries({ queryKey: queryKeys.originals });
+      if (!failed && !cancel.isSuccess) onConnected();
+    }
+    if (waiting) setError(null);
+    wasWaiting.current = waiting;
+  }, [waiting, failed, client, cancel.isSuccess, onConnected]);
+  useErrorToast(error);
+  useErrorToast(start.error ?? cancel.error);
+  return {
+    waiting,
+    page: start.data?.open ?? null,
+    busy: start.isPending,
+    start: () => {
+      cancel.reset();
+      start.mutate();
+    },
+    cancel: () => cancel.mutate()
+  };
+}
+
 function DeviceSync() {
   const client = useQueryClient();
+  const confirm = useConfirm();
   const settings = useQuery({ queryKey: SETTINGS_KEY, queryFn: api.getSyncSettings });
-  const connected = Boolean(settings.data?.url);
+  const connected = Boolean(settings.data?.url ?? settings.data?.googleAccount);
   const status = useQuery({
     queryKey: STATUS_KEY,
     queryFn: api.getSyncStatus,
     enabled: connected,
     refetchInterval: (query) => (query.state.data?.state === 'syncing' ? 1000 : 5000)
   });
-  const [editing, setEditing] = useState(false);
-  useEffect(() => {
-    if (!connected) setEditing(false);
-  }, [connected]);
+  // What replaces the connected folder while the person changes it.
+  const [choice, setChoice] = useState<Choice | null>(null);
+  const showFolder = useCallback(() => setChoice(null), []);
+  const google = useGoogleSignIn(showFolder);
   const syncNow = useMutation({
     mutationFn: api.syncNow,
     onSuccess: () => void client.invalidateQueries({ queryKey: STATUS_KEY })
@@ -115,6 +204,7 @@ function DeviceSync() {
     onSuccess: (value) => {
       client.setQueryData(SETTINGS_KEY, value);
       client.removeQueries({ queryKey: STATUS_KEY });
+      void client.invalidateQueries({ queryKey: queryKeys.originals });
     }
   });
   useErrorToast(status.data?.error, undefined, { onlyOnline: true });
@@ -137,56 +227,101 @@ function DeviceSync() {
   const saved = settings.data;
   const value = status.data;
 
-  return (
-    <>
-      <section className="list-group-item" aria-labelledby="sync-folder-heading">
-        <h3 className="font-medium" id="sync-folder-heading">WebDAV folder</h3>
+  const mayReplaceFolder = async () => {
+    const count = saved.onlyInFolder;
+    if (count === 0) return true;
+    return confirm(
+      `${count === 1 ? '1 file is' : `${count} files are`} only in the folder you ${connected ? 'use now' : 'used last'}. If you connect another folder, ${count === 1 ? 'it leaves' : 'they leave'} the Gallery. To keep ${count === 1 ? 'it' : 'them'}, turn on Keep every file on this device first and wait for the download.`,
+      { title: 'Connect another folder?', confirmLabel: 'Connect' }
+    );
+  };
+
+  if (google.waiting) {
+    return (
+      <div className="list-group-item">
+        <p className="font-medium" role="status">Waiting for your Google sign-in</p>
         <p className="text-muted-foreground text-xs mt-1">
-          Every device you connect to the same folder shares tags, stars, favorites, read marks, sources and
-          settings. Booru passwords and keys stay on each device; grid columns and automatic
-          tagging are set per device. Pictures and videos go to the folder only if you sync them below; a
-          file that stays on this device keeps its tags and stars here too, unless it is a booru favorite.
+          {google.page ? 'Finish the sign-in in your browser, then come back here.' : 'Finish the sign-in on Google\'s page.'}
+          {connected ? ' Your current folder stays connected until then.' : ''}
         </p>
-        {!connected || editing ? (
-          <ConnectForm key={saved.url ?? 'new'} saved={saved} onDone={connected ? () => setEditing(false) : undefined} />
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {google.page ? (
+            <a className="btn btn-outline-light btn-sm" href={google.page} target="_blank" rel="noreferrer">Open the page again</a>
+          ) : null}
+          <button className="btn btn-link btn-sm" type="button" onClick={google.cancel}>Cancel</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (choice === 'webdav') {
+    return (
+      <section className="list-group-item" aria-labelledby="sync-webdav-heading">
+        <h3 className="font-medium" id="sync-webdav-heading">WebDAV folder</h3>
+        <ConnectForm saved={saved} mayReplaceFolder={mayReplaceFolder} onDone={showFolder}
+          onCancel={() => setChoice('choose')} />
+      </section>
+    );
+  }
+
+  if (!connected || choice === 'choose') {
+    return (
+      <>
+        <div className="list-group-item">
+          <p className="text-sm">Choose where your devices meet. You can change it later.</p>
+          <p className="text-muted-foreground text-xs mt-1">{SHARED}</p>
+        </div>
+        {saved.googleAvailable ? (
+          <TargetRow icon={Cloud} name="Google Drive" hint="Sign in with your Google account" disabled={google.busy}
+            onClick={() => void mayReplaceFolder().then((yes) => { if (yes) google.start(); })} />
         ) : (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <span className="flex-1 min-w-0 text-sm break-all">
-              {saved.url}
-              {saved.username ? <span className="text-muted-foreground"> · {saved.username}</span> : null}
+          <div className="list-group-item flex flex-wrap items-center gap-3">
+            <Cloud className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="flex-1 min-w-0">
+              <span className="block font-medium">Google Drive</span>
+              <span className="block text-muted-foreground text-xs">This build of GoonCave cannot sign in to Google. The released app can.</span>
             </span>
-            <button className="btn btn-outline-light btn-sm" type="button" onClick={() => setEditing(true)}>Change folder</button>
-            <button className="btn btn-outline-danger btn-sm" type="button" disabled={disconnect.isPending}
-              onClick={() => disconnect.mutate()}>Disconnect</button>
+            <a className="btn btn-outline-light btn-sm" href={RELEASES} target="_blank" rel="noreferrer">Get the released app</a>
           </div>
         )}
-      </section>
-
-      {connected ? (
-        <section className="list-group-item" aria-labelledby="sync-status-heading">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="flex-1 min-w-0">
-              <h3 className="font-medium" id="sync-status-heading">Status</h3>
-              <span className="block text-muted-foreground text-xs" role="status" aria-live="polite">
-                {value?.state === 'syncing'
-                  ? 'Syncing with the folder…'
-                  : value?.state === 'error'
-                    ? 'The last sync did not finish. GoonCave tries again every minute.'
-                    : value?.lastSyncAt
-                      ? `Synced ${when(value.lastSyncAt)}. Changes upload a few seconds after you make them.`
-                      : 'Waiting for the first sync.'}
-              </span>
-            </span>
-            <button className="btn btn-outline-light btn-sm shrink-0" type="button"
-              disabled={syncNow.isPending || value?.state === 'syncing'} onClick={() => syncNow.mutate()}>
-              {value?.state === 'error' ? 'Try again now' : 'Sync now'}
-            </button>
+        <TargetRow icon={FolderSync} name="WebDAV folder" hint="Nextcloud or your own server"
+          onClick={() => setChoice('webdav')} />
+        {connected ? (
+          <div className="list-group-item">
+            <button className="btn btn-link btn-sm" type="button" onClick={showFolder}>Keep the current folder</button>
           </div>
-          <p className="text-muted-foreground text-xs mt-2">
-            One backup a day goes to the folder's GoonCave/backups, and the last 14 are kept.
+        ) : null}
+      </>
+    );
+  }
+
+  const Icon = saved.googleAccount ? Cloud : FolderSync;
+  return (
+    <section className="list-group-item" aria-labelledby="sync-folder-heading">
+      <div className="flex items-start gap-3">
+        <Icon className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <div className="flex-1 min-w-0">
+          <h3 className="font-medium" id="sync-folder-heading">{saved.googleAccount ? 'Google Drive' : 'WebDAV folder'}</h3>
+          <p className="text-sm break-all">
+            {saved.googleAccount ?? saved.url}
+            {saved.username ? <span className="text-muted-foreground"> · {saved.username}</span> : null}
           </p>
-        </section>
-      ) : null}
-    </>
+          <p className="text-muted-foreground text-xs mt-1" role="status" aria-live="polite">{statusLine(value)}</p>
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button className="btn btn-outline-light btn-sm" type="button"
+          disabled={syncNow.isPending || value?.state === 'syncing'} onClick={() => syncNow.mutate()}>
+          {value?.state === 'error' ? 'Try again now' : 'Sync now'}
+        </button>
+        <button className="btn btn-outline-light btn-sm" type="button" onClick={() => setChoice('choose')}>Change</button>
+        <button className="btn btn-outline-danger btn-sm" type="button" disabled={disconnect.isPending}
+          onClick={() => disconnect.mutate()}>Disconnect</button>
+      </div>
+      <p className="text-muted-foreground text-xs mt-3">
+        {SHARED} Changes upload a few seconds after you make them. One backup a day goes to the folder's
+        GoonCave/backups, and the last 14 are kept.
+      </p>
+    </section>
   );
 }

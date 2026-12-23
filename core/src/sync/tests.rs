@@ -9,7 +9,7 @@ use std::{path::Path, process::Command, sync::Arc};
 
 #[test]
 fn the_saved_password_only_goes_to_the_server_it_was_saved_for() {
-    let saved = Saved {
+    let saved = Webdav {
         url: "https://dav.example/remote.php/dav".into(),
         username: "someone".into(),
         password: "fake-password".into(),
@@ -45,11 +45,29 @@ struct Quirks {
     no_head_etag: bool,
     /// Files whose path contains this cannot be read, written or deleted.
     refused: Option<String>,
+    /// Reads never get an answer.
+    silent: bool,
+    /// The files whose content was sent.
+    sent: Vec<String>,
 }
 
 impl Dav {
     pub(crate) fn files(&self) -> HashMap<String, (Vec<u8>, u64)> {
         self.0.lock().unwrap().clone()
+    }
+
+    /// The names in `GoonCave/` that start with `start`.
+    fn named(&self, start: &str) -> Vec<String> {
+        self.files()
+            .into_keys()
+            .filter_map(|path| Some(path.strip_prefix("/dav/GoonCave/")?.to_owned()))
+            .filter(|name| name.starts_with(start))
+            .collect()
+    }
+
+    /// The files read since the last call.
+    fn take_sent(&self) -> Vec<String> {
+        std::mem::take(&mut self.1.lock().unwrap().sent)
     }
 
     pub(crate) fn refuse(&self, part: &str) {
@@ -65,6 +83,9 @@ async fn dav(
     body: Bytes,
 ) -> Response {
     let path = uri.path().to_owned();
+    if method == Method::GET && dav.1.lock().unwrap().silent {
+        std::future::pending::<()>().await;
+    }
     let mut files = dav.0.lock().unwrap();
     let mut quirks = dav.1.lock().unwrap();
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
@@ -82,6 +103,7 @@ async fn dav(
                 StatusCode::NOT_MODIFIED.into_response()
             }
             Some((body, version)) => {
+                quirks.sent.push(path.clone());
                 ([("etag", format!("\"{version}\""))], body.clone()).into_response()
             }
             None => StatusCode::NOT_FOUND.into_response(),
@@ -141,7 +163,9 @@ async fn dav(
             files.insert(path, (Vec::new(), 0));
             StatusCode::CREATED.into_response()
         }
-        "PROPFIND" if !files.contains_key(&path) => StatusCode::NOT_FOUND.into_response(),
+        "PROPFIND" if !files.keys().any(|p| p.starts_with(&path)) => {
+            StatusCode::NOT_FOUND.into_response()
+        }
         "PROPFIND" => {
             let entries: String = files
                 .keys()
@@ -697,7 +721,10 @@ async fn a_write_to_one_file_compares_only_that_file() {
     assert!(dirty.kinds.is_empty());
     assert_eq!(dirty.files, Some(HashSet::from([one.clone()])));
 
-    let changes = a.db.sync_read(move |c| compare(c, &dirty)).await.unwrap();
+    let changes =
+        a.db.background_read(move |c| compare(c, &dirty))
+            .await
+            .unwrap();
     let saved: Vec<_> = changes.saves.iter().map(|(id, _)| id.clone()).collect();
     assert_eq!(
         saved,
@@ -1050,7 +1077,7 @@ async fn an_upload_cut_halfway_leaves_the_sync_file_as_it_was() {
 #[tokio::test]
 async fn a_write_never_replaces_what_another_device_wrote_during_the_upload() {
     let (url, dav) = serve().await;
-    let folder = Folder::new(&url, "", "").unwrap();
+    let folder = Folder::webdav(&url, "", "").unwrap();
     for refuse_if in [false, true] {
         dav.0
             .lock()
@@ -1091,7 +1118,7 @@ async fn a_write_never_replaces_what_another_device_wrote_during_the_upload() {
 #[tokio::test]
 async fn a_refused_move_is_not_repeated_when_the_folder_does_not_say_its_version() {
     let (url, dav) = serve().await;
-    let folder = Folder::new(&url, "", "").unwrap();
+    let folder = Folder::webdav(&url, "", "").unwrap();
     dav.1.lock().unwrap().no_head_etag = true;
     folder
         .put(SNAPSHOT, temporary(), b"first".to_vec(), Condition::Absent)
@@ -1141,7 +1168,7 @@ async fn the_daily_cleanup_removes_only_old_unfinished_uploads() {
             files.insert(path.into(), (Vec::new(), 1));
         }
     }
-    prune(&Folder::new(&url, "", "").unwrap()).await.unwrap();
+    prune(&Folder::webdav(&url, "", "").unwrap()).await.unwrap();
     assert_eq!(leftovers(&dav), [other.to_owned(), recent]);
 }
 
@@ -1526,6 +1553,103 @@ async fn a_removed_site_takes_its_online_only_posts_from_a_device_that_keeps_dow
 }
 
 #[tokio::test]
+async fn a_deleted_file_is_not_counted_as_leaving_the_gallery_with_another_folder() {
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    a.sql(&format!("INSERT INTO folders (id, user_id, path, type, created_at, updated_at, status) VALUES ('f', '{OWNER_ID}', '/library', 'LOCAL', {NOW}, {NOW}, 'IDLE');
+            INSERT INTO files (id, folder_id, location_type, path, size_bytes, mtime, sha256, media_type, created_at, updated_at) VALUES
+              ('shown', 'f', 'REMOTE', '/library/shown', 1, {NOW}, 'shown', 'IMAGE', {NOW}, {NOW}),
+              ('deleted', 'f', 'REMOTE', '/library/deleted', 1, {NOW}, 'deleted', 'IMAGE', {NOW}, {NOW});
+            INSERT INTO trash (sha256, trashed_at) VALUES ('deleted', {NOW});")).await;
+    let axum::Json(settings) = routes::get_settings(State(a.db.clone())).await.unwrap();
+    assert_eq!(settings["onlyInFolder"], json!(1));
+}
+
+#[tokio::test]
+async fn a_favorite_deleted_from_its_site_counts_as_leaving_the_gallery_with_another_folder() {
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    a.sql(&format!("INSERT INTO folders (id, user_id, path, type, created_at, updated_at, status) VALUES ('f', '{OWNER_ID}', '/library', 'LOCAL', {NOW}, {NOW}, 'IDLE');
+            INSERT INTO files (id, folder_id, location_type, path, size_bytes, mtime, sha256, media_type, created_at, updated_at) VALUES
+              ('offered', 'f', 'REMOTE', '/library/offered', 1, {NOW}, 'offered', 'IMAGE', {NOW}, {NOW}),
+              ('gone', 'f', 'REMOTE', '/library/gone', 1, {NOW}, 'gone', 'IMAGE', {NOW}, {NOW});
+            INSERT INTO favorite_items (user_id, provider, remote_id, file_path, created_at, updated_at) VALUES
+              ('{OWNER_ID}', 'E621', '1', '/library/offered', {NOW}, {NOW}),
+              ('{OWNER_ID}', 'E621', '2', '/library/gone', {NOW}, {NOW});
+            INSERT INTO missing_favorites (provider, remote_id, noticed_at) VALUES ('E621', '2', {NOW});")).await;
+    let axum::Json(settings) = routes::get_settings(State(a.db.clone())).await.unwrap();
+    assert_eq!(settings["onlyInFolder"], json!(1));
+}
+
+#[tokio::test]
+async fn disconnecting_does_not_wait_for_the_running_cycle() {
+    let (url, store) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    store.1.lock().unwrap().silent = true;
+    let db = a.db.clone();
+    let cycle = tokio::spawn(async move { run(&db, Trigger::Full).await });
+    while a.db.sync.snapshot()["state"] != "syncing" {
+        tokio::task::yield_now().await;
+    }
+    // The folder never answers, so waiting for the cycle would take forever.
+    let limit = Duration::from_secs(20);
+    let answer = tokio::time::timeout(limit, routes::disconnect(State(a.db.clone())));
+    assert!(answer.await.expect("disconnected").is_ok());
+    // The cycle starts over, finds no folder and ends.
+    let ended = tokio::time::timeout(limit, cycle).await;
+    ended.expect("the cycle ended").unwrap().unwrap();
+    assert_eq!(a.db.sync.snapshot()["state"], "off");
+}
+
+#[tokio::test]
+async fn stopping_a_cycle_waits_for_the_write_it_started() {
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[]).await;
+    let (started, begun) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let db = a.db.clone();
+    let write = tokio::spawn(async move {
+        write_call(&db, move |_| {
+            started.send(()).unwrap();
+            released.recv().unwrap();
+            Ok(())
+        })
+        .await
+    });
+    begun.await.unwrap();
+    write.abort();
+    assert!(write.await.unwrap_err().is_cancelled());
+    let mut stop = std::pin::pin!(a.db.sync.stop_cycle());
+    // This wait watches for something that must not happen.
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut stop).await;
+    assert!(early.is_err());
+    release.send(()).unwrap();
+    drop(stop.await);
+}
+
+#[tokio::test]
+async fn joining_a_folder_marks_what_the_device_already_has_without_applying_it() {
+    let (url, _) = serve().await;
+    let pictures = fixtures();
+    let a = Device::open(&url, &[("first.png", &pictures.first)]).await;
+    a.sync(Trigger::Full).await;
+    a.sql(
+        "UPDATE sync_records SET applied = 0;
+        INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
+          ('vote', '[\"elsewhere\"]', '{\"score\":1}', '2026-01-01T00:00:00.000Z', 0)",
+    )
+    .await;
+    mark_equal_applied(&a.db).await.unwrap();
+    // Only the record this device lacks still waits.
+    assert_eq!(
+        a.value("SELECT group_concat(record_key) FROM sync_records WHERE applied = 0")
+            .await
+            .as_deref(),
+        Some("[\"elsewhere\"]")
+    );
+}
+
+#[tokio::test]
 async fn a_synced_site_with_an_unknown_engine_waits() {
     let (url, _) = serve().await;
     let a = Device::open(&url, &[]).await;
@@ -1735,7 +1859,10 @@ async fn read_marks_of_a_site_added_by_hand_elsewhere_reach_the_preset_here() {
             .map(|(id, _)| id)
             .collect::<Vec<_>>()
     };
-    let changes = a.db.sync_read(|c| compare(c, &Dirty::all())).await.unwrap();
+    let changes =
+        a.db.background_read(|c| compare(c, &Dirty::all()))
+            .await
+            .unwrap();
     assert_eq!(
         deleted(changes),
         [],
@@ -1743,7 +1870,10 @@ async fn read_marks_of_a_site_added_by_hand_elsewhere_reach_the_preset_here() {
     );
 
     a.sql("DELETE FROM read_marks").await;
-    let changes = a.db.sync_read(|c| compare(c, &Dirty::all())).await.unwrap();
+    let changes =
+        a.db.background_read(|c| compare(c, &Dirty::all()))
+            .await
+            .unwrap();
     assert_eq!(
         deleted(changes),
         [(
@@ -2053,13 +2183,17 @@ fn large_import_memory() {
 async fn a_snapshot_from_a_newer_version_stores_nothing_and_asks_for_an_update() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
-    let folder = Folder::new("http://127.0.0.1:9", "", "").unwrap();
+    let folder = Folder::webdav("http://127.0.0.1:9", "", "").unwrap();
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder
         .write_all(br#"{"format": 2, "records": [{"kind": "alias", "id": "x"}]}"#)
         .unwrap();
-    let fetched = Fetched::Found(encoder.finish().unwrap(), Some("etag".into()));
-    let error = merge_snapshot(&db, &folder, fetched).await.err().unwrap();
+    let news = News {
+        snapshots: Some(vec![encoder.finish().unwrap()]),
+        changes: Vec::new(),
+        state: FolderState::default(),
+    };
+    let error = merge_news(&db, &folder, "here", news).await.err().unwrap();
     assert!(error.to_string().contains("newer GoonCave"), "{error}");
     let stored: i64 = db
         .call(|c| Ok(c.query_row("SELECT count(*) FROM sync_records", [], |r| r.get(0))?))
@@ -2155,4 +2289,277 @@ async fn another_user_at_the_same_address_is_another_folder() {
     assert_ne!(a.value(applied).await.as_deref(), Some("0"));
     drop(connect("bob").await.unwrap());
     assert_eq!(a.value(applied).await.as_deref(), Some("0"));
+}
+
+#[tokio::test]
+async fn a_change_of_another_device_arrives_while_the_app_stays_open() {
+    let pictures = fixtures();
+    let (url, _) = serve().await;
+    let a = Device::open(&url, &[("one.png", &pictures.first)]).await;
+    let b = Device::open(&url, &[("one.png", &pictures.first)]).await;
+    a.sync(Trigger::Full).await;
+    let open = tokio::spawn(watch(b.db.clone()));
+    let limit = Duration::from_secs(20);
+    let wait_for = |query: &'static str, wanted: &'static str| {
+        let b = &b;
+        tokio::time::timeout(limit, async move {
+            while b.value(query).await.as_deref() != Some(wanted) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+    };
+    tokio::time::timeout(limit, async {
+        while b.db.sync.snapshot()["state"] != "idle" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the sync at start ended");
+    a.sql(&vote(7)).await;
+    a.sync(Trigger::Change).await;
+    // The gap between two reads passed.
+    b.db.sync.last_read.store(0, Ordering::Relaxed);
+    wait_for("SELECT CAST(score AS TEXT) FROM file_votes", "7")
+        .await
+        .expect("the vote arrived without a restart or Sync now");
+    open.abort();
+}
+
+#[tokio::test]
+async fn a_check_of_an_unchanged_folder_uploads_nothing_and_keeps_local_changes_due() {
+    let pictures = fixtures();
+    let (url, store) = serve().await;
+    let a = Device::open(&url, &[("one.png", &pictures.first)]).await;
+    a.sync(Trigger::Full).await;
+    a.sync(Trigger::Full).await;
+    let before = store.files()["/dav/GoonCave/library.json.gz"].1;
+    a.sql(&vote(3)).await;
+    a.sync(Trigger::Check).await;
+    assert_eq!(store.files()["/dav/GoonCave/library.json.gz"].1, before);
+    assert!(a.db.sync.changed.load(Ordering::Relaxed));
+    a.sync(Trigger::Change).await;
+    assert_eq!(store.files()["/dav/GoonCave/library.json.gz"].1, before);
+    assert_eq!(store.named(CHANGES).len(), 1);
+}
+
+const SCORE: &str = "SELECT CAST(score AS TEXT) FROM file_votes";
+
+/// Two devices that have merged the same folder, the first one's vote included.
+async fn in_step() -> (String, Dav, Device, Device) {
+    let pictures = fixtures();
+    let (url, dav) = serve().await;
+    let a = Device::open(&url, &[("a.png", &pictures.first)]).await;
+    let b = Device::open(&url, &[("b.png", &pictures.first)]).await;
+    a.sync(Trigger::Full).await;
+    b.sync(Trigger::Full).await;
+    a.sync(Trigger::Full).await;
+    a.sql(&vote(1)).await;
+    a.sync(Trigger::Change).await;
+    b.sync(Trigger::Check).await;
+    assert_eq!(b.value(SCORE).await.as_deref(), Some("1"));
+    dav.take_sent();
+    (url, dav, a, b)
+}
+
+/// Makes the changes in the folder look decades old to it and to `devices`.
+async fn age_changes(dav: &Dav, devices: [&Device; 2]) {
+    let mut files = dav.0.lock().unwrap().clone();
+    for name in dav.named("changes-1") {
+        let file = files.remove(&format!("/dav/GoonCave/{name}")).unwrap();
+        let old = name.replace("changes-1", "changes-0");
+        files.insert(format!("/dav/GoonCave/{old}"), file);
+    }
+    *dav.0.lock().unwrap() = files;
+    for device in devices {
+        device
+            .sql("UPDATE sync_folder_state SET files = replace(files, 'changes-1', 'changes-0')")
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn a_change_travels_alone_and_the_full_file_is_not_read_again() {
+    let (_, dav, a, b) = in_step().await;
+    let full = dav.files()["/dav/GoonCave/library.json.gz"].clone();
+    a.sql(&vote(-1)).await;
+    a.sync(Trigger::Change).await;
+    // A start reads the folder too, and knows what it had from the database.
+    b.sync(Trigger::Full).await;
+    assert_eq!(b.value(SCORE).await.as_deref(), Some("-1"));
+    let sent = dav.take_sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains(CHANGES), "{sent:?}");
+    assert!(dav.files()["/dav/GoonCave/library.json.gz"] == full);
+}
+
+#[tokio::test]
+async fn old_changes_fold_into_the_full_file_and_devices_in_step_do_not_download_it() {
+    let (url, dav, a, b) = in_step().await;
+    age_changes(&dav, [&a, &b]).await;
+    let full = dav.files()["/dav/GoonCave/library.json.gz"].1;
+
+    // Closing the app leaves no time for the full file.
+    a.sql(&vote(-1)).await;
+    a.sync(Trigger::Leave).await;
+    assert_eq!(dav.files()["/dav/GoonCave/library.json.gz"].1, full);
+    b.sync(Trigger::Check).await;
+    assert_ne!(dav.files()["/dav/GoonCave/library.json.gz"].1, full);
+    assert_eq!(dav.named(CHANGES), Vec::<String>::new());
+    dav.take_sent();
+
+    a.sync(Trigger::Full).await;
+    a.sync(Trigger::Check).await;
+    let sent = dav.take_sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains(FOLDED), "{sent:?}");
+
+    let c = Device::open(&url, &[("c.png", &fixtures().first)]).await;
+    c.sync(Trigger::Full).await;
+    assert_eq!(c.value(SCORE).await.as_deref(), Some("-1"));
+}
+
+#[tokio::test]
+async fn a_device_that_missed_a_change_before_it_was_folded_reads_the_full_file() {
+    let (_, dav, a, b) = in_step().await;
+    a.sql(&vote(-1)).await;
+    a.sync(Trigger::Change).await;
+    age_changes(&dav, [&a, &b]).await;
+    a.sync(Trigger::Full).await;
+    assert_eq!(dav.named(CHANGES), Vec::<String>::new());
+    b.sync(Trigger::Check).await;
+    assert_eq!(b.value(SCORE).await.as_deref(), Some("-1"));
+}
+
+#[tokio::test]
+async fn an_older_app_that_writes_the_full_file_loses_no_change() {
+    let (url, dav, a, _b) = in_step().await;
+    // It read the full file before the vote, knows no other file, and writes its own library.
+    // The changes beside it are gone, as after a fold on a server that lost its answer.
+    {
+        let mut files = dav.0.lock().unwrap();
+        files.get_mut("/dav/GoonCave/library.json.gz").unwrap().1 = 900;
+        files.retain(|path, _| !path.contains(CHANGES));
+    }
+    a.sync(Trigger::Check).await;
+    let c = Device::open(&url, &[("c.png", &fixtures().first)]).await;
+    c.sync(Trigger::Full).await;
+    assert_eq!(c.value(SCORE).await.as_deref(), Some("1"));
+}
+
+#[tokio::test]
+async fn damaged_changes_do_not_stop_the_sync() {
+    let (_, dav, a, b) = in_step().await;
+    dav.0.lock().unwrap().insert(
+        "/dav/GoonCave/changes-1700000000000-half.json.gz".into(),
+        (vec![31, 139, 8], 901),
+    );
+    a.sql(&vote(-1)).await;
+    a.sync(Trigger::Full).await;
+    b.sync(Trigger::Full).await;
+    assert_eq!(b.db.sync.snapshot()["state"], "idle");
+    assert_eq!(b.value(SCORE).await.as_deref(), Some("-1"));
+    // It was old, so it left the folder with the fold.
+    assert_eq!(dav.named(CHANGES), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_fold_never_replaces_what_another_device_wrote_meanwhile() {
+    let (_, dav, a, b) = in_step().await;
+    age_changes(&dav, [&a, &b]).await;
+    dav.1.lock().unwrap().write_after_next_put = true;
+    a.sync(Trigger::Full).await;
+    assert_eq!(a.db.sync.snapshot()["state"], "idle");
+    // The other device left a file nobody can read; the folder was read again and repaired.
+    assert_ne!(
+        dav.files()["/dav/GoonCave/library.json.gz"].0,
+        b"another device"
+    );
+    b.sync(Trigger::Full).await;
+    assert_eq!(b.db.sync.snapshot()["state"], "idle");
+    assert_eq!(b.value(SCORE).await.as_deref(), Some("1"));
+}
+
+#[tokio::test]
+async fn a_damaged_note_about_a_fold_does_not_stop_the_sync() {
+    let (_, dav, a, b) = in_step().await;
+    dav.0.lock().unwrap().insert(
+        "/dav/GoonCave/folded-9000000000000-half.json.gz".into(),
+        (vec![31, 139, 8], 901),
+    );
+    a.sql(&vote(-1)).await;
+    a.sync(Trigger::Change).await;
+    b.sync(Trigger::Check).await;
+    assert_eq!(b.value(SCORE).await.as_deref(), Some("-1"));
+}
+
+#[tokio::test]
+async fn a_change_that_could_not_be_sent_waits_for_the_next_start() {
+    let (_, dav, a, b) = in_step().await;
+    a.sql(&vote(-1)).await;
+    dav.1.lock().unwrap().cut_next_put = true;
+    assert!(run(&a.db, Trigger::Change).await.is_err());
+    // As after a restart: nothing in memory says a change is due.
+    a.db.sync.take_dirty();
+    a.db.sync.pending_upload.store(false, Ordering::Relaxed);
+    a.sync(Trigger::Full).await;
+    b.sync(Trigger::Check).await;
+    assert_eq!(b.value(SCORE).await.as_deref(), Some("-1"));
+}
+
+#[tokio::test]
+async fn very_many_changes_travel_as_a_full_file() {
+    let (_, dav, a, _b) = in_step().await;
+    let full = dav.files()["/dav/GoonCave/library.json.gz"].1;
+    a.sql(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < {MAX_CHANGED})
+         INSERT INTO sync_unsent SELECT 'alias', json_array('t' || i) FROM n"
+    ))
+    .await;
+    a.sync(Trigger::Full).await;
+    assert_ne!(dav.files()["/dav/GoonCave/library.json.gz"].1, full);
+    assert_eq!(dav.named(CHANGES), Vec::<String>::new());
+    assert_eq!(
+        a.value("SELECT CAST(count(*) AS TEXT) FROM sync_unsent")
+            .await
+            .as_deref(),
+        Some("0")
+    );
+}
+
+#[test]
+fn changes_are_folded_by_number_size_or_age() {
+    let state = |count: usize, size: u64, age: Duration| FolderState {
+        etag: None,
+        files: (0..count)
+            .map(|n| {
+                let at = millis() - age.as_millis() as u64;
+                (format!("{CHANGES}{at:013}-{n}.json.gz"), size)
+            })
+            .collect(),
+    };
+    let hour = Duration::from_secs(60 * 60);
+    assert!(!state(0, 0, hour).fold_due());
+    assert!(!state(199, 1000, hour).fold_due());
+    assert!(state(200, 1000, hour).fold_due());
+    assert!(!state(4, 1 << 20, hour).fold_due());
+    assert!(state(5, 1 << 20, hour).fold_due());
+    assert!(!state(1, 1000, 23 * hour).fold_due());
+    assert!(state(1, 1000, 24 * hour).fold_due());
+}
+
+#[test]
+fn the_folder_is_read_less_often_on_a_metered_network() {
+    let job = Job::default();
+    let ago = |gap: Duration| millis() - gap.as_millis() as u64;
+    job.last_read.store(ago(CHANGE_GAP), Ordering::Relaxed);
+    assert!(job.read_due(true));
+    assert!(!job.read_due(false));
+    job.last_read.store(ago(METERED_GAP), Ordering::Relaxed);
+    assert!(job.read_due(false));
+    job.last_read.store(millis(), Ordering::Relaxed);
+    assert!(!job.read_due(true));
+    // The clock was set back a day.
+    let day = Duration::from_secs(24 * 60 * 60).as_millis() as u64;
+    job.last_read.store(millis() + day, Ordering::Relaxed);
+    assert!(job.read_due(true));
 }

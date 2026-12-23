@@ -57,7 +57,7 @@ pub(super) async fn site_previews(
 ) -> Result<bool> {
     // One row per favorite without a preview: bounded by the library.
     let candidates: Vec<(String, String, String)> = db
-        .call(move |c| {
+        .background_read(move |c| {
             let mut s = c.prepare(
                 "SELECT f.sha256, MIN(fav.provider), MIN(fav.remote_id) FROM files f
                  JOIN favorite_items fav ON fav.user_id = ?1 AND fav.file_path = f.path

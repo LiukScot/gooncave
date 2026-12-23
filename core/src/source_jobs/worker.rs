@@ -2,11 +2,11 @@
 
 use super::*;
 
-/// Fails the searches the last run left unfinished. The check holds up no other request: a cold
+/// Fails the searches the last run left unfinished. The check holds up no screen: a cold
 /// read of this table takes seconds, and there is usually nothing to recover.
 pub(super) async fn recover_interrupted(db: &Database) -> Result<()> {
     let interrupted = db
-        .read(|c| {
+        .background_read(|c| {
             Ok(c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM provider_runs WHERE status IN ('RUNNING','PENDING'))",
                 [],
@@ -57,8 +57,26 @@ pub(super) async fn restore_next(db: &Database, cursor: &mut Option<(String, Str
     let Ok(_guard) = db.sources.writes.try_lock() else {
         return;
     };
-    let next = db
-        .read(move |c| {
+    match next_restorable(db, created, id).await {
+        Ok(Some((created, id))) => {
+            *cursor = Some((created, id.clone()));
+            if let Err(error) = refresh_sources(db, &id, true).await {
+                eprintln!("Cannot copy tags from saved Fluffle matches: {error}");
+            }
+        }
+        Ok(None) => *cursor = None,
+        Err(error) => eprintln!("Cannot read saved Fluffle matches: {error}"),
+    }
+}
+
+/// The first file after `created` and `id` with a saved Fluffle match that gave no tags.
+pub(super) async fn next_restorable(
+    db: &Database,
+    created: String,
+    id: String,
+) -> Result<Option<(String, String)>> {
+    db
+        .background_read(move |c| {
             Ok(c.query_row("SELECT f.created_at,f.id FROM files f JOIN library_folders folders ON folders.id=f.folder_id
                 WHERE folders.user_id=?1 AND f.location_type='LOCAL' AND (f.created_at,f.id)>(?2,?3)
                 AND EXISTS(SELECT 1 FROM provider_runs r, json_each(r.results) m WHERE r.file_id=f.id AND r.provider='FLUFFLE'
@@ -69,17 +87,7 @@ pub(super) async fn restore_next(db: &Database, cursor: &mut Option<(String, Str
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             .optional()?)
         })
-        .await;
-    match next {
-        Ok(Some((created, id))) => {
-            *cursor = Some((created, id.clone()));
-            if let Err(error) = refresh_sources(db, &id, true).await {
-                eprintln!("Cannot copy tags from saved Fluffle matches: {error}");
-            }
-        }
-        Ok(None) => *cursor = None,
-        Err(error) => eprintln!("Cannot read saved Fluffle matches: {error}"),
-    }
+        .await
 }
 
 /// Runs one automatic search with each provider that can search now, on the first file of its
@@ -95,7 +103,7 @@ pub(super) async fn tick(db: &Database, transport: &Transport, endpoint: Option<
         let new_only = provider == "SAUCENAO" && keeps_reserve(*db.sources.sauce_quota());
         let ready = ready.clone();
         let next = db
-            .read(move |c| due_files(c, provider, &ready, new_only, 1))
+            .background_read(move |c| due_files(c, provider, &ready, new_only, 1))
             .await;
         let id = match next {
             Ok(ids) => match ids.into_iter().next() {

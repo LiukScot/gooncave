@@ -1,5 +1,6 @@
-//! Sync through a WebDAV folder. The folder holds one snapshot of every shared record with the
-//! time of its last change; each device merges it into its own database, newest change winning.
+//! Sync through a WebDAV folder or Google Drive. The folder holds a snapshot of every shared record with the
+//! time of its last change, and small files with the changes made since; each device merges them into
+//! its own database, newest change winning.
 //!
 //! Change times and deletion markers live in `sync_records`, not in the shared tables: a cycle
 //! exports the shared records, compares them with the last known state and stamps what changed.
@@ -10,7 +11,7 @@
 use crate::{
     db::{read_setting, write_setting, Database, OWNER_ID},
     library::iso_millis,
-    webdav::{Condition, Fetched, Folder, Put},
+    remote_folder::{Condition, Fetched, Folder, Put},
     Error, Result,
 };
 use axum::{
@@ -40,9 +41,11 @@ use {snapshot::*, state::*};
 
 mod cycle;
 mod device;
+mod folder;
+mod google_drive;
 mod job;
 mod pending;
-use {cycle::*, pending::*};
+use {cycle::*, folder::*, pending::*};
 pub(crate) use {device::*, job::*};
 
 const SNAPSHOT: &str = "GoonCave/library.json.gz";
@@ -58,19 +61,22 @@ const MAX_SNAPSHOT_BYTES: u64 = 1 << 30;
 const QUIET: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(60);
-/// Each cycle reads and writes the whole snapshot, tens of megabytes for a large library, so
-/// automatic changes (a favorites sync, tagging) upload at most this often. Leaving the app and
-/// Sync now still upload at once.
+/// Each upload adds a file every device reads, so automatic changes (a favorites sync, tagging)
+/// upload at most this often. Leaving the app and Sync now still upload at once.
 const CHANGE_GAP: Duration = Duration::from_secs(120);
 /// Scrolling Subscriptions marks posts read every few seconds; when only read marks changed,
-/// the upload waits this long instead, so browsing does not rewrite the whole snapshot every
-/// [`CHANGE_GAP`]. Leaving the app still uploads them at once.
+/// the upload waits this long instead, so browsing does not add a file every [`CHANGE_GAP`]. Leaving the app still uploads them at once.
 const READ_MARK_GAP: Duration = Duration::from_secs(600);
+/// How often the open app asks the folder for changes on a network that costs per byte. Elsewhere it asks every [`CHANGE_GAP`], since no
+/// device uploads more often.
+const METERED_GAP: Duration = Duration::from_secs(600);
 const ATTEMPTS: usize = 3;
 /// How long closing the app waits for the last upload.
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// The folder this device syncs through; at most one of the two is stored.
 const CONNECTION_KEY: &str = "sync.webdav";
+const DRIVE_KEY: &str = "sync.googleDrive";
 const BACKUP_KEY: &str = "sync.lastBackup";
 /// Settings shared between devices. Grid columns, the cache size, WD14 and sync itself stay on
 /// each device.
@@ -250,24 +256,8 @@ use apply::apply;
 
 // ---- Cycle -------------------------------------------------------------------------------
 
-struct Saved {
-    url: String,
-    username: String,
-    password: String,
-}
-
-fn connection(c: &Connection) -> Result<Option<Saved>> {
-    let saved = read_setting(c, CONNECTION_KEY, &Value::Null)?;
-    if saved.is_null() {
-        return Ok(None);
-    }
-    let invalid = || Error::Storage("invalid sync connection setting".into());
-    Ok(Some(Saved {
-        url: saved["url"].as_str().ok_or_else(invalid)?.to_owned(),
-        username: saved["username"].as_str().ok_or_else(invalid)?.to_owned(),
-        password: saved["password"].as_str().ok_or_else(invalid)?.to_owned(),
-    }))
-}
+mod connection;
+use connection::*;
 
 /// Whether a sync folder is connected.
 pub(crate) fn connected(c: &Connection) -> Result<bool> {
@@ -277,11 +267,7 @@ pub(crate) fn connected(c: &Connection) -> Result<bool> {
 /// The connected sync folder, if any.
 pub(crate) async fn connected_folder(db: &Database) -> Result<Option<Folder>> {
     match db.call(|c| connection(c)).await? {
-        Some(saved) => Ok(Some(Folder::new(
-            &saved.url,
-            &saved.username,
-            &saved.password,
-        )?)),
+        Some(saved) => open_folder(&db.sync, saved).map(Some),
         None => Ok(None),
     }
 }
@@ -292,38 +278,61 @@ pub(crate) enum Trigger {
     Full,
     /// A local change: read and write the folder only when something needs uploading.
     Change,
+    /// The app closes: like [`Trigger::Change`], without the uploads of the whole library that
+    /// can wait, since the system leaves it a few seconds.
+    Leave,
+    /// Time passed: ask the folder for changes of other devices, and do nothing when it has none.
+    Check,
 }
 
 /// Runs one cycle if a folder is connected and records the outcome in the status. Waits for a
-/// cycle already running.
+/// cycle already running. When the owner connects another folder or disconnects meanwhile, it
+/// stops, lets that happen and starts over with what is connected then.
 pub(crate) async fn run(db: &Database, trigger: Trigger) -> Result<()> {
-    let _running = db.sync.running.lock().await;
+    let mut stopped = false;
+    loop {
+        // Before the wait, so no request to stop can pass between it and the cycle.
+        let mut stop = db.sync.stop.subscribe();
+        let _running = db.sync.running.lock().await;
+        tokio::select! {
+            biased;
+            _ = stop.changed() => {}
+            result = run_once(db, if stopped { Trigger::Full } else { trigger }, stopped) => return result,
+        }
+        stopped = true;
+        // The cycle may have stopped between reading the local changes and storing them.
+        db.sync.mark_all_dirty();
+    }
+}
+
+/// `resumed` says an earlier cycle stopped halfway through applying a folder's records.
+async fn run_once(db: &Database, trigger: Trigger, resumed: bool) -> Result<()> {
     let Some(saved) = db.call(|c| connection(c)).await? else {
         // Imported records still wait for their files without a folder.
         db.sync.changed.store(false, Ordering::Relaxed);
-        apply_pending_in_steps(db).await?;
         db.sync.set_status(json!({"state": "off", "error": null}));
+        if resumed {
+            mark_equal_applied(db).await?;
+        }
+        apply_pending_in_steps(db).await?;
         return Ok(());
     };
     db.sync
         .set_status(json!({"state": "syncing", "error": null}));
     let result = async {
-        let folder = Folder::new(&saved.url, &saved.username, &saved.password)?;
-        cycle(
-            db,
-            &folder,
-            &format!("{}\n{}", saved.url, saved.username),
-            trigger,
-        )
-        .await
+        let place = saved.place();
+        let folder = open_folder(&db.sync, saved)?;
+        cycle(db, &folder, &place, trigger).await
     }
     .await;
     match &result {
-        Ok(()) => {
+        Ok(did) => {
             db.sync
                 .set_status(json!({"state": "idle", "lastSyncAt": now(), "error": null}));
-            db.originals.wake.notify_one();
-            db.originals.previews_wake.notify_one();
+            if *did {
+                db.originals.wake.notify_one();
+                db.originals.previews_wake.notify_one();
+            }
         }
         Err(error) => {
             eprintln!("Sync failed: {error}");
@@ -331,11 +340,12 @@ pub(crate) async fn run(db: &Database, trigger: Trigger) -> Result<()> {
                 .set_status(json!({"state": "error", "error": error.to_string()}));
         }
     }
-    result
+    result.map(|_| ())
 }
 
-/// Reads the folder on start, then uploads a few seconds after a change, at most once per
-/// [`CHANGE_GAP`]. Runs until dropped.
+/// Reads the folder on start and while the app runs, and uploads a few seconds after a change, at
+/// most once per [`CHANGE_GAP`]. iOS suspends it with the app, so the first look on return finds
+/// the read due. Runs until dropped.
 pub(crate) async fn watch(db: Database) {
     let mut trigger = Some(Trigger::Full);
     let mut retry_at: Option<Instant> = None;
@@ -352,8 +362,20 @@ pub(crate) async fn watch(db: Database) {
         if trigger.is_none() && retry_at.is_some_and(|at| Instant::now() >= at) {
             trigger = Some(Trigger::Full);
         }
+        if trigger.is_none()
+            && retry_at.is_none()
+            && db.sync.read_due(crate::best_quality::on_unmetered())
+        {
+            trigger = Some(Trigger::Check);
+        }
         if let Some(current) = trigger.take() {
-            last_run = Some(Instant::now());
+            if current != Trigger::Change {
+                db.sync.last_read.store(millis(), Ordering::Relaxed);
+            }
+            // A check uploads nothing by itself, so it does not hold up the next upload.
+            if current != Trigger::Check {
+                last_run = Some(Instant::now());
+            }
             retry_at = run(&db, current)
                 .await
                 .err()
@@ -390,7 +412,7 @@ pub(crate) fn release_freed_memory() {
 
 /// The upload when the app closes.
 pub(crate) async fn flush(db: &Database) {
-    if let Err(error) = run(db, Trigger::Change).await {
+    if let Err(error) = run(db, Trigger::Leave).await {
         eprintln!("Cannot upload the last changes before closing: {error}");
     }
 }

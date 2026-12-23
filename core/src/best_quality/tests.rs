@@ -1719,3 +1719,12 @@ async fn the_progress_shows_a_replacement_whose_new_file_has_no_size() {
     assert_eq!(recent["before"]["width"], 80);
     assert_eq!(recent["after"], Value::Null);
 }
+
+#[tokio::test]
+async fn looking_for_better_copies_never_holds_the_connection_of_the_gallery() {
+    let (_dir, db) = open_on().await;
+    let mut later = Default::default();
+    db.assert_reads_in_background(round(&db, &Transport::default(), &mut later))
+        .await
+        .unwrap();
+}

@@ -789,3 +789,18 @@ async fn new_files_are_searched_first_and_newest_first() {
         "searching again waits for new files"
     );
 }
+
+#[tokio::test]
+async fn the_search_queue_never_holds_the_connection_of_the_gallery() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    db.assert_reads_in_background(recover_interrupted(&db))
+        .await
+        .unwrap();
+    db.assert_reads_in_background(next_restorable(&db, String::new(), String::new()))
+        .await
+        .unwrap();
+    db.assert_reads_in_background(crate::boorus::adopt_foreign_site_keys_in_background(&db))
+        .await
+        .unwrap();
+}

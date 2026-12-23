@@ -17,9 +17,7 @@ pub(crate) fn routes() -> Router<Database> {
 }
 
 pub(super) async fn get_settings(State(db): State<Database>) -> Result<Json<Value>> {
-    let connected = db
-        .call(|c| Ok(read_setting(c, "sync.webdav", &Value::Null)?.is_object()))
-        .await?;
+    let connected = db.call(|c| sync::connected(c)).await?;
     let (settings, local_bytes) = db
         .call(|c| {
             let bytes: i64 = c.query_row(

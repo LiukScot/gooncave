@@ -150,7 +150,8 @@ pub(crate) unsafe fn text(text: *const c_char) -> String {
 }
 
 /// A download ended: 0 the file is at `detail`, 1 the iPhone is full, 2 it failed for the reason
-/// in `detail`, 3 it was cancelled.
+/// in `detail`, 3 it was cancelled, 4 the server no longer accepts its login, 5 the
+/// server is too busy to answer, as `detail` says.
 extern "C" fn finished(key: *const c_char, status: i32, detail: *const c_char) {
     // SAFETY: Swift passes null-terminated strings that stay valid for this call.
     let (key, detail) = unsafe { (text(key), text(detail)) };
@@ -158,6 +159,8 @@ extern "C" fn finished(key: *const c_char, status: i32, detail: *const c_char) {
         0 => Outcome::Done(PathBuf::from(detail)),
         1 => Outcome::Full,
         3 => Outcome::Cancelled,
+        4 => Outcome::Expired,
+        5 => Outcome::Busy(detail),
         _ => Outcome::Failed(detail),
     };
     deliver(Event::Finished(key, outcome));

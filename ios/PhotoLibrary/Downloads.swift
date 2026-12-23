@@ -7,7 +7,8 @@ import UIKit
 // in the background when they finish.
 
 /// Reports how a download ended: its key, then 0 (the file is at the path given), 1 (the iPhone is
-/// full), 2 (it failed, with the reason given) or 3 (it was cancelled), then the path or reason.
+/// full), 2 (it failed, with the reason given), 3 (it was cancelled), 4 (the server no longer accepts
+/// the login it started with) or 5 (the server is too busy to answer), then the path or reason.
 public typealias TransferFinished = @convention(c) (UnsafePointer<CChar>, Int32, UnsafePointer<CChar>) -> Void
 /// Reports the key of a download the system still has from an earlier launch.
 public typealias TransferKnown = @convention(c) (UnsafePointer<CChar>) -> Void
@@ -63,7 +64,8 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
         defer { UserDefaults.standard.removeObject(forKey: stored) }
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(status) else {
-            return report(key, 2, "The server answered \(status).")
+            let busy = status == 429 || status >= 500
+            return report(key, status == 401 ? 4 : busy ? 5 : 2, "The server answered \(status).")
         }
         guard let path = UserDefaults.standard.string(forKey: stored) else {
             return report(key, 2, "The download lost track of where its file goes.")

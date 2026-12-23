@@ -255,7 +255,7 @@ pub(super) async fn install_from_folder(
 ) -> Result<()> {
     if got != Some(sha) {
         return Err(Error::Remote(
-            "The copy of this file in the WebDAV folder is damaged. Open GoonCave on the device that has it to upload it again.".into(),
+            "The copy of this file in the sync folder is damaged. Open GoonCave on the device that has it to upload it again.".into(),
         ));
     }
     let target = directory.join(format!("{sha}.{extension}"));

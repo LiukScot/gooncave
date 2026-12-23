@@ -437,3 +437,13 @@ fn clips_are_sampled_at_even_moments_and_lengths_match_within_two_percent() {
     assert!(close_durations(9_800, 10_000));
     assert!(!close_durations(10_000, 9_700));
 }
+
+#[tokio::test]
+async fn counting_the_library_never_holds_the_connection_of_the_gallery() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let cancel = AtomicBool::new(false);
+    db.assert_reads_in_background(find(&db, &Options::default(), |_| {}, &cancel))
+        .await
+        .unwrap();
+}

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
+import { CloudUpload, HardDrive } from 'lucide-react';
 import { useEffect } from 'react';
 
 import { api } from '@/api';
@@ -97,12 +98,13 @@ export function OriginalsSettings() {
   return (
     <>
       <div className="list-group-item flex items-center gap-3">
+        <CloudUpload className="size-5 text-muted-foreground shrink-0" aria-hidden="true" />
         <span className="flex-1 min-w-0">
           <label className="block font-medium" htmlFor="originals-upload">Sync pictures and videos</label>
           <span className="block text-muted-foreground text-xs">
             {value.folderConnected
-              ? `Uploads each file to the folder, so every device can open it. Needs about ${formatBytes(value.localBytes)} there. Off: files not yet in the folder, and their tags and votes, stay on this device, except booru favorites.`
-              : 'Connect a WebDAV folder above first: the files go there.'}
+              ? `Uploads your files, about ${formatBytes(value.localBytes)}, so every device can open them. Booru favorites and settings sync even when this is off.`
+              : 'Connect Google Drive or a WebDAV folder above first: the files go there.'}
           </span>
         </span>
         <Switch className="shrink-0" id="originals-upload" name="originals-upload"
@@ -111,6 +113,7 @@ export function OriginalsSettings() {
       </div>
 
       <div className={`list-group-item flex items-center gap-3${asked ? ' settings-row-asked' : ''}`}>
+        <HardDrive className="size-5 text-muted-foreground shrink-0" aria-hidden="true" />
         <span className="flex-1 min-w-0">
           <label className="block font-medium" htmlFor={KEEP_ALL_ID}>Keep every file on this device</label>
           <span className="block text-muted-foreground text-xs">

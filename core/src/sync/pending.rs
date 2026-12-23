@@ -48,13 +48,12 @@ pub(super) async fn apply_pending_in_steps(db: &Database) -> Result<usize> {
     let mut pass = ApplyPass::default();
     loop {
         let worker = db.clone();
-        let (done, next) = db
-            .call(move |c| {
-                let mut pass = pass;
-                let done = apply_step(c, &worker.sync, &mut pass, Some(APPLY_STEP))?;
-                Ok((done, pass))
-            })
-            .await?;
+        let (done, next) = write_call(db, move |c| {
+            let mut pass = pass;
+            let done = apply_step(c, &worker.sync, &mut pass, Some(APPLY_STEP))?;
+            Ok((done, pass))
+        })
+        .await?;
         pass = next;
         if done {
             remove_freed_thumbnails(db).await?;

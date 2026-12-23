@@ -25,8 +25,6 @@ pub(super) struct SnapshotRecord {
     pub(super) at: String,
 }
 
-/// Records already read before a snapshot turns out damaged are discarded with the
-/// transaction that staged them.
 pub(super) const STAGE: &str =
     "CREATE TEMP TABLE IF NOT EXISTS incoming (kind TEXT NOT NULL, record_key TEXT NOT NULL,
     data TEXT, changed_at TEXT NOT NULL, PRIMARY KEY (kind, record_key));
@@ -192,10 +190,12 @@ pub(super) fn parse(bytes: &[u8]) -> std::result::Result<Vec<Remote>, Unreadable
     Ok(records)
 }
 
-/// Adds a record to the staged set; a repeated key keeps its first record.
+/// Adds a record to the staged set; of a repeated key the newest record stays.
 pub(super) fn stage(tx: &Connection, record: &Remote) -> Result<()> {
     tx.prepare_cached(
-        "INSERT OR IGNORE INTO temp.incoming (kind, record_key, data, changed_at) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO temp.incoming (kind, record_key, data, changed_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(kind, record_key) DO UPDATE SET data = excluded.data, changed_at = excluded.changed_at
+         WHERE (excluded.changed_at, coalesce(excluded.data, '')) > (changed_at, coalesce(data, ''))",
     )?
     .execute(params![record.kind, record.key, record.data, record.at])?;
     Ok(())
@@ -207,25 +207,15 @@ pub(super) const NEWER: &str =
 pub(super) const STAGED: &str =
     "temp.incoming i LEFT JOIN sync_records s ON s.kind = i.kind AND s.record_key = i.record_key";
 
-/// Whether the staged set lacks something this device has.
-pub(super) fn staged_behind(c: &Connection) -> Result<bool> {
-    const JOIN: &str =
-        "temp.incoming i JOIN sync_records s ON s.kind = i.kind AND s.record_key = i.record_key";
-    let local: i64 = c.query_row("SELECT COUNT(*) FROM sync_records", [], |r| r.get(0))?;
-    let matched: i64 = c.query_row(&format!("SELECT COUNT(*) FROM {JOIN}"), [], |r| r.get(0))?;
-    let older: bool = c.query_row(
-        &format!("SELECT EXISTS(SELECT 1 FROM {JOIN} WHERE NOT {NEWER} AND (s.changed_at <> i.changed_at OR s.data IS NOT i.data))"),
+/// Keeps every staged record newer than the stored one, waiting to be applied and to be sent.
+pub(super) fn merge_staged(tx: &Connection) -> Result<()> {
+    tx.execute(
+        &format!(
+            "INSERT OR IGNORE INTO sync_unsent (kind, record_key)
+             SELECT i.kind, i.record_key FROM {STAGED} WHERE s.kind IS NULL OR {NEWER}"
+        ),
         [],
-        |r| r.get(0),
     )?;
-    // Fewer matches than stored records means the staged set lacks some.
-    Ok(older || matched < local)
-}
-
-/// Keeps every staged record newer than the stored one, waiting to be applied. Returns whether
-/// the staged set lacks something this device has.
-pub(super) fn merge_staged(tx: &Connection) -> Result<bool> {
-    let behind = staged_behind(tx)?;
     tx.execute(
         &format!("INSERT INTO sync_records (kind, record_key, data, changed_at, applied)
             SELECT i.kind, i.record_key, i.data, i.changed_at, 0 FROM {STAGED} WHERE s.kind IS NULL OR {NEWER}
@@ -233,44 +223,105 @@ pub(super) fn merge_staged(tx: &Connection) -> Result<bool> {
         [],
     )?;
     tx.execute("DELETE FROM temp.incoming", [])?;
-    Ok(behind)
+    Ok(())
 }
 
-/// The records of a snapshot from the folder (none when the folder has none yet) newer than the
-/// stored ones, and whether the folder lacks some of this device's records. The snapshot is
-/// staged in this connection's temp database a record at a time, so only the newer records are
-/// held in memory. Writes nothing else, so it runs on sync's own connection.
-pub(super) fn newer_than_stored(
-    c: &Connection,
-    bytes: Option<&[u8]>,
-) -> Result<std::result::Result<(Vec<Remote>, bool), Unreadable>> {
+/// More records than this travel in a new snapshot instead of a file with changes: about 1.5 MB
+/// packed.
+pub(super) const MAX_CHANGED: i64 = 50_000;
+
+/// Files read from the folder, compared with the stored records.
+pub(super) struct Incoming {
+    /// The records newer than the stored ones.
+    pub(super) newer: Vec<Remote>,
+    /// Which of the files are damaged. Nothing of them is in `newer`.
+    pub(super) damaged: Vec<usize>,
+    /// Keys of the stored records the files lack or hold an older version of, at most one more
+    /// than [`MAX_CHANGED`].
+    pub(super) lacking: Vec<(String, String)>,
+}
+
+/// Compares the records in `files` together with the stored ones. They are staged in this
+/// connection's temp database a record at a time, so only the newer records are held in memory.
+/// Writes nothing else, so it runs on the background connection.
+pub(super) fn compare_files(c: &Connection, files: &[Vec<u8>]) -> Result<Incoming> {
     c.execute_batch(STAGE)?;
-    let parsed = bytes.map_or(Ok(()), |bytes| {
-        parse_each(bytes, &mut |record| stage(c, &record))
-    });
-    let result = match parsed {
-        Ok(()) => {
-            let behind = staged_behind(c)?;
-            let mut statement = c.prepare(&format!(
-                "SELECT i.kind, i.record_key, i.data, i.changed_at FROM {STAGED} WHERE s.kind IS NULL OR {NEWER}"
-            ))?;
-            let newer = statement
-                .query_map([], |r| {
-                    Ok(Remote {
-                        kind: r.get(0)?,
-                        key: r.get(1)?,
-                        data: r.get(2)?,
-                        at: r.get(3)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(Ok((newer, behind)))
+    let mut damaged = Vec::new();
+    for (index, bytes) in files.iter().enumerate() {
+        c.execute_batch("SAVEPOINT file")?;
+        match parse_each(bytes, &mut |record| stage(c, &record)) {
+            Ok(()) => {}
+            // What was read before the damage goes too: it was never checked whole.
+            Err(Stop::Unreadable(Unreadable::Damaged)) => {
+                c.execute_batch("ROLLBACK TO file")?;
+                damaged.push(index);
+            }
+            Err(Stop::Unreadable(Unreadable::Newer)) => return Err(newer_format()),
+            Err(Stop::Sink(error)) => return Err(error),
         }
-        Err(Stop::Unreadable(reason)) => Ok(Err(reason)),
-        Err(Stop::Sink(error)) => Err(error),
-    };
-    c.execute("DELETE FROM temp.incoming", [])?;
-    result
+        c.execute_batch("RELEASE file")?;
+    }
+    let newer = c
+        .prepare(&format!(
+            "SELECT i.kind, i.record_key, i.data, i.changed_at FROM {STAGED} WHERE s.kind IS NULL OR {NEWER}"
+        ))?
+        .query_map([], |r| {
+            Ok(Remote {
+                kind: r.get(0)?,
+                key: r.get(1)?,
+                data: r.get(2)?,
+                at: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Incoming {
+        newer,
+        damaged,
+        lacking: Vec::new(),
+    })
+}
+
+/// Like [`compare_files`] for everything the folder holds, so what is missing there is known too.
+pub(super) fn compare_folder(c: &Connection, files: &[Vec<u8>]) -> Result<Incoming> {
+    let mut incoming = compare_files(c, files)?;
+    incoming.lacking = c
+        .prepare(&format!(
+            "SELECT s.kind, s.record_key FROM sync_records s
+             LEFT JOIN temp.incoming i ON i.kind = s.kind AND i.record_key = s.record_key
+             WHERE i.kind IS NULL
+               OR (NOT {NEWER} AND (s.changed_at <> i.changed_at OR s.data IS NOT i.data))
+             LIMIT ?1"
+        ))?
+        .query_map([MAX_CHANGED + 1], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(incoming)
+}
+
+/// What this device owes the folder.
+pub(super) enum Unsent {
+    Nothing,
+    Changes(Vec<u8>),
+    /// More than [`MAX_CHANGED`] records.
+    TooMany,
+}
+
+pub(super) fn unsent(c: &Connection) -> Result<Unsent> {
+    let count: i64 = c.query_row(
+        "SELECT count(*) FROM (SELECT 1 FROM sync_unsent LIMIT ?1)",
+        [MAX_CHANGED + 1],
+        |r| r.get(0),
+    )?;
+    match count {
+        0 => Ok(Unsent::Nothing),
+        count if count > MAX_CHANGED => Ok(Unsent::TooMany),
+        _ => pack(
+            c,
+            "SELECT s.kind, s.record_key, s.data, s.changed_at FROM sync_unsent u
+             JOIN sync_records s ON s.kind = u.kind AND s.record_key = u.record_key
+             ORDER BY u.kind, u.record_key",
+        )
+        .map(Unsent::Changes),
+    }
 }
 
 pub(super) fn save_newer(c: &mut Connection, newer: Vec<Remote>) -> Result<()> {
@@ -289,9 +340,15 @@ pub(super) fn save_newer(c: &mut Connection, newer: Vec<Remote>) -> Result<()> {
 }
 
 pub(super) fn snapshot(c: &Connection) -> Result<Vec<u8>> {
-    let mut statement = c.prepare(
+    pack(
+        c,
         "SELECT kind, record_key, data, changed_at FROM sync_records ORDER BY kind, record_key",
-    )?;
+    )
+}
+
+/// Packs the records `query` reads.
+fn pack(c: &Connection, query: &str) -> Result<Vec<u8>> {
+    let mut statement = c.prepare(query)?;
     let mut rows = statement.query([])?;
     let mut pack = Pack::new()?;
     // Borrowed text: copying four strings per record allocated millions of times per upload.

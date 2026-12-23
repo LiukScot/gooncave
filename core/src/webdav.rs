@@ -1,44 +1,19 @@
 //! A small WebDAV client: whole-file reads and writes guarded by ETags, folder creation, listing
 //! and deletion, enough for a sync folder.
 
-use crate::{Error, Result};
+use crate::{
+    remote_folder::{read_capped, save_hashed, send_moving, Condition, Fetched, Put, STALL},
+    Error, Result,
+};
 use percent_encoding::percent_decode_str;
 use reqwest::{header, Method, StatusCode, Url};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
-/// Originals can take longer than [`TIMEOUT`] in total; only a transfer that stops moving fails.
-const STALL: Duration = Duration::from_secs(60);
-/// A file larger than this is refused instead of filling memory.
-const MAX_DOWNLOAD_BYTES: u64 = 512 << 20;
+/// How messages name this folder.
+const PLACE: &str = "the WebDAV folder";
 /// Tells Nextcloud to delete a file instead of moving it to its trash.
 const SKIP_TRASH: (&str, &str) = ("X-NC-Skip-Trashbin", "true");
-
-/// What a read of a file found.
-pub(crate) enum Fetched {
-    Missing,
-    /// The file still has the ETag the read named.
-    Unchanged,
-    Found(Vec<u8>, Option<String>),
-}
-
-/// What a conditional write did.
-pub(crate) enum Put {
-    /// The condition no longer held; nothing was written.
-    Stale,
-    /// Written; the server's new ETag, when it sends one.
-    Written(Option<String>),
-}
-
-/// When a write may replace what is in the folder.
-pub(crate) enum Condition<'a> {
-    /// Only while no file exists at the path.
-    Absent,
-    /// Only while the file still has this ETag.
-    Matches(&'a str),
-    /// Always.
-    Any,
-}
 
 /// What moving an upload over the file did.
 #[cfg_attr(test, derive(Debug, PartialEq))]
@@ -62,38 +37,6 @@ fn moved(status: StatusCode) -> Option<Replaced> {
         }
         _ => None,
     }
-}
-
-/// The whole body, refused past `MAX_DOWNLOAD_BYTES` whether or not the server announced its size.
-async fn read_capped(mut response: reqwest::Response, url: &Url) -> Result<Vec<u8>> {
-    let too_large = || {
-        Error::Remote(format!(
-            "A file in the WebDAV folder is larger than {} MB, too large for GoonCave to read.",
-            MAX_DOWNLOAD_BYTES >> 20
-        ))
-    };
-    let expected = response.content_length();
-    if expected.is_some_and(|length| length > MAX_DOWNLOAD_BYTES) {
-        return Err(too_large());
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| unreachable_folder(error, url))?
-    {
-        body.extend_from_slice(&chunk);
-        if body.len() as u64 > MAX_DOWNLOAD_BYTES {
-            return Err(too_large());
-        }
-    }
-    if let Some(expected) = expected.filter(|&n| n != body.len() as u64) {
-        eprintln!(
-            "[developer] The WebDAV folder announced {expected} bytes for a file and sent {}",
-            body.len()
-        );
-    }
-    Ok(body)
 }
 
 /// What the folder says about a file without sending it.
@@ -261,8 +204,8 @@ impl Folder {
             .get(header::ETAG)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let body = read_capped(response, &url).await?;
-        Ok(Fetched::Found(body, etag))
+        let body = read_capped(response, PLACE, |error| unreachable_folder(error, &url)).await?;
+        Ok(Fetched::Found(vec![body], etag))
     }
 
     /// Writes the file while `condition` holds. The body first goes to `temporary`, a path
@@ -410,49 +353,19 @@ impl Folder {
         self.put_moving(path, local, STALL).await
     }
 
-    /// Sends `local` for as long as it keeps moving. reqwest's read timeout counts from the start
-    /// of the request, so it would cut every upload that takes longer than it.
     async fn put_moving(&self, path: &str, local: &std::path::Path, stall: Duration) -> Result<()> {
-        use std::sync::{Arc, Mutex, PoisonError};
-        use tokio::{io::AsyncReadExt, time::Instant};
         let url = self.url(path)?;
-        let file = tokio::fs::File::open(local).await?;
-        let length = file.metadata().await?.len();
-        let moved = Arc::new(Mutex::new(Instant::now()));
-        let sent = moved.clone();
-        // The connection asks for the next piece when it has room for it.
-        let pieces = futures_util::stream::try_unfold(file, move |mut file| {
-            *sent.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
-            async move {
-                let mut piece = vec![0; 64 * 1024];
-                let read = file.read(&mut piece).await?;
-                piece.truncate(read);
-                std::io::Result::Ok((read > 0).then_some((piece, file)))
-            }
-        });
         let request = self
             .authorized(self.client.put(url.clone()))
-            .timeout(Duration::MAX)
-            .header(header::IF_NONE_MATCH, "*")
-            .header(header::CONTENT_LENGTH, length)
-            .body(reqwest::Body::wrap_stream(pieces))
-            .send();
-        tokio::pin!(request);
-        let response = loop {
-            let last = *moved.lock().unwrap_or_else(PoisonError::into_inner);
-            tokio::select! {
-                response = &mut request => {
-                    break response.map_err(|error| unreachable_folder(error, &url))?;
-                }
-                () = tokio::time::sleep_until(last + stall) => {}
-            }
-            if *moved.lock().unwrap_or_else(PoisonError::into_inner) == last {
-                eprintln!("WebDAV upload stopped moving: {url}");
-                return Err(Error::Remote(silent(
-                    url.host_str().unwrap_or("the server"),
-                )));
-            }
+            .header(header::IF_NONE_MATCH, "*");
+        let stalled = || {
+            eprintln!("WebDAV upload stopped moving: {url}");
+            Error::Remote(silent(url.host_str().unwrap_or("the server")))
         };
+        let response = send_moving(request, local, stall, stalled, |error| {
+            unreachable_folder(error, &url)
+        })
+        .await?;
         match response.status() {
             status if status.is_success() || status == StatusCode::PRECONDITION_FAILED => Ok(()),
             status => Err(refused(status, &url)),
@@ -483,10 +396,8 @@ impl Folder {
         target: &std::path::Path,
         limit: u64,
     ) -> Result<Option<String>> {
-        use sha2::{Digest, Sha256};
-        use tokio::io::AsyncWriteExt;
         let url = self.url(path)?;
-        let mut response = self
+        let response = self
             .authorized(self.transfers.get(url.clone()))
             .send()
             .await
@@ -497,30 +408,11 @@ impl Folder {
         if !response.status().is_success() {
             return Err(refused(response.status(), &url));
         }
-        let too_large =
-            || Error::Remote("A file in the WebDAV folder is larger than expected.".into());
-        let mut file = tokio::fs::File::create(target).await?;
-        let (mut hasher, mut size) = (Sha256::new(), 0u64);
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| unreachable_folder(error, &url))?
-        {
-            size += chunk.len() as u64;
-            if size > limit {
-                return Err(too_large());
-            }
-            hasher.update(&chunk);
-            file.write_all(&chunk).await?;
-        }
-        file.sync_all().await?;
-        Ok(Some(
-            hasher
-                .finalize()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-        ))
+        save_hashed(response, target, limit, PLACE, |error| {
+            unreachable_folder(error, &url)
+        })
+        .await
+        .map(Some)
     }
 
     /// Creates the folder at `path` (ending in `/`) unless it exists.
@@ -686,6 +578,7 @@ fn hrefs(xml: &str) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote_folder::MAX_DOWNLOAD_BYTES;
 
     #[test]
     fn a_move_answer_says_whether_the_file_was_replaced() {

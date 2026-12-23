@@ -24,6 +24,16 @@ npm run desktop
 
 The window keeps its own database and library in the app's data folder.
 
+A local build syncs through WebDAV only, and Settings says so. To connect Google
+Drive it needs the secret of GoonCave's Google client, which only the owner has.
+Git ignores this file:
+
+```toml
+# .cargo/config.toml
+[env]
+GOONCAVE_GOOGLE_CLIENT_SECRET = "…"
+```
+
 The first Linux x86-64 build downloads Microsoft's ONNX Runtime (157.2 MB),
 used for WD14 tagging, and checks its SHA-256.
 

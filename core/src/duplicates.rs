@@ -138,7 +138,7 @@ pub(crate) async fn find(
     cancel: &AtomicBool,
 ) -> Result<Value> {
     let media_type = options.media_type;
-    let library = db.call(move |c| eligible(c, media_type)).await?;
+    let library = db.background_read(move |c| eligible(c, media_type)).await?;
     let (eligible_files, size_groups) = (library.eligible, &library.groups);
     let mut groups: Vec<Value> = Vec::new();
     let (mut comparisons, mut compared_files, mut skipped) = (0u64, 0usize, 0usize);
@@ -167,7 +167,7 @@ pub(crate) async fn find(
         .to_string();
         let (kind, sample, thumbnails) = (kind.clone(), options.sample_size, library.thumbnails);
         let (files, mut signatures) = db
-            .call(move |c| shape_files(c, &kind, &shapes, sample, thumbnails))
+            .background_read(move |c| shape_files(c, &kind, &shapes, sample, thumbnails))
             .await?;
         let missing: Vec<Candidate> = files
             .iter()

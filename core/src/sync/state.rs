@@ -87,6 +87,13 @@ pub(super) fn save(
     Ok(())
 }
 
+/// Notes that the folder does not hold this record of the device yet.
+pub(super) fn owe(tx: &Transaction, (kind, key): &(String, String)) -> Result<()> {
+    tx.prepare_cached("INSERT OR IGNORE INTO sync_unsent (kind, record_key) VALUES (?1, ?2)")?
+        .execute([kind, key])?;
+    Ok(())
+}
+
 /// What a stamp writes: records to save (`None` marks a deletion) and `applied` flags to set.
 #[derive(Default)]
 pub(super) struct Changes {
@@ -94,8 +101,8 @@ pub(super) struct Changes {
     pub(super) flags: Vec<((String, String), bool)>,
 }
 
-/// Compares the `dirty` records with the stored ones. Only reads, so it runs on sync's own
-/// connection; call it inside one transaction, or a file removed midway looks deleted.
+/// Compares the `dirty` records with the stored ones. Only reads, so it runs on the
+/// background connection; call it inside one transaction, or a file removed midway looks deleted.
 pub(super) fn compare(c: &Connection, dirty: &Dirty) -> Result<Changes> {
     let mut changes = Changes::default();
     if dirty.is_empty() {
@@ -212,19 +219,20 @@ pub(super) fn change_time(kind: &str, data: Option<&str>, at: &str) -> String {
     at.to_owned()
 }
 
-/// Stamps `changes` with `at`. Returns whether any record changed.
-pub(super) fn write(c: &mut Connection, at: &str, changes: Changes) -> Result<bool> {
+/// Stamps `changes` with `at` and notes the changed records as unsent.
+pub(super) fn write(c: &mut Connection, at: &str, changes: Changes) -> Result<()> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for (id, data) in &changes.saves {
         let at = change_time(&id.0, data.as_deref(), at);
         save(&tx, id, data.as_deref(), &at, true)?;
+        owe(&tx, id)?;
     }
     for (id, applied) in &changes.flags {
-        tx.execute(
+        tx.prepare_cached(
             "UPDATE sync_records SET applied = ?3 WHERE kind = ?1 AND record_key = ?2",
-            params![id.0, id.1, applied],
-        )?;
+        )?
+        .execute(params![id.0, id.1, applied])?;
     }
     tx.commit()?;
-    Ok(!changes.saves.is_empty())
+    Ok(())
 }
