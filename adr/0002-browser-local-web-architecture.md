@@ -16,7 +16,7 @@ adds standalone features. See [platform versioning](../docs/versioning.md) and
 
 ## Context
 
-Issue [#394](https://github.com/LiukScot/gooncave/issues/394) proposes turning
+Issue [#394](https://github.com/lu-scot/gooncave/issues/394) proposes turning
 GoonCave into a website that can be used with or without an account. User data
 must not be stored on the GoonCave server.
 
