@@ -4,7 +4,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -32,9 +32,9 @@ pub(crate) struct SyncProgress {
 #[derive(Clone)]
 pub struct Database {
     connection: Arc<Mutex<Connection>>,
-    /// Sync's own connection, for reads only: its multi-second reads must not hold the one every
-    /// screen waits on.
-    sync_connection: Arc<Mutex<Connection>>,
+    /// For the slow reads of sync and of other background jobs: after a start they read most of
+    /// the database from the disk, and must not hold a connection a screen waits on.
+    background_connection: Arc<Mutex<Connection>>,
     /// For screens' reads that count across the whole library, for the same reason.
     read_connection: Arc<Mutex<Connection>>,
     paths: Arc<LibraryPaths>,
@@ -132,6 +132,20 @@ impl LibraryPaths {
     }
 }
 
+/// How long one job may hold a connection the screens wait on before the log names it.
+const LONG_HOLD: Duration = Duration::from_secs(1);
+
+/// Logs which code, `F`, kept the screens waiting for the database.
+fn log_long_hold<F>(held: Duration) {
+    if held >= LONG_HOLD {
+        eprintln!(
+            "[developer] Screens waited {:.1} s for the database, used by {}.",
+            held.as_secs_f32(),
+            std::any::type_name::<F>().replace("::{{closure}}", "")
+        );
+    }
+}
+
 impl Database {
     /// Uploads the changes the sync folder has not received yet, for at most 15 seconds.
     /// The server calls it on shutdown, and a shell when the last window closes.
@@ -216,8 +230,8 @@ impl Database {
             params![OWNER_ID, root.to_string_lossy()],
         )?;
         connection.execute_batch(ACTIVE_FOLDERS)?;
-        let sync_connection = connect(&database_path)?;
-        sync_connection.execute_batch(ACTIVE_FOLDERS)?;
+        let background_connection = connect(&database_path)?;
+        background_connection.execute_batch(ACTIVE_FOLDERS)?;
         let read_connection = connect(&database_path)?;
         read_connection.execute_batch(ACTIVE_FOLDERS)?;
         {
@@ -239,7 +253,7 @@ impl Database {
         }
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
-            sync_connection: Arc::new(Mutex::new(sync_connection)),
+            background_connection: Arc::new(Mutex::new(background_connection)),
             read_connection: Arc::new(Mutex::new(read_connection)),
             paths: Arc::new(LibraryPaths {
                 root,
@@ -278,21 +292,25 @@ impl Database {
             let mut connection = database
                 .lock()
                 .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+            let started = Instant::now();
             let result = operation(&mut connection);
             drop(connection);
+            log_long_hold::<F>(started.elapsed());
             result
         })
         .await
         .map_err(|error| Error::Storage(error.to_string()))?
     }
 
-    /// Like [`Self::call`] on sync's own connection. See [`Self::read_on`].
-    pub(crate) async fn sync_read<T, F>(&self, operation: F) -> Result<T>
+    /// Like [`Self::call`] for a slow read of a background job, so no screen queues behind it.
+    /// See [`Self::read_on`].
+    pub(crate) async fn background_read<T, F>(&self, operation: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&Connection) -> Result<T> + Send + 'static,
     {
-        self.read_on(self.sync_connection.clone(), operation).await
+        self.read_on(self.background_connection.clone(), operation)
+            .await
     }
 
     /// Like [`Self::call`] for a slow read of a screen, so other screens do not queue behind it.
@@ -302,7 +320,45 @@ impl Database {
         T: Send + 'static,
         F: FnOnce(&Connection) -> Result<T> + Send + 'static,
     {
-        self.read_on(self.read_connection.clone(), operation).await
+        self.read_on(self.read_connection.clone(), |c| {
+            let started = Instant::now();
+            let result = operation(c);
+            log_long_hold::<F>(started.elapsed());
+            result
+        })
+        .await
+    }
+
+    /// Runs `job` with the background connection busy, and fails when the job does not wait for
+    /// it: its slow read would then hold a connection the screens wait on.
+    #[cfg(test)]
+    pub(crate) async fn assert_reads_in_background<T>(
+        &self,
+        job: impl std::future::Future<Output = T>,
+    ) -> T {
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let (started, running) = tokio::sync::oneshot::channel();
+        let db = self.clone();
+        let busy = tokio::spawn(async move {
+            db.background_read(move |_| {
+                started.send(()).unwrap();
+                finished.recv().ok();
+                Ok(())
+            })
+            .await
+        });
+        running.await.unwrap();
+        let mut job = std::pin::pin!(job);
+        // The window watches for an end that must not come; on an empty library a job that does
+        // not wait ends within milliseconds.
+        let early = tokio::time::timeout(Duration::from_millis(500), &mut job).await;
+        finish.send(()).unwrap();
+        busy.await.unwrap().unwrap();
+        assert!(
+            early.is_err(),
+            "the job read on a connection of the screens"
+        );
+        job.await
     }
 
     /// Runs `operation` on `database`, which sees the same active folders as the main connection,

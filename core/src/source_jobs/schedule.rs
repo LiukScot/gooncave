@@ -220,7 +220,7 @@ pub(super) async fn pause(db: &Database, provider: &str, wait: Duration) {
 /// Puts back the pauses saved by [`pause`] that still hold.
 pub(super) async fn restore_pauses(db: &Database) {
     let saved = db
-        .read(|c| read_setting(c, PAUSES, &json!({})))
+        .background_read(|c| read_setting(c, PAUSES, &json!({})))
         .await
         .unwrap_or_else(|error| {
             eprintln!("[developer] The saved image search pauses could not be read: {error}");

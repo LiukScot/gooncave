@@ -721,7 +721,10 @@ async fn a_write_to_one_file_compares_only_that_file() {
     assert!(dirty.kinds.is_empty());
     assert_eq!(dirty.files, Some(HashSet::from([one.clone()])));
 
-    let changes = a.db.sync_read(move |c| compare(c, &dirty)).await.unwrap();
+    let changes =
+        a.db.background_read(move |c| compare(c, &dirty))
+            .await
+            .unwrap();
     let saved: Vec<_> = changes.saves.iter().map(|(id, _)| id.clone()).collect();
     assert_eq!(
         saved,
@@ -1856,7 +1859,10 @@ async fn read_marks_of_a_site_added_by_hand_elsewhere_reach_the_preset_here() {
             .map(|(id, _)| id)
             .collect::<Vec<_>>()
     };
-    let changes = a.db.sync_read(|c| compare(c, &Dirty::all())).await.unwrap();
+    let changes =
+        a.db.background_read(|c| compare(c, &Dirty::all()))
+            .await
+            .unwrap();
     assert_eq!(
         deleted(changes),
         [],
@@ -1864,7 +1870,10 @@ async fn read_marks_of_a_site_added_by_hand_elsewhere_reach_the_preset_here() {
     );
 
     a.sql("DELETE FROM read_marks").await;
-    let changes = a.db.sync_read(|c| compare(c, &Dirty::all())).await.unwrap();
+    let changes =
+        a.db.background_read(|c| compare(c, &Dirty::all()))
+            .await
+            .unwrap();
     assert_eq!(
         deleted(changes),
         [(

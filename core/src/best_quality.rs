@@ -1097,7 +1097,7 @@ async fn round(
     let lookup = sites.clone();
     let skipped = waiting_files.clone();
     let waiting = db
-        .call(move |c| {
+        .background_read(move |c| {
             if !enabled(c)? {
                 return Ok(Vec::new());
             }

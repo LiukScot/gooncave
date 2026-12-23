@@ -27,7 +27,7 @@ const WRITE_BATCH: usize = 2_000;
 /// own library, for example after it disconnected.
 pub(super) async fn mark_equal_applied(db: &Database) -> Result<()> {
     let equal = db
-        .sync_read(|c| {
+        .background_read(|c| {
             let waiting: bool = c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sync_records WHERE applied = 0)",
                 [],
@@ -60,7 +60,7 @@ pub(super) async fn stamp_dirty(db: &Database, at: String) -> Result<()> {
     let job = db.sync.clone();
     let dirty = db.call(move |_| Ok(job.take_dirty())).await?;
     let result = async {
-        let changes = db.sync_read(move |c| compare(c, &dirty)).await?;
+        let changes = db.background_read(move |c| compare(c, &dirty)).await?;
         write_call(db, move |c| write(c, &at, changes)).await
     }
     .await;
@@ -197,7 +197,7 @@ async fn send(
     } = merged;
     let mut whole = broken;
     if !whole {
-        match db.sync_read(unsent).await? {
+        match db.background_read(unsent).await? {
             Unsent::Nothing => {}
             Unsent::TooMany => whole = true,
             Unsent::Changes(body) => {
@@ -233,7 +233,7 @@ async fn write_snapshot(
     absent: bool,
     fold: bool,
 ) -> Result<Option<Vec<u8>>> {
-    let body = db.sync_read(snapshot).await?;
+    let body = db.background_read(snapshot).await?;
     let condition = match &old.etag {
         _ if absent => Condition::Absent,
         Some(etag) => Condition::Matches(etag),
@@ -276,7 +276,7 @@ pub(super) async fn merge_news(
     let files = Arc::new(files);
     let read = || {
         let files = files.clone();
-        db.sync_read(move |c| match whole {
+        db.background_read(move |c| match whole {
             true => compare_folder(c, &files),
             false => compare_files(c, &files),
         })
@@ -355,7 +355,9 @@ pub(super) async fn latest_backup(db: &Database, folder: &Folder) -> Result<Vec<
         let Some(bytes) = versions.pop() else {
             continue;
         };
-        let incoming = db.sync_read(move |c| compare_files(c, &[bytes])).await?;
+        let incoming = db
+            .background_read(move |c| compare_files(c, &[bytes]))
+            .await?;
         if incoming.damaged.is_empty() {
             return Ok(incoming.newer);
         }
@@ -375,7 +377,7 @@ pub(super) async fn backup(db: &Database, folder: &Folder, body: Option<Vec<u8>>
     }
     let body = match body {
         Some(body) => body,
-        None => db.sync_read(snapshot).await?,
+        None => db.background_read(snapshot).await?,
     };
     folder.create_folder(BACKUPS).await?;
     folder

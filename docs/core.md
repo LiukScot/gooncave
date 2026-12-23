@@ -140,6 +140,19 @@ change, a finished favorites sync or a new source match queues another run.
 A run interrupted by closing the app is marked failed and runs again on the
 next start.
 
+## Database connections
+
+The core opens the library database with three connections (`core/src/db.rs`):
+
+- `Database::call` is the only one that writes. Every screen waits on it, so
+  each use must be short.
+- `Database::read` is for screens' slow reads, such as the gallery list.
+- `Database::background_read` is for the slow reads of sync and of every other
+  background job. After a start these read most of the database from the disk.
+
+When a job holds one of the first two for more than a second, the log says for
+how long and names the code.
+
 ## Sync
 
 Settings → Backup & sync connects Google Drive or a WebDAV folder, one at a

@@ -101,8 +101,8 @@ pub(super) struct Changes {
     pub(super) flags: Vec<((String, String), bool)>,
 }
 
-/// Compares the `dirty` records with the stored ones. Only reads, so it runs on sync's own
-/// connection; call it inside one transaction, or a file removed midway looks deleted.
+/// Compares the `dirty` records with the stored ones. Only reads, so it runs on the
+/// background connection; call it inside one transaction, or a file removed midway looks deleted.
 pub(super) fn compare(c: &Connection, dirty: &Dirty) -> Result<Changes> {
     let mut changes = Changes::default();
     if dirty.is_empty() {

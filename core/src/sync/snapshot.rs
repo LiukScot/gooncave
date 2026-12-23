@@ -243,7 +243,7 @@ pub(super) struct Incoming {
 
 /// Compares the records in `files` together with the stored ones. They are staged in this
 /// connection's temp database a record at a time, so only the newer records are held in memory.
-/// Writes nothing else, so it runs on sync's own connection.
+/// Writes nothing else, so it runs on the background connection.
 pub(super) fn compare_files(c: &Connection, files: &[Vec<u8>]) -> Result<Incoming> {
     c.execute_batch(STAGE)?;
     let mut damaged = Vec::new();
