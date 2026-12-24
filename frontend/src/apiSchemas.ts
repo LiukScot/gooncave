@@ -61,17 +61,11 @@ export const importResultSchema = z.object({
   applied: z.number().int().nonnegative(),
   waiting: z.number().int().nonnegative()
 });
-export type ImportResult = z.infer<typeof importResultSchema>;
 export const libraryProgressSchema = z.object({
   scanning: z.boolean(),
   files: z.number().int().nonnegative(),
   found: z.number().int().nonnegative(),
-  waiting: z.number().int().nonnegative(),
-  waitingFor: z.object({
-    missingFiles: z.number().int().nonnegative(),
-    missingSites: z.number().int().nonnegative(),
-    other: z.number().int().nonnegative()
-  })
+  waiting: z.number().int().nonnegative()
 });
 
 export const taggingStatusSchema = z.object({
@@ -851,3 +845,25 @@ export type FavoriteSyncResponse = {
 };
 export type CredentialsResponse = { credentials: CredentialSummary[] };
 export type CredentialUpdateResponse = { credential: CredentialSummary };
+
+export const appUpdateSchema = z.object({
+  current: z.string(),
+  /** The release tag, such as "v2.12.0"; null when GitHub could not say. */
+  latest: z.string().nullable(),
+  newer: z.boolean(),
+  /** The release's Markdown notes. */
+  notes: z.string(),
+  /** Whether this app installs the version itself. */
+  installs: z.boolean(),
+  url: z.string().url()
+});
+export type AppUpdate = z.infer<typeof appUpdateSchema>;
+
+export const updateInstallSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('idle') }),
+  z.object({ state: z.literal('installing'), percent: z.number() }),
+  z.object({ state: z.literal('ready') }),
+  z.object({ state: z.literal('notReadyYet') }),
+  z.object({ state: z.literal('failed') })
+]);
+export type UpdateInstall = z.infer<typeof updateInstallSchema>;

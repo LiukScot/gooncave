@@ -25,21 +25,33 @@ pub(super) async fn folders(State(database): State<Database>) -> Result<Json<Val
 }
 
 /// Records that wait to apply: the total, then those of files this device has not received, and
-/// of sites it does not have (a record whose file is here). Records of files deleted here are kept
-/// in case the file comes back, and do not count.
+/// of sites it does not have (a record whose file is here). Records of files deleted here, and
+/// those that need a site removed here, are kept in case the file or the site comes back, and do
+/// not count. A site is removed when its record was applied and no site has its key or address.
 pub(crate) const WAITING_BY_CAUSE: &str = "
-    WITH waiting AS (
+    WITH removed_sites AS (
+        SELECT json_extract(record_key, '$[0]') AS site FROM sync_records WHERE kind = 'site' AND applied = 1
+        EXCEPT SELECT preset_key FROM user_booru_sites
+        EXCEPT SELECT 'url:' || base_url FROM user_booru_sites
+    ), waiting AS (
         SELECT kind, CASE
             WHEN kind = 'favorite' THEN json_extract(data, '$.sha256')
             WHEN kind IN ('file', 'suppression', 'vote', 'source', 'read_file', 'opened_file', 'tag', 'relation')
                 THEN substr(record_key, 3, 64)
-        END AS sha
+        END AS sha, CASE
+            WHEN kind IN ('read_post', 'pool', 'favorite_choice') THEN json_extract(record_key, '$[0]')
+            -- These apply without their site when they name it by a preset key.
+            WHEN kind = 'favorite' AND record_key LIKE '[\"url:%' THEN json_extract(record_key, '$[0]')
+            WHEN kind = 'tag' AND record_key LIKE '%\"url:%' THEN json_extract(record_key, '$[2]')
+            WHEN kind = 'relation' AND record_key LIKE '%\"url:%' THEN json_extract(record_key, '$[1]')
+        END AS site
         FROM sync_records WHERE applied = 0
     ), placed AS (
         SELECT kind, sha,
             sha IN (SELECT sha256 FROM trash) OR EXISTS (SELECT 1 FROM sync_records removed
                 WHERE removed.kind = 'file' AND removed.record_key = json_array(waiting.sha)
-                  AND removed.applied = 3) AS deleted,
+                  AND removed.applied = 3)
+                OR coalesce(site IN (SELECT site FROM removed_sites), 0) AS deleted,
             EXISTS (SELECT 1 FROM files WHERE sha256 = waiting.sha) AS here
         FROM waiting
     )

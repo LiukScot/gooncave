@@ -132,7 +132,7 @@ pub(super) async fn fetch_locked(
         }
     }
     Err(folder_error.unwrap_or_else(|| {
-        Error::Remote("This file is not on this device, and neither the sync folder nor a booru favorite has its original. Open GoonCave on a device that has it and turn on Sync pictures and videos in Backup & sync.".into())
+        Error::Remote("This file is not on this device, and neither the sync folder nor a booru favorite has its original. Open GoonCave on a device that has it and turn on Sync files too in Backup & sync.".into())
     }))
 }
 

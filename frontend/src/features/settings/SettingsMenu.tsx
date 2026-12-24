@@ -2,7 +2,6 @@ import { Link } from '@tanstack/react-router';
 import {
   Bug,
   ChevronRight,
-  ExternalLink,
   Copy,
   Download,
   EyeOff,
@@ -18,8 +17,9 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
+import { useUpdateNoticeStore } from '@/features/app-update/updateNoticeStore';
 import { PageTitle } from '@/features/shell/PageTitle';
-import { useAppUpdate } from '@/hooks/appUpdate';
+import { useAppUpdate, versionName } from '@/hooks/appUpdate';
 import { isIos } from '@/lib/platform';
 
 
@@ -85,7 +85,7 @@ const SETTINGS_ITEMS: {
   {
     to: '/app/settings/sync',
     label: 'Backup & sync',
-    description: 'Share your library with your other devices, save a backup or move from an old server.',
+    description: 'Share your library with your other devices or save a backup.',
     icon: FolderSync
   },
   {
@@ -110,30 +110,28 @@ const SETTINGS_ITEMS: {
 
 export function SettingsMenu() {
   const update = useAppUpdate().data;
+  const setNotesOpen = useUpdateNoticeStore((state) => state.setNotesOpen);
 
   return (
     <div className="page-chrome">
       <PageTitle icon={<Settings className="page-title-icon" aria-hidden="true" />}>
         Settings
       </PageTitle>
-      {update?.newer ? (
+      {update?.newer && update.latest ? (
         <div className="list-group list-group-segmented mb-4">
-          <a
-            href={update.url}
-            target="_blank"
-            rel="noreferrer noopener"
-            className="list-group-item flex items-center gap-3"
+          <button
+            type="button"
+            className="list-group-item flex w-full items-center gap-3 text-left text-foreground"
+            onClick={() => setNotesOpen(true)}
           >
             <Download className="size-5 text-primary shrink-0" aria-hidden="true" />
             <span className="flex-1 min-w-0">
-              <span className="block font-medium">GoonCave {update.latest?.replace(/^v/, '')} is out</span>
+              <span className="block font-medium">GoonCave {versionName(update.latest)} is out</span>
               <span className="block text-muted-foreground text-xs">
-                You have {update.current}. Open the releases page to get it. On Linux the update
-                arrives through your software center.
+                You have {update.current}. See what&apos;s new and get it.
               </span>
             </span>
-            <ExternalLink className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
-          </a>
+          </button>
         </div>
       ) : null}
       <div className="list-group list-group-segmented">

@@ -5,6 +5,7 @@
 //! - out `{"id": n, "fetch": {…}}`, `{"id": n, "file": {…}}` and `{"id": n, "signIn": {…}}` for the hidden browser,
 //!   answered in with `{"id": n, "ok": …}` or `{"id": n, "error": "unreachable" | "closed"}`;
 //! - out `{"failed": {"title", "detail"}}` before exiting when the core cannot run;
+//! - out `{"restart": true}` once an update is installed: the window closes and opens again in it;
 //! - in `{"log": "line"}` prints a line of the window process and adds it to the app log, unless
 //!   logs are off;
 //! - in `{"close": true}`, or the end of stdin, uploads the last sync changes and exits.
@@ -39,6 +40,7 @@ use tokio::{
 const APP_ID: &str = "app.gooncave.desktop";
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 const BLOCKING_WORK_TIMEOUT: Duration = Duration::from_secs(2);
+mod update;
 mod window;
 use window::*;
 
@@ -144,6 +146,10 @@ async fn run(pictures: Option<PathBuf>) -> Result<(), ()> {
     };
     let remote = Arc::new(Remote::default());
     gooncave_core::browser::register(Box::new(Window(remote.clone())));
+    // Only a Flatpak has this file, and only a Flatpak can ask the portal for its update.
+    if std::path::Path::new("/.flatpak-info").exists() {
+        gooncave_core::app_update::register(Box::new(update::Portal));
+    }
     send(&json!({
         "ready": server.origin,
         "scripts": {"fetch": FETCH, "file": FETCH_FILE, "challenged": CHALLENGED, "username": USERNAME},

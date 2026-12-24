@@ -100,7 +100,7 @@ export function OriginalsSettings() {
       <div className="list-group-item flex items-center gap-3">
         <CloudUpload className="size-5 text-muted-foreground shrink-0" aria-hidden="true" />
         <span className="flex-1 min-w-0">
-          <label className="block font-medium" htmlFor="originals-upload">Sync pictures and videos</label>
+          <label className="block font-medium" htmlFor="originals-upload">Sync files too</label>
           <span className="block text-muted-foreground text-xs">
             {value.folderConnected
               ? `Uploads your files, about ${formatBytes(value.localBytes)}, so every device can open them. Booru favorites and settings sync even when this is off.`
@@ -117,9 +117,8 @@ export function OriginalsSettings() {
         <span className="flex-1 min-w-0">
           <label className="block font-medium" htmlFor={KEEP_ALL_ID}>Keep every file on this device</label>
           <span className="block text-muted-foreground text-xs">
-            The gallery always shows your whole library. Off: booru favorites leave this device, and other
-            files leave once the folder has a copy; each downloads again when you open it. Keep single files
-            from their detail view.
+            Off: files with a copy in the folder or on their site leave this device, and download again when
+            you open them.
             {value.keepAll === value.defaultKeepAll ? null : ` Default here: ${value.defaultKeepAll ? 'on' : 'off'}.`}
           </span>
         </span>

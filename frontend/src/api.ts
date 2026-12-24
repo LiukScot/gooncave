@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { apiExplore } from './apiExplore';
 import { API_BASE, apiFetch, handle, jsonHeaders } from './apiHttp';
 import {
+  appUpdateSchema,
+  updateInstallSchema,
   syncSettingsSchema,
   syncStatusSchema,
   googlePageSchema,
@@ -190,14 +192,6 @@ export const api = {
     const response = await apiFetch(`${API_BASE}/backup`, { method: 'POST', body });
     return importResultSchema.parse(await handle<unknown>(response));
   },
-  /** Takes over one account of an old GoonCave server from a copy of its database file. */
-  importOldDatabase: async (input: { username: string; file: File }) => {
-    const body = new FormData();
-    body.append('username', input.username);
-    body.append('file', input.file);
-    const response = await apiFetch(`${API_BASE}/backup/old-database`, { method: 'POST', body });
-    return importResultSchema.parse(await handle<unknown>(response));
-  },
   getTaggingStatus: async () => {
     const response = await apiFetch(`${API_BASE}/tagging`);
     return taggingStatusSchema.parse(await handle<unknown>(response));
@@ -230,7 +224,14 @@ export const api = {
   getAppUpdate: async () => {
     const res = await apiFetch(`${API_BASE}/update`);
     const data = await handle<unknown>(res);
-    return z.object({ current: z.string(), latest: z.string().nullable(), newer: z.boolean(), url: z.string().url() }).parse(data);
+    return appUpdateSchema.parse(data);
+  },
+  getUpdateInstall: async () =>
+    updateInstallSchema.parse(await handle<unknown>(await apiFetch(`${API_BASE}/update/install`))),
+  installUpdate: async () =>
+    updateInstallSchema.parse(await handle<unknown>(await apiFetch(`${API_BASE}/update/install`, { method: 'POST' }))),
+  restartIntoUpdate: async () => {
+    await handle<unknown>(await apiFetch(`${API_BASE}/update/restart`, { method: 'POST' }));
   },
   reportWindowError: async (message: string) => {
     const res = await apiFetch(`${API_BASE}/report/window-error`, {

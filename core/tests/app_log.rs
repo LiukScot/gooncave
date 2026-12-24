@@ -40,7 +40,7 @@ async fn the_report_lists_background_work() {
     for line in [
         "Folder scan: ",
         "Favorites sync: idle",
-        "Files waiting for details: 0",
+        "Synced records waiting: 0 for files not here, 0 for sites not here, 0 other",
         "Automatic tagging: ",
     ] {
         assert!(jobs.contains(line), "{line} is missing from {jobs}");

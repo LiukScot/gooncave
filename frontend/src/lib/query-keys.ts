@@ -3,6 +3,7 @@ export const queryKeys = {
   originals: ['originals'] as const,
   report: ['report'] as const,
   appUpdate: ['app-update'] as const,
+  updateInstall: ['app-update', 'install'] as const,
   folders: {
     all: ['folders'] as const,
     list: () => [...queryKeys.folders.all, 'list'] as const

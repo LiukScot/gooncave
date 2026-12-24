@@ -57,11 +57,11 @@ it('blames the missing connection while offline and loads the file on reconnecti
 
 it('says why a file did not open and loads it again on request', async () => {
   vi.stubGlobal('fetch', vi.fn(async () =>
-    Response.json({ error: 'Turn on Sync pictures and videos.' }, { status: 503 })));
+    Response.json({ error: 'Turn on Sync files too.' }, { status: 503 })));
   render();
   act(() => failLoad!());
   await settle(() => document.querySelector('[role="alert"]') !== null);
-  expect(document.body.textContent).toContain('Turn on Sync pictures and videos.');
+  expect(document.body.textContent).toContain('Turn on Sync files too.');
 
   act(() => document.querySelector('button')!.click());
   expect(shownAttempt()).toBe('1');
