@@ -16,6 +16,7 @@ import { useSiteErrorToasts } from './useSiteErrorToasts';
 import { syncProgressText, useSubscriptionProgress } from './useSubscriptionProgress';
 
 import type { ExploreFeed, ExplorePost } from '@/api';
+import { UpdateCard } from '@/features/app-update/UpdateCard';
 import { useScrolledPastRead } from '@/features/read-marks/useScrolledPastRead';
 import { SelectionBar } from '@/features/selection/SelectionBar';
 import { useGridSelection } from '@/features/selection/useGridSelection';
@@ -134,6 +135,7 @@ export function ExploreView({
           >
             {title}
           </PageTitle>
+          <UpdateCard place="page" />
           <div className="row g-4">
             <div className="col-12">
               <div className="card bg-transparent text-foreground border-0 h-full content-shell-card">

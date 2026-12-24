@@ -4,11 +4,13 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { useUpdateNoticeStore } from '../app-update/updateNoticeStore';
+
 import { SettingsMenu } from './SettingsMenu';
 
-const platform = vi.hoisted(() => ({ ios: false }));
+const platform = vi.hoisted(() => ({ ios: false, newer: false }));
 vi.mock('@/lib/platform', () => ({ isIos: () => platform.ios }));
-vi.mock('@/hooks/appUpdate', () => ({ useAppUpdate: () => ({ data: undefined }) }));
+vi.mock('@/hooks/appUpdate', () => ({ useAppUpdate: () => ({ data: platform.newer ? { newer: true, latest: '2.12.0', current: '2.11.1' } : undefined }), versionName: (tag: string) => tag }));
 vi.mock('@/features/shell/PageTitle', () => ({ PageTitle: () => null }));
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, children, className }: { to: string; children: React.ReactNode; className?: string }) => (
@@ -23,6 +25,8 @@ let root: ReturnType<typeof createRoot> | null = null;
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
+  platform.newer = false;
+  useUpdateNoticeStore.setState({ notesOpen: false, closedVersion: null });
   document.body.innerHTML = '';
 });
 
@@ -44,4 +48,12 @@ it('leaves Shortcuts out on an iPhone, which has no keyboard', () => {
   const shown = links();
   expect(shown).not.toContain('/app/settings/shortcuts');
   expect(shown).toContain('/app/settings/appearance');
+});
+
+it('opens release notes from Settings even after dismissing the card', () => {
+  platform.newer = true;
+  useUpdateNoticeStore.setState({ closedVersion: '2.12.0' });
+  links();
+  act(() => document.querySelector('button')?.click());
+  expect(useUpdateNoticeStore.getState().notesOpen).toBe(true);
 });
