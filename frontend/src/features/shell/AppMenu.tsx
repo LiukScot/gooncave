@@ -2,12 +2,13 @@ import { Link, useLocation } from '@tanstack/react-router';
 import { Compass, History, Images, Rss, Settings, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { Dialog as DialogPrimitive } from 'radix-ui';
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 
 import { handleViewReselect } from './viewReselect';
 
 import type { ExploreFeed } from '@/api';
 import { DialogPortal, DialogOverlay } from '@/components/ui/dialog';
+import { UpdateCard } from '@/features/app-update/UpdateCard';
 import { useAppUpdate } from '@/hooks/appUpdate';
 import { useFingerOpening } from '@/lib/fingerOpening';
 import { useAppMenuStore } from '@/stores/appMenuStore';
@@ -116,10 +117,12 @@ function MenuLink({
 
 function MenuBody({
   detailOpen,
-  onReselect
+  onReselect,
+  notice
 }: {
   detailOpen: boolean;
   onReselect?: () => void;
+  notice?: ReactNode;
 }) {
   const newer = useAppUpdate().data?.newer === true;
   return (
@@ -134,6 +137,7 @@ function MenuBody({
         />
       ))}
       <div className="app-menu-end">
+        {notice}
         <MenuLink
           item={SETTINGS_ITEM}
           detailOpen={detailOpen}
@@ -211,7 +215,7 @@ export function AppMenu({ detailOpen }: { detailOpen: boolean }) {
   return (
     <>
       <aside className={`app-menu${detailOpen ? ' is-hidden' : ''}`}>
-        <MenuBody detailOpen={detailOpen} />
+        <MenuBody detailOpen={detailOpen} notice={<UpdateCard place="menu" />} />
       </aside>
       <DialogPrimitive.Root open={mounted} onOpenChange={setOpen}>
         <DialogPortal>

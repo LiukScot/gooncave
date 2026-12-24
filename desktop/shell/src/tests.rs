@@ -97,3 +97,33 @@ async fn the_end_of_the_window_s_lines_fails_what_still_waits() {
     assert_eq!(reply, Err(STOPPED.into()));
     assert!(closed);
 }
+
+#[test]
+fn portal_signals_become_one_percentage_and_an_outcome() {
+    use update::{step, Step};
+    use zbus::zvariant::{OwnedValue, Str};
+    let info = |fields: &[(&str, u32)]| {
+        fields
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), OwnedValue::from(*value)))
+            .collect::<HashMap<_, _>>()
+    };
+    let second_half = info(&[("n_ops", 2), ("op", 1), ("progress", 50), ("status", 0)]);
+    assert_eq!(step(&second_half), Step::Running(75));
+    assert_eq!(step(&info(&[])), Step::Running(0));
+    assert_eq!(step(&info(&[("status", 1)])), Step::Empty);
+    assert_eq!(step(&info(&[("status", 2)])), Step::Done);
+    let mut failed = info(&[("status", 3)]);
+    failed.insert(
+        "error_message".into(),
+        OwnedValue::from(Str::from("denied")),
+    );
+    assert_eq!(step(&failed), Step::Failed("denied".into()));
+}
+
+#[test]
+fn flatpak_identity_ignores_runtime_updates_and_requires_an_app_commit() {
+    let info = "runtime-commit=runtime\napp-commit=installed\n";
+    assert_eq!(update::app_commit(info).unwrap(), "installed");
+    assert!(update::app_commit("runtime-commit=runtime\napp-commit=").is_err());
+}

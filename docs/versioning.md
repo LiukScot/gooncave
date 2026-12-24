@@ -103,9 +103,23 @@ versions remain development placeholders. CI builds use the same package
 filenames inside run-specific artifacts and are not releases.
 
 Once a day a release build asks GitHub for the latest published release. When
-its tag is higher than the running version, the menu shows a dot and Settings
-opens with a row that links to the releases page. Drafts do not count, and a
-build without `GOONCAVE_VERSION` never asks.
+its tag is higher than the running version, a card says so: in the side menu of
+a wide window, at the top of Library and Explore on a phone. What's new opens
+the notes of that release, which are the text of the GitHub release. Closing the
+card keeps it away on that device until a newer version; the dot on the menu and
+the row at the top of Settings, which opens the same notes, stay. Drafts do not
+count, and a build without `GOONCAVE_VERSION` never asks. When GitHub does not
+answer, nothing shows and the app log says why.
+
+On iPhone the notes link to the releases page. The Flatpak installs the update
+itself through the Flatpak portal, shows the progress and offers Restart
+([ADR 0015](../adr/0015-flatpak-updates-itself.md)). It updates from where it was
+installed, so between publishing a release and the end of the `Flatpak
+repository` workflow the installed version can lag behind GitHub. Restart
+opens the version installed by Flatpak. The next launch compares that version
+with GitHub again. If the portal has nothing to install, the app compares the
+running and installed Flatpak commits so an update from the software center
+also offers Restart. If the portal disconnects, the app offers another try.
 
 The agent that started the run writes `**New**` and `**Fixed**` lists; omit
 empty lists. Mention the platform when a change applies only there. Compare
