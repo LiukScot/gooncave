@@ -449,6 +449,10 @@ are faster. Delete it to free the space; the next build recreates it.
 
 ## Explore engines
 
+When an Explore search is cancelled, the frontend stops the slow-site and
+timeout timers for each request immediately. A provider that ignores the
+abort signal cannot report a slow site to the next search.
+
 FurAffinity provides New without tag search. Shimmie provides New; unsupported
 Hot and Score options are excluded. Moebooru and Szurubooru approximate Hot with
 score in the last day. Gelbooru approximates bounded score periods with an ID

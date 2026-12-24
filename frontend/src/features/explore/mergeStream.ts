@@ -243,7 +243,11 @@ const settlePage = async (
   new Promise((resolve, reject) => {
     const parentSignal = options.signal;
     const controller = new AbortController();
-    const abortFromParent = () => controller.abort(parentSignal?.reason);
+    const abortFromParent = () => {
+      controller.abort(parentSignal?.reason);
+      cleanup();
+      reject(controller.signal.reason);
+    };
     let reportedSlow = false;
     const cleanup = () => {
       clearTimeout(timeout);
@@ -265,9 +269,8 @@ const settlePage = async (
       reportedSlow = true;
       options.onSlowSite?.(siteId, () => giveUp('Skipped'));
     }, options.slowSiteMs ?? DEFAULT_SLOW_SITE_MS);
-    if (parentSignal?.aborted) abortFromParent();
-    else
-      parentSignal?.addEventListener('abort', abortFromParent, { once: true });
+    if (parentSignal?.aborted) return abortFromParent();
+    parentSignal?.addEventListener('abort', abortFromParent, { once: true });
     Promise.resolve()
       .then(() => options.fetchPage(siteId, page, controller.signal))
       .then(
