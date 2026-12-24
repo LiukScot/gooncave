@@ -30,32 +30,6 @@ pub(crate) fn import_backup(c: &mut Connection, job: &Job, bytes: &[u8]) -> Resu
         Err(Stop::Unreadable(Unreadable::Damaged)) => return Err(Error::Invalid("This file is not a GoonCave backup, or it is damaged.".into())),
         Err(Stop::Unreadable(Unreadable::Newer)) => return Err(Error::Invalid("This backup comes from a newer GoonCave. Update GoonCave on this device, then import it again.".into())),
     }
-    applied_and_waiting(c, job)
-}
-
-/// Takes records brought in by hand as changes made now, like [`import_backup`].
-pub(crate) fn take(c: &mut Connection, job: &Job, records: Records) -> Result<Value> {
-    let at = now();
-    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(STAGE)?;
-    for ((kind, key), data) in records {
-        let at = change_time(&kind, Some(&data), &at);
-        stage(
-            &tx,
-            &Remote {
-                kind,
-                key,
-                data: Some(data),
-                at,
-            },
-        )?;
-    }
-    merge_staged(&tx)?;
-    tx.commit()?;
-    applied_and_waiting(c, job)
-}
-
-pub(super) fn applied_and_waiting(c: &mut Connection, job: &Job) -> Result<Value> {
     let applied = apply_pending(c, job)?;
     let waiting: i64 = c.query_row(crate::files::WAITING_BY_CAUSE, [], |r| r.get(0))?;
     Ok(json!({"applied": applied, "waiting": waiting}))

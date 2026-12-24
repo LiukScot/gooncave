@@ -85,7 +85,7 @@ const SETTINGS_ITEMS: {
   {
     to: '/app/settings/sync',
     label: 'Backup & sync',
-    description: 'Share your library with your other devices, save a backup or move from an old server.',
+    description: 'Share your library with your other devices or save a backup.',
     icon: FolderSync
   },
   {

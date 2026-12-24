@@ -163,6 +163,56 @@ async fn waiting_records_are_counted_by_what_they_wait_for() {
 }
 
 #[tokio::test]
+async fn records_of_a_removed_site_wait_uncounted_until_the_site_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = Database::open(&dir.path().join("data"), &dir.path().join("library")).unwrap();
+    let here = "a".repeat(64);
+    let away = "c".repeat(64);
+    let count = |c: &rusqlite::Connection| {
+        c.query_row(WAITING_BY_CAUSE, [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
+    };
+    let (removed, returned) = database
+        .call(move |c| {
+            c.execute_batch(&format!("
+                    INSERT INTO folders (id, user_id, path, type, status, created_at, updated_at)
+                      VALUES ('d', '{OWNER_ID}', '/library', 'LOCAL', 'ACTIVE', {NOW}, {NOW});
+                    INSERT INTO files (id, folder_id, path, size_bytes, mtime, sha256, media_type, location_type, created_at, updated_at)
+                      VALUES ('f', 'd', '/library/a.png', 1, {NOW}, '{here}', 'IMAGE', 'LOCAL', {NOW}, {NOW});
+                    INSERT INTO sync_records (kind, record_key, data, changed_at, applied) VALUES
+                      ('site', '[\"url:https://e6ai.net\"]', NULL, {NOW}, 1),
+                      ('site', '[\"E926\"]', NULL, {NOW}, 1),
+                      ('tag', '[\"{here}\",\"wolf\",\"url:https://e6ai.net\"]', '{{}}', {NOW}, 0),
+                      ('relation', '[\"{here}\",\"url:https://e6ai.net\",\"1\"]', '{{}}', {NOW}, 0),
+                      ('favorite', '[\"url:https://e6ai.net\",\"1\"]', '{{\"sha256\":\"{here}\"}}', {NOW}, 0),
+                      ('favorite', '[\"url:https://e6ai.net\",\"2\"]', NULL, {NOW}, 0),
+                      ('read_post', '[\"url:https://e6ai.net\",\"1\"]', '{{}}', {NOW}, 0),
+                      ('tag', '[\"{away}\",\"wolf\",\"E926\"]', '{{}}', {NOW}, 0),
+                      ('read_post', '[\"url:https://never.example\",\"1\"]', '{{}}', {NOW}, 0);
+                "))?;
+            let removed = count(c)?;
+            c.execute_batch(&format!("
+                    INSERT INTO user_booru_sites (id, user_id, name, engine, base_url, is_preset, enabled, sort_order, created_at, updated_at)
+                      VALUES ('s', '{OWNER_ID}', 'e6ai', 'e621', 'https://e6ai.net', 0, 1, 0, {NOW}, {NOW});
+                "))?;
+            Ok((removed, count(c)?))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        removed,
+        (2, 1, 1),
+        "only the missing file and the site never seen here"
+    );
+    assert_eq!(returned, (7, 1, 5), "the site's records count again");
+}
+
+#[tokio::test]
 async fn a_file_not_added_to_the_library_is_removed() {
     let dir = tempfile::tempdir().unwrap();
     let left = dir.path().join("half.jpg");

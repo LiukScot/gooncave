@@ -61,17 +61,11 @@ export const importResultSchema = z.object({
   applied: z.number().int().nonnegative(),
   waiting: z.number().int().nonnegative()
 });
-export type ImportResult = z.infer<typeof importResultSchema>;
 export const libraryProgressSchema = z.object({
   scanning: z.boolean(),
   files: z.number().int().nonnegative(),
   found: z.number().int().nonnegative(),
-  waiting: z.number().int().nonnegative(),
-  waitingFor: z.object({
-    missingFiles: z.number().int().nonnegative(),
-    missingSites: z.number().int().nonnegative(),
-    other: z.number().int().nonnegative()
-  })
+  waiting: z.number().int().nonnegative()
 });
 
 export const taggingStatusSchema = z.object({

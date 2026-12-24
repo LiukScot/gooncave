@@ -45,8 +45,8 @@ mod folder;
 mod google_drive;
 mod job;
 mod pending;
-use {cycle::*, folder::*, pending::*};
-pub(crate) use {device::*, job::*};
+pub(crate) use job::*;
+use {cycle::*, device::*, folder::*, pending::*};
 
 const SNAPSHOT: &str = "GoonCave/library.json.gz";
 const FOLDER: &str = "GoonCave/";
@@ -224,14 +224,14 @@ fn parts(key: &str) -> Result<Vec<String>> {
 
 /// Each record's data as JSON text, keyed by kind and record key. Text is far smaller than a
 /// parsed [`Value`], and the default `serde_json` map sorts keys, so equal data always has equal text.
-pub(crate) type Records = HashMap<(String, String), String>;
+type Records = HashMap<(String, String), String>;
 
 fn json_text(raw: &str, what: &str) -> Result<Value> {
     serde_json::from_str(raw).map_err(|e| Error::Storage(format!("invalid {what}: {e}")))
 }
 
 mod export;
-pub(crate) use export::export;
+use export::export;
 use export::export_kinds;
 
 // ---- Apply -------------------------------------------------------------------------------
