@@ -6,6 +6,10 @@ name: iPhone app
 on:
   workflow_call:
     inputs:
+      intel:
+        description: Use an Intel Mac for a manually requested build.
+        type: boolean
+        default: false
       skip:
         description: Report the build as skipped, for changes that cannot affect it.
         type: boolean
@@ -30,7 +34,7 @@ jobs:
   build:
     name: Build the IPA
     if: ${{ !inputs.skip }}
-    runs-on: &iphone-runner ${{ github.event_name == 'pull_request' && github.run_attempt == '2' && 'macos-26-intel' || 'macos-26' }}
+    runs-on: &iphone-runner ${{ github.event_name == 'workflow_dispatch' && inputs.intel && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 60
     env:
       VERSION: ${{ inputs.version }}

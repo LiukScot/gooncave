@@ -35,7 +35,7 @@ def retry(run_id):
     if pr['state'] != 'open' or pr['head']['sha'] != run['head_sha']:
         return
 
-    print('Retrying on Intel:', ', '.join(job['name'] for job in failed))
+    print('Retrying on ARM:', ', '.join(job['name'] for job in failed))
     subprocess.run(['gh', 'run', 'rerun', str(run_id), '--failed'], check=True)
 
 

@@ -1,0 +1,14 @@
+name: iPhone on Intel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    uses: ./.github/workflows/ios.yml
+    with:
+      intel: true
+      version: manual
