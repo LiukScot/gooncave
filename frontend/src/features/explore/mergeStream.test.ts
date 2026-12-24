@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   blockingSiteId,
@@ -415,6 +415,24 @@ describe('fillPages', () => {
 
     expect(more.posts).toEqual([]);
     expect(more.hasMore).toBe(false);
+  });
+
+  it('never reports a slow site after cancellation even when the request ignores abort', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const onSlowSite = vi.fn();
+      const fetchPage: PageFetcher = () => {
+        controller.abort();
+        return new Promise(() => undefined);
+      };
+      const search = openStreams(['stuck'], options(fetchPage, { signal: controller.signal, onSlowSite }));
+      await vi.runAllTimersAsync();
+      expect(onSlowSite).not.toHaveBeenCalled();
+      expect((await search).posts).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('abandons a search the caller has aborted', async () => {

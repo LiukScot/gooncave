@@ -227,9 +227,14 @@ pub(super) async fn from_folder(
         .prefix(".original-")
         .tempfile_in(&directory)?;
     let limit = u64::try_from(size).unwrap_or(0);
-    let got = folder
+    let Some(got) = folder
         .download(&format!("{MEDIA}{name}"), part.path(), limit)
-        .await?;
+        .await?
+    else {
+        // Another device removed it after the folder was listed.
+        db.originals.forget_listing();
+        return Ok(Some(false));
+    };
     install_from_folder(
         db,
         &folder_id,
@@ -237,7 +242,7 @@ pub(super) async fn from_folder(
         sha,
         &extension,
         part.path(),
-        got.as_deref(),
+        &got,
     )
     .await?;
     Ok(Some(true))
@@ -251,9 +256,9 @@ pub(super) async fn install_from_folder(
     sha: &str,
     extension: &str,
     part: &Path,
-    got: Option<&str>,
+    got: &str,
 ) -> Result<()> {
-    if got != Some(sha) {
+    if got != sha {
         return Err(Error::Remote(
             "The copy of this file in the sync folder is damaged. Open GoonCave on the device that has it to upload it again.".into(),
         ));

@@ -1237,6 +1237,26 @@ async fn keep_everything_downloads_in_the_background_and_refuses_a_damaged_copy(
         .unwrap();
     let error = fetch(&b.db, &id).await.unwrap_err().to_string();
     assert!(error.contains("damaged"), "{error}");
+
+    // The device that uploaded it removes it, while this one still has the old listing.
+    dav.0
+        .lock()
+        .unwrap()
+        .remove(&format!("/dav/GoonCave/media/{damaged}.png"));
+    let error = fetch(&b.db, &id).await.unwrap_err().to_string();
+    assert!(error.contains("neither the sync folder"), "{error}");
+    assert!(
+        b.db.originals.listing.lock().unwrap().is_none(),
+        "the next fetch lists the folder again"
+    );
+
+    // What this folder could not give says nothing about the next one.
+    let failed = || b.db.originals.failed.lock().unwrap().contains(&damaged);
+    assert!(failed());
+    note_move(&b.db, &damaged, false);
+    b.db.originals.leave_folder();
+    assert!(!failed());
+    assert!(b.db.originals.postponed.lock().unwrap().is_empty());
 }
 
 /// A backend that records what the core hands over, like the iPhone's background session.
@@ -1380,19 +1400,9 @@ async fn a_drive_that_does_not_answer_does_not_mark_every_download_as_failed() {
     assert!(b.db.originals.failed.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn connecting_another_folder_stops_the_uploads_to_the_old_one() {
+/// Connects `device` to the WebDAV folder at `url`, as the settings page does.
+async fn connect(device: &Device, url: &str) {
     use tower::ServiceExt;
-    // Takes connections and never answers.
-    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let old = format!("http://{}/dav", silent.local_addr().unwrap());
-    let (url, dav) = serve().await;
-    let files = fixtures();
-    let device = Device::open(&old, &[("a.png", &files.first)]).await;
-    choose(&device, json!({"upload": true})).await;
-    let worker = tokio::spawn(move_originals(device.db.clone()));
-    let _held = silent.accept().await.unwrap();
-
     let request = axum::http::Request::builder()
         .method("PUT")
         .uri("/sync/settings")
@@ -1403,6 +1413,21 @@ async fn connecting_another_folder_stops_the_uploads_to_the_old_one() {
         .unwrap();
     let app = crate::sync::routes().with_state(device.db.clone());
     assert_eq!(app.oneshot(request).await.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn connecting_another_folder_stops_the_uploads_to_the_old_one() {
+    // Takes connections and never answers.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let old = format!("http://{}/dav", silent.local_addr().unwrap());
+    let (url, dav) = serve().await;
+    let files = fixtures();
+    let device = Device::open(&old, &[("a.png", &files.first)]).await;
+    choose(&device, json!({"upload": true})).await;
+    let worker = tokio::spawn(move_originals(device.db.clone()));
+    let _held = silent.accept().await.unwrap();
+
+    connect(&device, &url).await;
     let uploaded = async {
         while !dav.files().keys().any(|path| path.contains("/media/")) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1446,6 +1471,25 @@ async fn a_file_no_longer_kept_is_taken_from_the_system() {
         transfers::finished(&b.db, &key, Outcome::Cancelled).await;
     }
     assert!(b.db.originals.failed.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn connecting_another_folder_takes_the_old_ones_downloads_from_the_system() {
+    let recorder = Arc::new(Recorder::default());
+    let (b, _dav, good, damaged) = waiting_downloads(&recorder).await;
+    let favorite = format!("{}{good}:site:1", queue::FAVORITE_KEY);
+    b.db.originals
+        .enqueued
+        .lock()
+        .unwrap()
+        .insert(good, favorite);
+    let (url, _other) = serve().await;
+    connect(&b, &url).await;
+    assert_eq!(
+        *recorder.cancelled.lock().unwrap(),
+        [format!("folder:{damaged}")],
+        "a download from a favorite's site goes on"
+    );
 }
 
 #[tokio::test]
