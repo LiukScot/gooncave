@@ -284,6 +284,13 @@ allowlist is enabled.
 | `POST /duplicates/policy/preview`, `/confirm`, `/retry`, `GET /duplicates/policy/status` | Plan a policy (`favorite_all` or `preferred_only` with configured sites), confirm a preview within 15 minutes, and follow the background run. A stale preview returns HTTP 409 |
 | `GET /tagging` | Device-only enable state, availability, model size, download/file progress and recovery error |
 | `PUT /tagging` | `{ "enabled": true/false }`; enable the model download and backfill, or stop while keeping completed tags |
+| `GET/PUT /originals` | This device's **Sync pictures and videos** choices: `{ "upload", "keepAll" }`, where PUT changes the ones it receives. GET adds `defaultKeepAll`, `folderConnected`, `localBytes` and the worker's `status` (`{}` until its first pass). A PUT also retries the originals that could not be fetched |
+| `GET /originals/preview?keepAll=` | What that choice would change: `download`, `free` (at most) and `staying` (favorites whose post is gone), each `{ files, bytes }` |
+| `GET/PUT /files/{id}/keep` | `{ kept, locationType }`; PUT `{ "kept": true/false }` keeps the original on this device, downloading it if missing, or lets the setting decide again |
+| `POST /files/{id}/release` | The detail view closed: an original that opening it downloaded leaves this device again, unless it is kept or the device keeps every file. HTTP 204 |
+| `GET /trash`, `POST /trash/{sha}/restore`, `POST /trash/empty` | `{ files, days }`, each file with `trashedAt` and `purgeAt`; restore one, or delete all for good. HTTP 400 when the file to restore is already gone |
+| `GET/PUT /trash/settings` | `{ "enabled": true/false }`; GET adds `days` |
+| `GET /update` | `{ current, latest, newer, url }`: whether GitHub has a newer published release; the answer is reused for a day. `latest` is `null` for a build made by hand or when GitHub does not answer |
 
 Invalid setting bodies and queries return HTTP 400. Storage failures return HTTP 500
 with disk-space and permissions guidance. Features not yet implemented

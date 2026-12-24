@@ -222,11 +222,13 @@ opposite ways. Custom sites in its preferred list travel by address.
   locked: the system downloads them and wakes the app to add each file. When
   the iPhone is full they stop with a message until a file fits again. A
   download that Google Drive refuses because its login ended, or because it is
-  busy, is handed over again.
+  busy or got too many requests, is handed over again.
 - When the owner connects another folder or disconnects, uploads to the old
   folder stop at once, and so does a sync in progress. It then starts over with
   the folder connected by then. Without one, it only finishes applying the
-  records it had already received.
+  records it had already received. Downloads of originals the iPhone still runs
+  for the old folder stop too, and originals the old folder could not give are
+  tried again.
 - The detail view of a file has **Keep on this device**. It downloads the
   original and keeps it whatever the setting says.
 - An original that is not on the device loads when it is opened: from the sync

@@ -64,7 +64,12 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
         defer { UserDefaults.standard.removeObject(forKey: stored) }
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(status) else {
-            let busy = status == 429 || status >= 500
+            // Google Drive also answers 403 when this account sent too many requests; the core's own
+            // requests read the same two reasons (`busy` in core/src/drive.rs).
+            let limited = status == 403 && ["rateLimitExceeded", "userRateLimitExceeded"].contains {
+                (try? String(contentsOf: location, encoding: .utf8))?.contains("\"\($0)\"") == true
+            }
+            let busy = status == 429 || status >= 500 || limited
             return report(key, status == 401 ? 4 : busy ? 5 : 2, "The server answered \(status).")
         }
         guard let path = UserDefaults.standard.string(forKey: stored) else {

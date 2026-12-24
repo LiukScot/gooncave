@@ -284,7 +284,7 @@ pub(crate) struct Job {
     /// One fetch per file at a time: opening a file while the worker downloads it waits.
     fetching: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Files whose original could not be fetched since the app started; not retried in the
-    /// background until a restart.
+    /// background until a restart or until this device uses another sync folder.
     failed: Mutex<HashSet<String>>,
     /// Files the sync folder did not take or give, the longest waiting first. They move after
     /// every other file, so one the folder always refuses does not keep the rest waiting. The
@@ -341,9 +341,28 @@ impl Job {
         *self.listing.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
-    /// Lets go of the last sync folder, once this device uses another one or none.
+    /// Lets go of the last sync folder, once this device uses another one or none. What the last
+    /// folder could not give or take says nothing about the next one, so those files start over.
     pub(crate) fn leave_folder(&self) {
         self.forget_listing();
+        self.failed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.postponed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        // The system keeps trying a server that is gone for days, which would fill the queue.
+        // Each entry leaves `enqueued` once the system reports the cancellation.
+        if let Some(transfers) = transfers::get() {
+            self.enqueued
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .values()
+                .filter(|key| key.starts_with(queue::FOLDER_KEY))
+                .for_each(|key| transfers.cancel(key));
+        }
         self.folder_changed.notify_one();
     }
 

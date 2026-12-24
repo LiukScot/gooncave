@@ -169,7 +169,7 @@ pub(super) async fn install_transfer(db: &Database, key: &Key<'_>, part: &Path) 
                 .await
                 .map_err(|error| Error::Storage(error.to_string()))??;
             let (folder_id, directory) = db.call(|c| synced_folder(c)).await?;
-            install_from_folder(db, &folder_id, &directory, sha, extension, part, Some(&got)).await
+            install_from_folder(db, &folder_id, &directory, sha, extension, part, &got).await
         }
         Key::Favorite {
             provider,
