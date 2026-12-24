@@ -12,7 +12,7 @@ const toastError = vi.hoisted(() => vi.fn());
 vi.mock('@/components/confirm-dialog', () => ({ useConfirm: () => confirm }));
 vi.mock('sonner', () => ({ toast: { error: toastError } }));
 vi.mock('./OriginalsSettings', () => ({ OriginalsSettings: () => null }));
-vi.mock('./BackupSettings', () => ({ BackupFile: () => null, OldServerImport: () => null }));
+vi.mock('./BackupSettings', () => ({ BackupFile: () => null }));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 

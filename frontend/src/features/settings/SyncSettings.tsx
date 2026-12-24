@@ -4,7 +4,7 @@ import type { LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { BackupFile, OldServerImport } from './BackupSettings';
+import { BackupFile } from './BackupSettings';
 import { OriginalsSettings } from './OriginalsSettings';
 
 import { api } from '@/api';
@@ -17,7 +17,7 @@ import { useErrorToast } from '@/lib/useErrorToast';
 const SETTINGS_KEY = ['sync', 'settings'] as const;
 const STATUS_KEY = ['sync', 'status'] as const;
 const GOOGLE_KEY = ['sync', 'google'] as const;
-const SHARED = 'Every device you connect to the same folder shares tags, stars, favorites, read marks, sources and settings. Booru passwords and keys stay on each device; grid columns and automatic tagging are set per device. Pictures and videos go to the folder only if you sync them below; a file that stays on this device keeps its tags and stars here too, unless it is a booru favorite.';
+const SHARED = 'Your devices share tags, stars, favorites, read marks, sources and settings. Passwords and keys stay on each device.';
 const inputClass = 'form-control form-control-sm bg-background text-foreground border-secondary';
 const when = (iso: string) =>
   new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
@@ -94,7 +94,6 @@ export function SyncSettings() {
       <Section id="sync-devices-heading" title="Sync between devices"><DeviceSync /></Section>
       <Section id="originals-heading" title="Pictures and videos"><OriginalsSettings /></Section>
       <Section id="backup-file-heading" title="Backup file"><BackupFile /></Section>
-      <Section id="old-server-heading" title="Move from an old GoonCave server"><OldServerImport /></Section>
     </div>
   );
 }
@@ -319,8 +318,7 @@ function DeviceSync() {
           onClick={() => disconnect.mutate()}>Disconnect</button>
       </div>
       <p className="text-muted-foreground text-xs mt-3">
-        {SHARED} Changes upload a few seconds after you make them. One backup a day goes to the folder's
-        GoonCave/backups, and the last 14 are kept.
+        {SHARED} The folder also keeps the last 14 daily backups.
       </p>
     </section>
   );
