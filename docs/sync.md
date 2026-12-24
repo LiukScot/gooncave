@@ -93,9 +93,6 @@ The reasons are in [ADR 0014](../adr/0014-sync-changes-as-small-files.md).
 - Settings → Backup & sync downloads a backup file with every shared record,
   and imports one. The records of files removed with their site stay out, so
   an import does not bring those files back.
-- It also imports one account from the database of an old GoonCave server.
-  Stop the server, copy `storage/data.db` (or the file named by `DATA_FILE`)
-  and copy its media files into the library folder.
 - An import adds and updates records; it never deletes. Its records count as
   changes made at the time of the import, so they win over older ones and
   reach the other devices at the next sync. Favorite choices keep their own
@@ -181,7 +178,7 @@ opposite ways. Custom sites in its preferred list travel by address.
 
 ### In the sync folder
 
-- **Sync pictures and videos** is a setting of each device. On, it uploads
+- **Sync files too** is a setting of each device. On, it uploads
   every original it has to the folder. It is off by default; the setting
   shows how much space the files need.
 - A file's records (its metadata, tags, stars, sources, read marks and WD14
@@ -375,7 +372,13 @@ stores the sync state beside them, in `sync_records`:
   current time. This covers tables without a change time (`user_settings`,
   `tag_aliases`) and writes that delete and reinsert rows.
 - A record whose file or site this device lacks is not a deletion. It stays
-  in `sync_records`, waiting, and is applied when the file arrives.
+  in `sync_records`, waiting, and is applied when the file or site arrives.
+- Records of a site removed here also stay waiting, so adding the site again
+  brings them back.
+- Waiting records are normal, so Settings → Backup & sync does not show them.
+  Their count is in the log on Settings → Report issue, by cause: files not
+  here, sites not here, other. It leaves out files deleted here and sites
+  removed here.
 - `sync_folder_originals` (per device, not synced) lists the originals the
   folder held at the last listing. A file is compared and exported only when
   that list, a booru favorite or an earlier file record in `sync_records`

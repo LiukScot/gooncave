@@ -82,7 +82,7 @@ impl Sites {
 }
 
 /// What this device has: its files by hash and its sites.
-pub(crate) struct Device {
+pub(super) struct Device {
     pub(super) files: HashMap<String, Vec<(String, String)>>,
     pub(super) sites: Sites,
     /// Files whose original another device can get: the sync folder held it at the last
@@ -93,7 +93,7 @@ pub(crate) struct Device {
 }
 
 impl Device {
-    pub(crate) fn load(c: &Connection) -> Result<Self> {
+    pub(super) fn load(c: &Connection) -> Result<Self> {
         let mut files: HashMap<String, Vec<(String, String)>> = HashMap::new();
         let mut statement = c.prepare(
             "SELECT f.sha256, f.id, f.path FROM files f JOIN library_folders lf ON lf.id = f.folder_id

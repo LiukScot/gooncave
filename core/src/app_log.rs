@@ -335,7 +335,11 @@ async fn jobs(db: &Database) -> Vec<String> {
     };
     match tokio::time::timeout(DATABASE_WAIT, counts).await {
         Ok(Ok((Json(library), Json(tagging)))) => {
-            lines.push(format!("Files waiting for details: {}", library["waiting"]));
+            let causes = &library["waitingFor"];
+            lines.push(format!(
+                "Synced records waiting: {} for files not here, {} for sites not here, {} other",
+                causes["missingFiles"], causes["missingSites"], causes["other"]
+            ));
             lines.push(format!(
                 "Automatic tagging: {}, {}, {} of {}",
                 if tagging["enabled"] == true {
