@@ -27,6 +27,7 @@ import { useOpenLibraryAside } from './useOpenLibraryAside';
 import { GALLERY_SCROLL_KEY, rememberListPlace } from './windowScroll';
 
 import type { DeviceProfile, FileItem } from '@/api';
+import { UpdateDialog } from '@/features/app-update/UpdateDialog';
 import { useDuplicatesController } from '@/features/duplicates/useDuplicatesController';
 import { useSourceFavoritesController } from '@/features/favorites-source/useSourceFavoritesController';
 import { useFileDetailController } from '@/features/file-detail/useFileDetailController';
@@ -291,6 +292,7 @@ function DeviceAppShell({ authUser }: { authUser: DeviceProfile }) {
         <AppMenu
           detailOpen={Boolean(fileDetailCtl.selectedFile) || Boolean(exploreNav)}
         />
+        <UpdateDialog />
         <div className="search-lens-slot" />
         <div className="container page-shell">
           <Outlet />

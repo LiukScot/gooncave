@@ -14,12 +14,17 @@ const ICON = path.join(__dirname, '..', 'icons', 'app-icon-512.png');
 // The Flatpak sets GOONCAVE_CORE; a development run uses the debug build.
 const CORE = process.env.GOONCAVE_CORE ?? path.join(__dirname, '..', '..', 'target', 'debug', 'gooncave-desktop');
 
+// desktop/flatpak/gooncave.sh opens the installed update after this exit code: a relaunch from
+// here would stay in this sandbox, which keeps the old version.
+const RESTART_INTO_UPDATE = 75;
+
 let core = null;
 let origin = null;
 let engine = null;
 let window = null;
 let closing = false;
 let reopen = false;
+let restart = false;
 let failure = null;
 
 const send = (message) => {
@@ -177,6 +182,9 @@ const receive = (line) => {
     openWindow();
   } else if (message.failed) {
     failure = message.failed;
+  } else if (message.restart) {
+    restart = true;
+    quit();
   } else if (Number.isInteger(message.id) && message.fetch && engine) {
     answer(message.id, engine.fetch(message.fetch));
   } else if (Number.isInteger(message.id) && message.file && engine) {
@@ -208,6 +216,7 @@ const startCore = () => {
     // The window is gone already: a core that stopped badly while closing says why on stderr.
     if (closing) {
       if (code !== 0) console.error(`The core ended with ${code ?? signal} while closing.`);
+      if (restart) return app.exit(RESTART_INTO_UPDATE);
       if (reopen) app.relaunch();
       app.quit();
       return;

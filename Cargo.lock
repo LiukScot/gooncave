@@ -1668,11 +1668,13 @@ name = "gooncave-desktop"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "futures-util",
  "gooncave-core",
  "include_dir",
  "mime_guess",
  "serde_json",
  "tokio",
+ "zbus",
 ]
 
 [[package]]
@@ -5093,6 +5095,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -6247,6 +6250,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_repr",
+ "tokio",
  "tracing",
  "uds_windows",
  "uuid",

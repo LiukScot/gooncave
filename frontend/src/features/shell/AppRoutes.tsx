@@ -9,6 +9,7 @@ import { PageTitle } from './PageTitle';
 import { GALLERY_SCROLL_KEY, useWindowScrollScreen } from './windowScroll';
 
 import { api } from '@/api';
+import { UpdateCard } from '@/features/app-update/UpdateCard';
 import { AddSitePicker, AddSiteStep, presetByChoice } from '@/features/booru-sites/AddSitePage';
 import { SitePage } from '@/features/booru-sites/SitePage';
 import { DuplicatesView } from '@/features/duplicates/DuplicatesView';
@@ -89,6 +90,7 @@ export function GalleryRouteView() {
           >
             Library
           </PageTitle>
+          <UpdateCard place="page" />
           <div className="row g-4">
             <GalleryView
               {...galleryCtl.viewProps}
