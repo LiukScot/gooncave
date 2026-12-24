@@ -19,12 +19,13 @@ class RetryTests(unittest.TestCase):
         ]
         self.run = dict(run_attempt=1, conclusion='failure', head_sha='abc', pull_requests=[dict(number=7)])
         self.pr = dict(state='open', head=dict(sha='abc'))
+        message = 'The job was not acquired by Runner of type hosted even after multiple attempts'
         self.responses = {
             'actions/runs/42/jobs?per_page=100': dict(jobs=self.jobs, total_count=len(self.jobs)),
             'actions/runs/42': self.run,
             'pulls/7': self.pr,
-            'check-runs/1/annotations': [dict(annotation_level='failure', message=ios_retry.NO_RUNNER)],
-            'check-runs/2/annotations': [dict(annotation_level='failure', message=ios_retry.NO_RUNNER)],
+            'check-runs/1/annotations': [dict(annotation_level='failure', message=message)],
+            'check-runs/2/annotations': [dict(annotation_level='failure', message=message)],
         }
 
     def check_retry(self, expected):
