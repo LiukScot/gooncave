@@ -17,6 +17,26 @@ them sees, and what to check by hand before a release.
 | Desktop window | `npm run test:desktop` | Electron with the desktop core | The native window: closing, title bar, drag regions, window colour |
 | iPhone shell | `cargo test --locked -p gooncave-ios` (CI, macOS) | Rust | The shell's bridge to the core; no screen |
 
+## When GitHub cannot assign a Mac
+
+The IPA and iPhone shell tests start independently on `macos-26`. For pull
+requests, the second attempt uses `macos-26-intel`, including a manual
+rerun. The iPhone target stays ARM64. Later manual attempts, cache warming
+and releases use the original runner.
+
+After the first CI run finishes, `ios-retry.yml` checks that the PR is
+still open at the same commit. It requests one rerun of failed jobs only
+when every unsuccessful job was an iPhone job cancelled before starting
+and GitHub reported that no hosted runner took it. A successful IPA stays
+available when only the shell test needs a Mac. A code failure, manual
+cancellation or missing evidence leaves the run for inspection.
+
+Only the retry job has permission to rerun CI. It uses the default branch's
+script and reads GitHub metadata without executing PR code or artifacts.
+The release planning check runs `test_ios_retry.py`. Before merging a
+change to runner selection, verify both jobs on the second attempt of
+the PR, including the unsigned ARM64 IPA, Xcode build and Core ML check.
+
 ## Checks every browser test makes
 
 Specs import `test` and `expect` from `tests/helpers.ts`, not from
