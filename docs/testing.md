@@ -19,10 +19,9 @@ them sees, and what to check by hand before a release.
 
 ## When GitHub cannot assign a Mac
 
-The IPA and iPhone shell tests start independently on `macos-26`. For pull
-requests, the second attempt uses `macos-26-intel`, including a manual
-rerun. The iPhone target stays ARM64. Later manual attempts, cache warming
-and releases use the original runner.
+The IPA and iPhone shell tests start independently on `macos-26`. All PR
+attempts, including manual reruns, use ARM Macs. Releases and cache warming
+also stay on ARM.
 
 After the first CI run finishes, `ios-retry.yml` checks that the PR is
 still open at the same commit. It requests one rerun of failed jobs only
@@ -33,9 +32,14 @@ cancellation or missing evidence leaves the run for inspection.
 
 Only the retry job has permission to rerun CI. It uses the default branch's
 script and reads GitHub metadata without executing PR code or artifacts.
-The release planning check runs `test_ios_retry.py`. Before merging a
-change to runner selection, verify both jobs on the second attempt of
-the PR, including the unsigned ARM64 IPA, Xcode build and Core ML check.
+The release planning check runs `test_ios_retry.py`.
+
+If ARM Macs remain unavailable, open **Actions → iPhone on Intel → Run
+workflow** and select the branch, or run `gh workflow run ios-intel.yml
+--ref <branch>`. This separate run uses `macos-26-intel` for the shell tests
+and unsigned ARM64 IPA. It uploads the `gooncave-iphone` artifact and
+does not replace the required PR checks. Intel setup can take longer
+because Homebrew may compile tools from source.
 
 ## Checks every browser test makes
 
