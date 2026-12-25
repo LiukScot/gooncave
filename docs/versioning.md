@@ -141,6 +141,11 @@ Google requires the home page and privacy policy for Drive sign-in. A change goe
 online with the next release or with that command. Update the policy, and its
 date, in the change that sends new data anywhere or stores new data in Drive.
 
+Settings → Donate opens `https://lu-scot.github.io/gooncave/support.html`
+in the system browser on desktop and iPhone. The shared Settings menu has
+no store-specific visibility filter. Publish the page before distributing
+a build that links to it.
+
 The Support page displays public SEPA details. Copy IBAN removes grouping
 spaces. Without JavaScript the details stay visible for manual copying. When
 changing the recipient or IBAN, regenerate `website/sepa.png` locally with

@@ -6,6 +6,7 @@ import {
   Download,
   EyeOff,
   FolderSync,
+  Heart,
   Keyboard,
   Palette,
   Rss,
@@ -159,8 +160,20 @@ export function SettingsMenu() {
           </Link>
         ))}
       </div>
-
-
+      <footer className="mt-3 mb-4 text-center text-xs text-muted-foreground">
+        <a
+          href="https://lu-scot.github.io/gooncave/support.html"
+          rel="noreferrer"
+          className="inline-flex min-h-11 items-center gap-1"
+        >
+          <Heart className="size-3 shrink-0" aria-hidden="true" />
+          Donate
+        </a>
+        <p>
+          Logo by <a className="underline" href="https://www.instagram.com/laskystar/" rel="noreferrer">laskystar</a>.
+          {' '}Inspired by <a className="underline" href="https://github.com/clynamic/e1547" rel="noreferrer">e1547</a>.
+        </p>
+      </footer>
     </div>
   );
 }

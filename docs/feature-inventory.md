@@ -11,7 +11,8 @@ here in the same change.
 
 ## Website
 
-[Support](../website/support.html) opens from the home and privacy pages.
+[Support](../website/support.html) opens from the home and privacy pages
+and from Settings → Donate in the app.
 Visitors can reveal SEPA details, copy the IBAN or scan the QR code in a
 compatible banking app. GitHub Sponsors accepts one-time and monthly
 contributions. Contributions are optional and unlock no features.
@@ -54,6 +55,7 @@ The website collects no payment information.
 | Appearance | `/app/settings/appearance`, `frontend/src/features/settings/AppearanceSettings.tsx` | None; stored on the device | Choose mode, accent and the quick button beside each page's main corner button; the choice survives a restart. |
 | Extra settings | `/app/settings/extra`, `frontend/src/features/settings/ExtraSettings.tsx` | `GET /settings/extra`, `PUT /settings/extra`, `GET /cache` | Change display preferences. Debug info, off by default, shows the counts of automatic tagging, the Keep the best quality progress and the space the cache uses. Errors that tell you what to do stay visible without it. |
 | Keep the best quality | `/app/settings/extra`, `frontend/src/features/settings/BestQualityProgress.tsx` | `GET /best-quality/status`, `PUT /settings/extra` | Off by default. When a post shows a library picture, video or GIF with more pixels, or as many with less compression, the better file replaces it in place and keeps its tags, stars, marks, favorites and Library place; the old file goes to the trash. A video or a GIF is replaced only by one of its own format, with the same length, frames and sound. With Debug info also on, Extra shows the progress: state (also when videos wait for Wi-Fi on iPhone), files compared, outcomes and the latest replacements. |
+| Donate and credits | Settings, `frontend/src/features/settings/SettingsMenu.tsx` | None | Open the Support page in the system browser from the centered Donate link below the settings list. The credits below it link to laskystar and e1547. |
 | Report issue | `/app/settings/report`, `frontend/src/features/settings/ReportIssueSettings.tsx` | `GET /report`, `POST /report/window-error` | Read the latest log, edit it, copy it or open a prefilled GitHub issue. |
 | New version | `/app/settings` and every main page, `frontend/src/features/app-update/` | `GET /update`, `GET/POST /update/install`, `POST /update/restart` | When GitHub has a newer release, a card says so in the side menu, or at the top of Library and Explore on a phone, until it is closed; What's new shows the release notes. On Linux, Update installs it with its progress and Restart opens it; on iPhone, Open releases opens the page. A failed install offers Try again and the releases page. |
 | Health | None | `GET /health` | The interface can tell that the core is running. |
