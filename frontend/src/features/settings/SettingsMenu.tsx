@@ -160,7 +160,7 @@ export function SettingsMenu() {
           </Link>
         ))}
       </div>
-      <footer className="mt-3 mb-4 text-center text-xs text-muted-foreground">
+      <footer className="mt-3 text-center text-xs text-muted-foreground">
         <a
           href="https://lu-scot.github.io/gooncave/support.html"
           rel="noreferrer"
