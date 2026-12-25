@@ -349,20 +349,21 @@ export function PanelMultiChoice({
   options
 }: {
   label: string;
-  options: { label: string; pressed: boolean; disabled?: boolean; onToggle: () => void }[];
+  options: { key?: string; icon?: ReactNode; label: string; pressed: boolean; disabled?: boolean; onToggle: () => void }[];
 }) {
   return (
     <div className="btn-group panel-choice" role="group" aria-label={label}>
       {options.map((option) => (
         <button
-          key={option.label}
+          key={option.key ?? option.label}
           type="button"
           className={`btn btn-${option.pressed ? 'primary' : 'outline-light'}`}
           aria-pressed={option.pressed}
           disabled={option.disabled}
           onClick={option.onToggle}
         >
-          {option.label}
+          {option.icon}
+          {option.icon ? <span className="truncate">{option.label}</span> : option.label}
         </button>
       ))}
     </div>

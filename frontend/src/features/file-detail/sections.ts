@@ -266,8 +266,6 @@ export const buildTagSourceSummary = (
 };
 
 export type HighlightContext = {
-  displayFilterActive: boolean;
-  displaySet: ReadonlySet<string>;
   booruSiteNameById: Readonly<Record<string, string>>;
 };
 
@@ -284,16 +282,15 @@ const runResults = (run: ProviderRun): RunResult[] =>
     ? run.results
     : [{ sourceUrl: run.sourceUrl ?? null, score: run.score ?? null, sourceName: null, distance: null }];
 
-/** One match as a highlight, or null when it has no link, is filtered out or scores too low. */
+/** One match as a highlight, or null when it has no link or scores too low. */
 const highlightFor = (
   run: ProviderRun,
   provider: ProviderKind,
   result: RunResult,
-  { displayFilterActive, displaySet, booruSiteNameById }: HighlightContext
+  { booruSiteNameById }: HighlightContext
 ): ProviderHighlight | null => {
   if (!result?.sourceUrl) return null;
   const sourceKey = sourceKeyFromResult(result.sourceUrl, result.sourceName ?? null);
-  if (displayFilterActive && (!sourceKey || !displaySet.has(sourceKey))) return null;
   const score = resolveProviderScore(provider, result);
   if (score === null || score < (providerScoreThresholds[provider] ?? 0)) return null;
   return {

@@ -21,11 +21,17 @@ async fn automatic_search_requires_an_enabled_selected_booru() {
                 VALUES ('active',?1,'Example','e621','https://example.test',1,'E621',1,0,'now','now'),
                 ('disabled',?1,'Disabled','danbooru','https://disabled.test',1,'DANBOORU',0,1,'now','now')", [OWNER_ID])?;
             crate::db::write_setting(c,"source_targets", &json!(["WD14","MANUAL","unknown","DANBOORU"]))?;
-            assert_eq!(automatic_targets(c)?, json!([]));
+            assert_eq!(automatic_targets(c)?.1, json!([]));
+            crate::db::write_setting(c,"source_targets", &json!(["url:https://example.test"]))?;
+            assert_eq!(automatic_targets(c)?.1, json!(["e621"]));
+            crate::db::write_setting(c,"source_targets", &json!(["active"]))?;
+            assert_eq!(search_settings(c)?, (true,json!(["E621"])));
             crate::db::write_setting(c,"source_targets", &json!(["E621","active","DANBOORU"]))?;
-            assert_eq!(automatic_targets(c)?, json!(["e621"]));
+            assert_eq!(automatic_targets(c)?.1, json!(["e621"]));
             c.execute("UPDATE user_booru_sites SET enabled=0 WHERE id='active'", [])?;
-            assert_eq!(automatic_targets(c)?, json!([]));
+            assert_eq!(automatic_targets(c)?.1, json!([]));
+            write_setting(c,"source_automatic",&json!("invalid"))?;
+            assert!(automatic_targets(c).is_err());
             assert_eq!(read_setting(c,"source_targets", &json!([]))?, json!(["E621","active","DANBOORU"]));
             Ok(())
         }).await.unwrap();
@@ -448,29 +454,27 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
     const DAY: i64 = 24 * HOUR;
     type Run = (&'static str, i64, Option<&'static str>);
     /// The saved runs with their age in minutes, whether SauceNAO has a key, the minutes
-    /// Fluffle is paused for, the minutes until the next search, and whether the file finished
-    /// its first week of Fluffle searches without a source.
-    type Case = (&'static [Run], bool, u64, i64, bool);
+    /// Fluffle is paused for, the minutes until the next search.
+    type Case = (&'static [Run], bool, u64, i64);
     const LIMITED: &[Run] = &[
         ("FLUFFLE", 2 * HOUR, None),
         ("SAUCENAO", HOUR, Some(source_remote::SAUCE_DAILY_LIMIT)),
     ];
     let cases: [Case; 14] = [
-        (&[], true, 0, 0, false),
-        (&[], true, 30, 30, false),
-        (LIMITED, true, 0, 0, false),
-        (LIMITED, false, 0, 22 * HOUR, false),
-        (&[("FLUFFLE", HOUR, None)], false, 0, 23 * HOUR, false),
-        (&[("FLUFFLE", HOUR, None)], true, 0, 0, false),
-        (&[("FLUFFLE", 25 * HOUR, None)], false, 30, 30, false),
+        (&[], true, 0, 0),
+        (&[], true, 30, 30),
+        (LIMITED, true, 0, 0),
+        (LIMITED, false, 0, 22 * HOUR),
+        (&[("FLUFFLE", HOUR, None)], false, 0, 23 * HOUR),
+        (&[("FLUFFLE", HOUR, None)], true, 0, 0),
+        (&[("FLUFFLE", 25 * HOUR, None)], false, 30, 30),
         // A week without a source: searched again a week after the last search.
-        (&[("FLUFFLE", 8 * DAY, None)], false, 0, 0, true),
+        (&[("FLUFFLE", 8 * DAY, None)], false, 0, 0),
         (
             &[("FLUFFLE", 8 * DAY, Some(source_remote::REQUEST_LIMIT))],
             false,
             0,
             0,
-            false,
         ),
         (
             &[
@@ -480,14 +484,12 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
             false,
             0,
             7 * DAY - HOUR,
-            true,
         ),
         (
             &[("FLUFFLE", 8 * DAY, None), ("SAUCENAO", HOUR, None)],
             true,
             0,
             0,
-            true,
         ),
         // One search past the first week: the next waits two weeks, then four.
         (
@@ -495,7 +497,6 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
             false,
             0,
             4 * DAY,
-            true,
         ),
         (
             &[
@@ -506,9 +507,8 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
             false,
             0,
             -2 * DAY,
-            true,
         ),
-        // Three searches past the first week: every 90 days from then on.
+        // Three searches past the first week: one last search after 90 days.
         (
             &[
                 ("FLUFFLE", 200 * DAY, None),
@@ -519,7 +519,6 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
             false,
             0,
             40 * DAY,
-            true,
         ),
     ];
     let directory = tempfile::tempdir().unwrap();
@@ -554,7 +553,7 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
     db.call(|c| crate::db::write_setting(c, "source_targets", &json!(["E621"])))
         .await
         .unwrap();
-    for (number, (runs, keyed, pause, minutes, failed)) in cases.into_iter().enumerate() {
+    for (number, (runs, keyed, pause, minutes)) in cases.into_iter().enumerate() {
         db.call(move |c| {
                 c.execute("DELETE FROM provider_runs", [])?;
                 c.execute("DELETE FROM provider_credentials", [])?;
@@ -573,10 +572,10 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
             tokio::time::Instant::now() + Duration::from_secs(pause * 60),
         );
         let (next, counts) = shown("file").await;
-        let (failed, queued) = (i64::from(failed), i64::from(minutes <= 0));
+        let queued = i64::from(minutes <= 0);
         assert_eq!(
             counts,
-            json!({"total":1,"matched":0,"pending":1-failed,"failed":failed,"queued":queued}),
+            json!({"total":1,"matched":0,"pending":1,"failed":0,"queued":queued}),
             "case {number}"
         );
         assert_eq!(next["state"], "scheduled", "case {number}");
@@ -615,9 +614,8 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
             "case {number}: a background window stays open only while a search ran"
         );
     }
-    // Search again queues a file at once, even one far from its next 90-day search.
     change("DELETE FROM provider_runs").await.unwrap();
-    for days in [200, 150, 100, 50] {
+    for days in [300, 290, 275, 240, 145] {
         db.call(move |c| {
             Ok(c.execute(
                 "INSERT INTO provider_runs (id,file_id,provider,status,cached_hit,created_at)
@@ -628,26 +626,93 @@ async fn the_next_search_of_a_file_follows_the_scheduler() {
         .await
         .unwrap();
     }
-    assert_eq!(shown("file").await.1["queued"], 0);
-    db.call(|c| {
-        crate::db::write_setting(
-            c,
-            SEARCH_AGAIN,
-            &json!(crate::library::iso_millis(SystemTime::now())),
+    assert_eq!(
+        shown("file").await,
+        (
+            json!({"state":"stopped"}),
+            json!({"total":1,"matched":0,"pending":0,"failed":1,"queued":0})
         )
+    );
+    assert!(!tick(&db, &Transport::default(), None).await);
+    db.call(|c| {
+        let snapshot = source_store::file(c, "file")?.unwrap();
+        for _ in 0..70 {
+            let run = source_store::begin(c, "file", "SAUCENAO")?;
+            source_store::finish(
+                c,
+                &snapshot,
+                &run,
+                &[],
+                Some(source_remote::REQUEST_LIMIT),
+                false,
+            )?;
+        }
+        Ok(())
     })
     .await
     .unwrap();
     assert_eq!(
-        shown("file").await.1["queued"],
-        1,
-        "Search again queues the file"
+        shown("file").await.0["state"],
+        "stopped",
+        "trimming provider history must not restart searches"
     );
-    change("DELETE FROM provider_runs").await.unwrap();
+    let available = ready(&db).await;
+    let run = db
+        .call(|c| source_store::begin(c, "file", "FLUFFLE"))
+        .await
+        .unwrap();
+    assert_eq!(shown("file").await.1["failed"], 0);
+    retry_stopped(&db, available.clone()).await.unwrap();
+    db.call(move |c| {
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM source_retries", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        c.execute("DELETE FROM provider_runs WHERE id=?1", [run])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let both = json!({"FLUFFLE":"", "SAUCENAO":""}).to_string();
+    retry_stopped(&db, both.clone()).await.unwrap();
+    db.call(move |c| {
+        assert_eq!(
+            progress(c, &both)?["pending"],
+            1,
+            "SauceNAO can still search"
+        );
+        assert!(due_files(c, "FLUFFLE", &both, false, 1)?.is_empty());
+        write_setting(c, "source_automatic", &json!(false))
+    })
+    .await
+    .unwrap();
+    db.assert_reads_in_background(retry_stopped(&db, available))
+        .await
+        .unwrap();
+    assert_eq!(shown("file").await.1["queued"], 1);
+    assert!(tick(&db, &Transport::default(), None).await);
+    assert_eq!(shown("file").await.0["state"], "stopped");
+    assert!(!tick(&db, &Transport::default(), None).await);
+    change("UPDATE files SET sha256='different' WHERE id='file'")
+        .await
+        .unwrap();
+    assert_eq!(shown("file").await.0["state"], "off");
+    db.call(|c| {
+        write_setting(c, "source_targets", &json!([]))?;
+        write_setting(c, "source_automatic", &json!(true))?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(shown("file").await.1["queued"], 1);
     let found = json!({"total":1,"matched":1,"pending":0,"failed":0,"queued":0});
     change("INSERT INTO file_tags (file_id,tag,canonical_tag,category,source,source_url,created_at,updated_at)
             VALUES ('file','tag','tag','general','E621','https://example.test/posts/1','now','now')").await.unwrap();
     assert_eq!(shown("file").await, (json!({"state":"found"}), found));
+    db.call(|c| write_setting(c, "source_targets", &json!(["E621"])))
+        .await
+        .unwrap();
     change("UPDATE user_booru_sites SET enabled=0")
         .await
         .unwrap();
@@ -778,6 +843,8 @@ async fn new_files_are_searched_first_and_newest_first() {
                 VALUES ('active',?1,'Example','e621','https://example.test',1,'E621',1,0,'now','now')", [OWNER_ID])?;
             crate::db::write_setting(c, "source_targets", &json!(["E621"]))?;
             let ready = json!({"FLUFFLE": crate::library::iso_millis(SystemTime::now())}).to_string();
+            assert_eq!(progress(c, &ready)?["failed"],0);
+            assert_eq!(c.query_row("SELECT count(*) FROM source_retries", [], |row| row.get::<_,i64>(0))?, 0);
             Ok((due_files(c, "FLUFFLE", &ready, false, -1)?, due_files(c, "FLUFFLE", &ready, true, -1)?))
         })
         .await

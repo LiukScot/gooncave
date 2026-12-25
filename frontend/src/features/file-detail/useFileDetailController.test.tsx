@@ -43,11 +43,9 @@ const image = (id: string) =>
 const renderController = (overrides: Partial<Parameters<typeof useFileDetailController>[0]> = {}) => {
   let ctl: FileDetailControllerOutput | null = null;
   const gallery = { files: [], currentIndex: -1, goRelative: () => {} };
-  const sourceSettings = { display: [], targets: ['E621'] };
   function Harness() {
     ctl = useFileDetailController({
       gallery,
-      sourceSettings,
       mediaFullscreen: false,
       onFullscreenChange: () => {},
       onClose: () => {},
@@ -150,7 +148,6 @@ it('subscribes to and blacklists a tag picked from a gallery tag pill', async ()
   function Harness() {
     ctl = useFileDetailController({
       gallery: { files: [], currentIndex: -1, goRelative: () => {} },
-      sourceSettings: { display: [], targets: [] },
       mediaFullscreen: false,
       onFullscreenChange: () => {},
       onClose: () => {},
@@ -231,7 +228,6 @@ it('subscribes to a tag picked from an artist pill as an artist', async () => {
   function Harness() {
     ctl = useFileDetailController({
       gallery: { files: [], currentIndex: -1, goRelative: () => {} },
-      sourceSettings: { display: [], targets: [] },
       mediaFullscreen: false,
       onFullscreenChange: () => {},
       onClose: () => {},
@@ -296,8 +292,9 @@ it('says when the core will search for the sources next, or why it will not', as
     [scheduled(0), 'waiting to search'],
     [{ ...scheduled(0), ahead: 3 }, 'queued, 3 ahead'],
     [scheduled(23 * 60 * 60 * 1000), 'in 23h'],
-    [{ state: 'found' }, 'stopped (target found)'],
-    [{ state: 'off' }, 'off. Choose a Target in Settings → File sources'],
+    [{ state: 'stopped' }, 'retry limit reached. Search again manually'],
+    [{ state: 'found' }, 'stopped (source found)'],
+    [{ state: 'off' }, 'off. Check automatic search in Settings → File sources'],
     [{ state: 'away' }, 'off until the original is on this device']
   ];
   for (const [index, [next, text]] of cases.entries()) {
@@ -312,12 +309,12 @@ it('says when the core will search for the sources next, or why it will not', as
   await waitFor(() => current().panelProps.nextAutoScanText === 'waiting to search');
   nextSearch = { state: 'off' };
   await act(() => queryClient.invalidateQueries({ queryKey: queryKeys.files.all }));
-  await waitFor(() => current().panelProps.nextAutoScanText === 'off. Choose a Target in Settings → File sources');
+  await waitFor(() => current().panelProps.nextAutoScanText === 'off. Check automatic search in Settings → File sources');
 
   // A tag refresh can find a Target.
   nextSearch = { state: 'found' };
   act(() => current().panelProps.onRefreshTags());
-  await waitFor(() => current().panelProps.nextAutoScanText === 'stopped (target found)');
+  await waitFor(() => current().panelProps.nextAutoScanText === 'stopped (source found)');
 });
 
 it('counts down to the next search while the file stays open', async () => {
@@ -458,13 +455,11 @@ it.each([
   );
   const file = { id: 'file', path: '/library/a.png', mediaType: 'IMAGE' } as unknown as FileItem;
   const gallery = { files: [file], currentIndex: 0, goRelative: () => {} };
-  const sourceSettings = { display: [], targets: [] };
   const told: string[] = [];
   let ctl: FileDetailControllerOutput | null = null;
   function Harness() {
     ctl = useFileDetailController({
       gallery,
-      sourceSettings,
       mediaFullscreen: false,
       onFullscreenChange: () => {},
       onClose: () => {},

@@ -98,6 +98,7 @@ async fn credentials_are_private_and_source_settings_persist() {
     .await;
     assert_eq!(status, 200, "{value}");
     assert_eq!(value["settings"]["targets"], json!(["e621"]));
+    assert!(value["settings"].get("display").is_none());
     assert_eq!(
         request(&server, "PUT", "/sources/settings", json!({"targets":[1]}))
             .await
@@ -126,6 +127,22 @@ async fn credentials_are_private_and_source_settings_persist() {
         .0,
         400
     );
+    let (status, _) = request(
+        &server,
+        "PUT",
+        "/sources/settings",
+        json!({"automatic":"yes"}),
+    )
+    .await;
+    assert_eq!(status, 400);
+    let (status, _) = request(
+        &server,
+        "PUT",
+        "/sources/settings",
+        json!({"automatic":false}),
+    )
+    .await;
+    assert_eq!(status, 200);
     drop(server);
     let db = Database::open(&data, &root).unwrap();
     let server = Server::bind(db, 0, Frontend::Embedded(Arc::new(|_| None)))
@@ -136,7 +153,11 @@ async fn credentials_are_private_and_source_settings_persist() {
     assert!(!value.to_string().contains("fake-test-key"));
     let (_, value) = request(&server, "GET", "/sources", Value::Null).await;
     assert_eq!(value["settings"]["targets"], json!(["e621"]));
+    assert_eq!(value["settings"]["automatic"], false);
     assert_eq!(value["progress"]["total"], 0);
+    let (status, reply) = request(&server, "POST", "/sources/search-again", Value::Null).await;
+    assert_eq!(status, 200);
+    assert_eq!(reply["progress"]["queued"], 0);
 }
 
 #[tokio::test]
@@ -166,8 +187,13 @@ async fn all_five_source_tagged_files_are_searchable_and_only_selected_targets_c
     assert_eq!(files["total"], 5);
     assert_eq!(files["files"].as_array().unwrap().len(), 5);
     let (_, sources) = request(&server, "GET", "/sources", Value::Null).await;
-    assert_eq!(sources["sources"][0]["count"], 5);
-    assert_eq!(sources["progress"]["matched"], 0);
+    assert!(sources["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|site| site["key"] == "e621" && site.get("count").is_none()));
+    assert_eq!(sources["progress"]["matched"], 5);
+    assert_eq!(sources["settings"]["automatic"], false);
     let (_, sources) = request(
         &server,
         "PUT",
@@ -178,6 +204,20 @@ async fn all_five_source_tagged_files_are_searchable_and_only_selected_targets_c
     assert_eq!(sources["settings"]["targets"], json!(["e621"]));
     let (_, sources) = request(&server, "GET", "/sources", Value::Null).await;
     assert_eq!(sources["progress"]["matched"], 5);
+    assert_eq!(sources["settings"]["automatic"], false);
+    for automatic in [false, true] {
+        let (status, saved) = request(
+            &server,
+            "PUT",
+            "/sources/settings",
+            json!({"automatic":automatic, "targets":[]}),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(saved["settings"]["automatic"], automatic);
+        let (_, updated) = request(&server, "GET", "/sources", Value::Null).await;
+        assert_eq!(updated["progress"]["matched"], 5);
+    }
     let (_, sources) = request(
         &server,
         "PUT",

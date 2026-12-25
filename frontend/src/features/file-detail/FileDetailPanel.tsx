@@ -99,7 +99,6 @@ export type Props = {
   favoriteSourceLinks: readonly FavoriteSourceLink[];
   providerMeta: ProviderMeta | null;
   nextAutoScanText: string;
-  displayFilterActive: boolean;
   onRunAllProviders: () => void;
 
   // File actions
@@ -156,7 +155,6 @@ export function FileDetailPanel(props: Props): React.ReactElement {
     favoriteSourceLinks,
     providerMeta,
     nextAutoScanText,
-    displayFilterActive,
     onRunAllProviders,
     shareSupported,
     onDownloadFile,
@@ -340,13 +338,7 @@ export function FileDetailPanel(props: Props): React.ReactElement {
         favoriteSources={favoriteSourceLinks}
         providerMeta={providerMeta}
         nextAutoScanText={nextAutoScanText}
-        emptyLabel={
-          !providerMeta?.hasRuns
-            ? 'No scan results yet.'
-            : displayFilterActive
-              ? 'No matches for selected sources yet.'
-              : 'No high-confidence matches yet.'
-        }
+        emptyLabel={providerMeta?.hasRuns ? 'No high-confidence matches yet.' : 'No scan results yet.'}
         scanBusy={providerState.loading}
         scanError={providerState.error}
         onRunAllProviders={() => void onRunAllProviders()}

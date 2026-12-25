@@ -20,8 +20,7 @@ import type {
   CredentialSummary,
   FavoriteSyncStatus,
   SourceProgress,
-  SourceSettings,
-  SourceEntry
+  SourceSettings
 } from '@/api';
 import type { FavoritesAccountsSettingsProps } from '@/features/favorites-accounts/FavoritesAccountsSettings';
 import { canTargetSource, mapSourcesWithSiteNames } from '@/features/favorites-source/sourceLabels';
@@ -46,12 +45,12 @@ const emptySourceProgress: SourceProgress = {
 
 export type SourceFavoritesControllerInput = {
   authUser: DeviceProfile | null;
+  onFileSources: boolean;
 };
 
 export type SourceFavoritesControllerOutput = {
   sourceSettingsProps: SourceFavoritesSettingsProps;
   favoritesAccountsProps: FavoritesAccountsSettingsProps;
-  sourceSettings: SourceSettings;
 };
 
 export function useSourceFavoritesController(
@@ -61,7 +60,7 @@ export function useSourceFavoritesController(
   const enabled = Boolean(authUser) && authUser?.capabilities?.boorus !== false;
   const queryClient = useQueryClient();
 
-  const sourcesQuery = useSources({ enabled: enabled && authUser?.capabilities?.sourceMatching !== false });
+  const sourcesQuery = useSources({ enabled: input.onFileSources && enabled && authUser?.capabilities?.sourceMatching !== false });
   const booruSitesQuery = useBooruSites({ enabled });
   const updateSourceSettingsMutation = useUpdateSourceSettings();
   const searchAgainMutation = useSearchSourcesAgain();
@@ -131,7 +130,7 @@ export function useSourceFavoritesController(
     (state) => state.setCredentialExpanded
   );
 
-  const sources: SourceEntry[] = useMemo(
+  const sources = useMemo(
     () =>
       mapSourcesWithSiteNames(
         sourcesQuery.data?.sources ?? [],
@@ -141,9 +140,8 @@ export function useSourceFavoritesController(
   );
   const sourceSettings: SourceSettings = useMemo(
     () => ({
-      display: sourcesQuery.data?.settings.display ?? [],
-      targets: sourcesQuery.data?.settings.targets ?? [],
-      displayInitialized: sourcesQuery.data?.settings.displayInitialized ?? false
+      automatic: sourcesQuery.data?.settings.automatic ?? false,
+      targets: sourcesQuery.data?.settings.targets ?? []
     }),
     [sourcesQuery.data]
   );
@@ -165,19 +163,6 @@ export function useSourceFavoritesController(
     credentialMap.get('SAUCENAO')
   );
 
-  const sourceKeys = useMemo(
-    () => sources.map((source) => canonicalizeSourceKey(source.key)),
-    [sources]
-  );
-  const displayFilterActive =
-    (sourceSettings.displayInitialized ?? false) ||
-    sourceSettings.display.length > 0;
-
-  const displaySet = useMemo(() => {
-    if (!displayFilterActive) return new Set(sourceKeys);
-    return new Set(sourceSettings.display.map(canonicalizeSourceKey));
-  }, [displayFilterActive, sourceSettings.display, sourceKeys]);
-
   const targetSet = useMemo(
     () => new Set(sourceSettings.targets.map(canonicalizeSourceKey)),
     [sourceSettings.targets]
@@ -187,45 +172,11 @@ export function useSourceFavoritesController(
   const favoritesErrors = useMemo(() => favoritesErrorsOf(favoritesSyncStatus), [favoritesSyncStatus]);
   const favoritesProgress = useMemo(() => favoritesProgressOf(favoritesSyncStatus), [favoritesSyncStatus]);
 
-  const saveSourceSettings = async (next: SourceSettings) => {
-    const displayInitialized =
-      next.displayInitialized ?? sourceSettings.displayInitialized ?? false;
-    const nextSettings: SourceSettings = {
-      display: next.display ?? [],
-      targets: next.targets ?? [],
-      displayInitialized
-    };
-    await tracked(setSourceState, () => updateSourceSettingsMutation.mutateAsync(nextSettings));
-  };
-
-  const toggleDisplaySource = (key: string) => {
-    void saveSourceSettings({
-      display: toggledKeys(displayFilterActive ? sourceSettings.display : sourceKeys, key),
-      targets: sourceSettings.targets,
-      displayInitialized: true
-    });
-  };
+  const saveSourceSettings = (changes: Partial<SourceSettings>) =>
+    tracked(setSourceState, () => updateSourceSettingsMutation.mutateAsync(changes));
 
   const toggleTargetSource = (key: string) => {
-    if (!canTargetSource(key)) return;
-    void saveSourceSettings({
-      display: sourceSettings.display,
-      targets: toggledKeys(sourceSettings.targets, key)
-    });
-  };
-
-  const setAllDisplay = (value: boolean) => {
-    const next = value ? sourceKeys : [];
-    void saveSourceSettings({
-      display: next,
-      targets: sourceSettings.targets,
-      displayInitialized: true
-    });
-  };
-
-  const setAllTargets = (value: boolean) => {
-    const next = value ? sourceKeys.filter(canTargetSource) : [];
-    void saveSourceSettings({ display: sourceSettings.display, targets: next });
+    if (canTargetSource(key)) void saveSourceSettings({ targets: toggledKeys(sourceSettings.targets, key) });
   };
 
   const searchAgain = (): Promise<void> =>
@@ -280,19 +231,22 @@ export function useSourceFavoritesController(
   const sourceSettingsProps: SourceFavoritesSettingsProps = {
     sources,
     sourceProgress,
-    sourceState,
+    initialized: sourcesQuery.data !== undefined,
+    sourceState: {
+      loading: sourceState.loading || sourcesQuery.isPending || updateSourceSettingsMutation.isPending,
+      error: sourceState.error ?? sourcesQuery.error?.message ?? null
+    },
     sourceProgressSegments,
-    displaySet,
     targetSet,
     saucenaoReady,
     credentialsState,
     credentialLastProvider,
     credentialInputs,
     credentialExpanded,
-    toggleDisplaySource,
     toggleTargetSource,
-    setAllDisplay,
-    setAllTargets,
+    automatic: sourceSettings.automatic === true,
+    setAutomatic: (automatic) => void saveSourceSettings({ automatic }),
+    chooseAnySite: () => void saveSourceSettings({ targets: [] }),
     searchAgain,
     logoutCredential,
     saveCredential,
@@ -311,7 +265,6 @@ export function useSourceFavoritesController(
 
   return {
     sourceSettingsProps,
-    favoritesAccountsProps,
-    sourceSettings
+    favoritesAccountsProps
   };
 }

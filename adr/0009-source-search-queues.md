@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted on 2026-12-13, for #608.
+Accepted on 2026-12-13, for #608. [ADR 0016](0016-file-source-retries.md)
+replaces the recurring 90-day searches and the global retry time.
 
 ## Context
 

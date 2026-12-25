@@ -287,19 +287,26 @@ impl Database {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
-        let database = self.connection.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut connection = database
-                .lock()
-                .map_err(|_| Error::Storage("database lock poisoned".into()))?;
-            let started = Instant::now();
-            let result = operation(&mut connection);
-            drop(connection);
-            log_long_hold::<F>(started.elapsed());
-            result
-        })
-        .await
-        .map_err(|error| Error::Storage(error.to_string()))?
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || db.call_blocking(operation))
+            .await
+            .map_err(|error| Error::Storage(error.to_string()))?
+    }
+
+    /// For work already on a blocking thread. Never wait for a reader while holding this lock.
+    pub(crate) fn call_blocking<T, F>(&self, operation: F) -> Result<T>
+    where
+        F: FnOnce(&mut Connection) -> Result<T>,
+    {
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+        let started = Instant::now();
+        let result = operation(&mut connection);
+        drop(connection);
+        log_long_hold::<F>(started.elapsed());
+        result
     }
 
     /// Like [`Self::call`] for a slow read of a background job, so no screen queues behind it.

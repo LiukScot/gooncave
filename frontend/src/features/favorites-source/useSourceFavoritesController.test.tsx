@@ -23,7 +23,7 @@ const settle = async () => {
 };
 
 /** Opens the controller over two sources, e621 shown and searched, and `credentialAnswer` for a save. */
-const open = (credentialAnswer: () => Response) => {
+const open = (credentialAnswer: () => Response, onFileSources = true) => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -33,7 +33,7 @@ const open = (credentialAnswer: () => Response) => {
       if (path === '/sources') {
         return Response.json({
           sources: [{ key: 'e621.net', label: 'e621' }, { key: 'pixiv', label: 'Pixiv' }],
-          settings: { display: ['e621'], targets: ['e621'], displayInitialized: true },
+          settings: { automatic: true, display: ['e621'], targets: ['e621'], displayInitialized: true },
           progress: { total: 2, matched: 1, failed: 0, pending: 1 }
         });
       }
@@ -48,7 +48,7 @@ const open = (credentialAnswer: () => Response) => {
   );
   const user = { id: 'u', capabilities: {} } as unknown as DeviceProfile;
   function Harness() {
-    ctl = useSourceFavoritesController({ authUser: user });
+    ctl = useSourceFavoritesController({ authUser: user, onFileSources });
     return null;
   }
   root = createRoot(document.createElement('div'));
@@ -65,22 +65,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('saves the sources shown and searched as the reader turns them on and off', async () => {
+it('saves only search preferences even with legacy visibility settings', async () => {
   open(() => Response.json({}));
   await settle();
   const props = ctl.sourceSettingsProps;
-  expect([...props.displaySet]).toEqual(['e621']);
   expect(props.sourceProgressSegments).toEqual({ matched: 50, failed: 0, pending: 50 });
   expect(props.saucenaoReady).toBe(true);
 
-  act(() => props.toggleDisplaySource('pixiv'));
   act(() => props.toggleTargetSource('www.e621.net'));
-  act(() => props.setAllDisplay(false));
   await settle();
   expect(sent.map((request) => request.body)).toEqual([
-    { display: ['e621', 'pixiv'], targets: ['e621'], displayInitialized: true },
-    { display: ['e621'], targets: [], displayInitialized: true },
-    { display: [], targets: ['e621'], displayInitialized: true }
+    { targets: [] }
   ]);
 });
 
@@ -109,12 +104,12 @@ it('clears the typed key once saved, and keeps the fields when the save fails', 
   expect(sent.length).toBe(before);
 });
 
-it('starts and cancels a favorites sync, searches every searchable source and logs out', async () => {
+it('starts and cancels a favorites sync, accepts any site and logs out', async () => {
   open(() => Response.json({ credential: { provider: 'E621', username: null, hasApiKey: false } }));
   await settle();
   await act(async () => ctl.favoritesAccountsProps.runFavoritesSync(true));
   await act(async () => ctl.favoritesAccountsProps.cancelFavoritesSync());
-  act(() => ctl.sourceSettingsProps.setAllTargets(true));
+  act(() => ctl.sourceSettingsProps.chooseAnySite());
   act(() => ctl.sourceSettingsProps.toggleTargetSource('wd14'));
   await act(async () => ctl.sourceSettingsProps.logoutCredential('E621'));
   await settle();
@@ -123,7 +118,7 @@ it('starts and cancels a favorites sync, searches every searchable source and lo
   expect(sent).toEqual(expect.arrayContaining([
     { method: 'POST', path: '/favorites/sync', body: { deleteMissing: true } },
     { method: 'POST', path: '/favorites/sync/cancel', body: null },
-    { method: 'PUT', path: '/sources/settings', body: { display: ['e621'], targets: ['e621', 'pixiv'], displayInitialized: true } },
+    { method: 'PUT', path: '/sources/settings', body: { targets: [] } },
     { method: 'PUT', path: '/credentials', body: { provider: 'E621', username: '', apiKey: '' } }
   ]));
   expect(ctl.favoritesAccountsProps.favoritesSyncState).toEqual({ loading: false, error: null });
@@ -150,4 +145,18 @@ it('asks the core to search again the files without a source', async () => {
   await act(async () => ctl.sourceSettingsProps.searchAgain());
   expect(sent).toEqual([{ method: 'POST', path: '/sources/search-again', body: null }]);
   expect(ctl.sourceSettingsProps.sourceState).toEqual({ loading: false, error: null });
+});
+
+it('pauses searches without erasing preferences or visibility', async () => {
+  open(() => Response.json({}));
+  await settle();
+  act(() => ctl.sourceSettingsProps.setAutomatic(false));
+  await settle();
+  expect(sent[0].body).toEqual({ automatic: false });
+});
+
+it('skips library counts outside File sources', async () => {
+  open(savedSettings, false);
+  await settle();
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/sources'))).toBe(false);
 });

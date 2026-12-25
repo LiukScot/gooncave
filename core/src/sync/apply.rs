@@ -1,6 +1,6 @@
 //! Writes remote records into the shared tables, one function per kind.
 
-use super::{chosen_at, preferred_sites, Device, SHARED_SETTINGS};
+use super::{chosen_at, setting_sites, Device, SHARED_SETTINGS};
 use crate::{
     db::{write_setting, OWNER_ID},
     library::NOW,
@@ -167,10 +167,11 @@ fn setting(r: &Record) -> Result<bool> {
     let policy = name == crate::duplicate_policy::SETTINGS_KEY;
     match r.data {
         Some(d) => {
-            let mut value = field(d, "value")?.clone();
-            if policy {
-                preferred_sites(&mut value, |token| r.device.sites.local_token(token));
+            if name == "source_automatic" {
+                flag(d, "value")?;
             }
+            let mut value = field(d, "value")?.clone();
+            setting_sites(name, &mut value, |token| r.device.sites.local_token(token));
             write_setting(r.tx, name, &value)?;
         }
         None => {
@@ -380,15 +381,18 @@ fn source(r: &Record) -> Result<bool> {
                    AND completed_at IS ?3 AND created_at = ?4)",
                 params![id, provider, completed, text(d, "createdAt")?], |r| r.get(0))?;
             if !exists {
-                r.tx.execute("INSERT INTO provider_runs (id, file_id, provider, status, cached_hit, score, source_url, thumb_url, results, created_at, completed_at)
-                    VALUES (?1, ?2, ?3, 'COMPLETED', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                r.tx.execute("INSERT INTO provider_runs (id, file_id, provider, status, cached_hit, score, source_url, thumb_url, results, created_at, completed_at, imported)
+                    VALUES (?1, ?2, ?3, 'COMPLETED', ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1)",
                     params![uuid::Uuid::new_v4().to_string(), id, provider, flag(d, "cachedHit")?, maybe_real(d, "score")?,
                         maybe_text(d, "sourceUrl")?, maybe_text(d, "thumbUrl")?, maybe_text(d, "results")?, text(d, "createdAt")?, completed])?;
             }
             Ok(())
         },
         |id| {
-            r.tx.execute("DELETE FROM provider_runs WHERE file_id = ?1 AND provider = ?2 AND status = 'COMPLETED'", params![id, provider])?;
+            r.tx.execute("DELETE FROM provider_runs WHERE file_id=?1 AND provider=?2 AND imported=1", params![id,provider])?;
+            // Forget the shared result without granting another week of automatic uploads.
+            r.tx.execute("UPDATE provider_runs SET status='RETRACTED',score=NULL,source_url=NULL,thumb_url=NULL,results=NULL
+                WHERE file_id=?1 AND provider=?2 AND status='COMPLETED'",params![id,provider])?;
             Ok(())
         },
     )

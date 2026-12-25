@@ -237,7 +237,7 @@ allowlist is enabled.
 | `GET /files/{id}/site-info` | The site's facts about the first post the file was saved from (`uploader`, `postedAt`, `rating`, `score`, `favorites`, `engine`), read from `favorite_items.site_info`. Favorites sync writes it on import and every full sync refreshes it from the pages it already reads, so files saved earlier fill in without extra requests; `info` is null when none is stored |
 | `GET /files/{id}/providers`, `POST /files/{id}/providers/{provider}` | Saved Fluffle/SauceNAO matches, the next automatic search, and serialized, cancellable image searches |
 | `POST /files/{id}/tags/refresh`, `/matches/remove` | Refresh tags from trusted sources or remove an incorrect match and refresh remaining sources |
-| `GET /sources`, `PUT /sources/settings`, `POST /sources/cancel` | Source visibility, automatic targets, progress and cancellation |
+| `GET /sources`, `PUT /sources/settings`, `POST /sources/cancel` | Preferred sites, automatic search, progress and cancellation |
 | `GET /files/{id}/content` | Streams only a recorded file inside its selected local folder, with HTTP byte ranges, ETag validation and stale If-Range recovery. `download=1` adds an attachment `Content-Disposition` |
 | `GET /thumbnails/{name}` | A cached thumbnail referenced by a file in the active library. For a GIF poster, `?motion=1` serves its platform video preview with byte ranges when available. |
 | `GET /folders` | The library folder and its direct subfolders, with `status` (`IDLE` or `SCANNING`) and `lastScanAt`. `POST /folders` and `DELETE /folders/{id}` return HTTP 400 with guidance |
@@ -378,8 +378,7 @@ inference. `wd14_applied` records which local file has received it and is not
 portable. Manual tags, other source tags and suppressions are preserved.
 The future sync protocol transfers `wd14_results`; it never transfers the
 device-only `meta` enable flag, runtime, model cache or local applied rows.
-File sources lists WD14 for tag visibility and links to Extra for activation.
-Automatic source targets and Target all include only booru sites.
+Extra controls WD14. Only booru sites appear as preferred sites in File sources.
 The iPhone runs the same model through Core ML in 32-bit floats on the CPU, supplied by
 the shell (`wd14_inference`) and downloaded as a 389.0 MB GitHub release asset.
 Windows and other desktop targets do not have a supported tagging runtime yet.
@@ -597,10 +596,20 @@ the last only when it has no link to a next one.
 
 ## File sources
 
-Settings → File sources selects, per site, whether its matches are listed in a
-file's Sources (Show) and whether automatic search looks for it (Target): a
-file is done once it has tags from a target site. Automatic search starts only after
-at least one target is selected. It sends a small PNG preview to Fluffle and,
+Settings → File sources → Find sources automatically starts or pauses searches.
+The retry schedule appears below Automatic search. In Preferred sites, tap one
+or more site icons to choose what ends a search. Any site clears the selection
+and dims the site buttons, which remain selectable. Any site accepts the first matching
+post with tags and a source URL from an enabled site. Selecting sites keeps tags
+from other matches but continues until one preferred site matches or retries run
+out. If all preferred sites are unavailable, enable one in Accounts or choose Any
+site. The Sources window shows qualifying matches from every site, even when
+an earlier version hid them. The settings page lists enabled sites alphabetically
+without counting tagged files per site.
+
+The `automatic` flag is independent of `targets`, the list of preferred sites.
+An absent flag preserves the old opt-in rule. Empty legacy targets leave search
+off. Search sends a small PNG preview to Fluffle and,
 when an API key is saved, SauceNAO. The key is never included in URLs or
 diagnostics, and providers receive no local paths. Requests are serialized and
 cancelled when the core closes.
@@ -611,10 +620,12 @@ when nothing is due (ADR 0009). Each provider's queue holds files in their first
 week, newest first, then files searched again. SauceNAO searches a file only
 after Fluffle has, so its quota goes to files Fluffle could not match. Each
 provider searches a file daily for a week, then 1, 2 and 4 weeks after its last
-search and every 90 days after that. SauceNAO searches files again only while
-more than 20 searches of its day are left. `POST /sources/search-again` makes
-every file last searched before now due at once, after the new files. Files
-already tagged with a selected source are skipped. Manual searches remain
+search and once more 90 days later ([ADR 0016](../adr/0016-file-source-retries.md)).
+SauceNAO searches files again only while more than 20 searches of its day
+are left. A file stops when all available providers have finished.
+`POST /sources/search-again` requests one more round for just those stopped
+files, even while automatic search is paused. It preserves the retry history
+and leaves pending files on their original schedule. Manual searches remain
 available. The first search of a video uses its first frame, later ones an
 interior frame. SauceNAO answers say how many searches are left: with none left
 in its 30-second window automatic SauceNAO searches wait 30 seconds, with none
@@ -626,9 +637,10 @@ window share these rules (`source_jobs::schedule::queue`).
 `GET /files/{id}/providers` also returns `nextSearch`: when the next automatic
 search of the file is due, or why none is planned; with `?ahead=true`, a file
 due now also gets how many files its provider searches first, which the detail
-view asks for only with Debug info on. `GET /sources` counts the files with a
-target, those that found one (`matched`), those whose first week found none
-(`failed`), the rest (`pending`) and those due now (`queued`).
+view asks for only with Debug info on. The `stopped` state means no attempts
+remain. `GET /sources` counts local files with an accepted match (`matched`),
+those that have stopped (`failed`), the rest (`pending`) and those due now
+(`queued`). A paused file can be pending without being queued.
 `PUT /sources/settings` answers with the saved settings only; the screen reads
 the counts again afterwards.
 SauceNAO matches require at least 90% similarity; Fluffle accepts exact matches

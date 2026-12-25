@@ -178,11 +178,35 @@ async fn a_source_is_stored_once_per_search_and_waits_for_its_file() {
             .unwrap());
     }
     assert_eq!(here.value(count).await.as_deref(), Some("1"));
+    here.db.call(|c| {
+        c.execute("INSERT INTO provider_runs(id,file_id,provider,status,cached_hit,created_at)
+            SELECT 'local',file_id,provider,status,0,created_at FROM provider_runs WHERE provider='SAUCENAO'", [])?;
+        Ok(())
+    }).await.unwrap();
     assert!(here
         .apply("source", &[&sha, "SAUCENAO"], None)
         .await
         .unwrap());
     assert_eq!(here.value(count).await.as_deref(), Some("0"));
+    assert_eq!(
+        here.value("SELECT id FROM provider_runs WHERE imported=0 AND provider='SAUCENAO'")
+            .await
+            .as_deref(),
+        Some("local")
+    );
+}
+
+#[tokio::test]
+async fn invalid_automatic_search_consent_is_rejected() {
+    let here = device(false).await;
+    let result = here
+        .apply(
+            "setting",
+            &["source_automatic"],
+            Some(json!({"value":"yes"})),
+        )
+        .await;
+    assert_eq!(remote(result), "A sync record has an invalid value.");
 }
 
 #[tokio::test]
@@ -324,6 +348,9 @@ async fn applied_records_export_back_with_the_same_data() {
     let time = "2026-01-01T00:00:00.000Z";
     let records: Vec<(&str, Vec<&str>, Value)> = vec![
         ("site", vec![shared], site("https://example.org")),
+        ("setting", vec!["source_targets"], json!({"value":[shared]})),
+        ("setting", vec!["source_display"], json!({"value":[shared]})),
+        ("setting", vec!["source_automatic"], json!({"value":false})),
         ("alias", vec!["kitty"], json!({"consequent": "cat"})),
         ("wd14", vec![&sha, "m"], json!({"results": "[1]"})),
         ("trash", vec![&sha], json!({"trashedAt": time})),
@@ -368,6 +395,24 @@ async fn applied_records_export_back_with_the_same_data() {
             "{kind}"
         );
     }
+    let local_site = here
+        .value("SELECT id FROM user_booru_sites WHERE base_url='https://example.org'")
+        .await
+        .unwrap();
+    for name in ["source_targets", "source_display"] {
+        let saved = here
+            .value(&format!(
+                "SELECT json_extract(value,'$[0]') FROM user_settings WHERE key='{name}'"
+            ))
+            .await;
+        assert_eq!(saved.as_ref(), Some(&local_site));
+    }
+    assert_eq!(
+        here.value("SELECT CAST(imported AS TEXT) FROM provider_runs WHERE provider='SAUCENAO'")
+            .await
+            .as_deref(),
+        Some("1")
+    );
     let exported = here
         .db
         .call(|c| super::super::export(c, &Device::load(c)?))

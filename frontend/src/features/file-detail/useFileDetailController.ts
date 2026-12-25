@@ -18,7 +18,6 @@ import { usePendingStar } from './usePendingStar';
 import {
   api,
   type FileItem,
-  type SourceSettings
 } from '@/api';
 import { useBooruSites } from '@/hooks/booru-sites';
 import { useDeviceProfile } from '@/hooks/device';
@@ -44,7 +43,6 @@ export type FileDetailGalleryDep = {
 
 export type FileDetailControllerInput = {
   gallery: FileDetailGalleryDep;
-  sourceSettings: SourceSettings;
   /** Owned by the URL (`fs` search param) so the back gesture exits it. */
   mediaFullscreen: boolean;
   onFullscreenChange: (next: boolean) => void;
@@ -109,7 +107,6 @@ export function useFileDetailController(
 ): FileDetailControllerOutput {
   const {
     gallery,
-    sourceSettings,
     mediaFullscreen,
     onFullscreenChange,
     onClose,
@@ -186,7 +183,7 @@ export function useFileDetailController(
   const { tagGroups, impliedTags, tagSourceSummary, favoriteSourceLinks, tagActions, tagsLoading } =
     useOpenFileTags(selectedId, booruSiteNameById);
 
-  const sources = useFileSources(selectedId, sourceSettings, booruSiteNameById);
+  const sources = useFileSources(selectedId, booruSiteNameById);
   const { prevSections, nextSections } = useNeighbourSections(
     prevLoadedFile?.id ?? null,
     nextLoadedFile?.id ?? null,
@@ -322,7 +319,6 @@ export function useFileDetailController(
       favoriteSourceLinks,
       providerMeta: sources.meta,
       nextAutoScanText: sources.nextAutoScanText,
-      displayFilterActive: sources.displayFilterActive,
       onRunAllProviders: () => void sources.runAll(),
 
       shareSupported: shareSupported || nativeShare,

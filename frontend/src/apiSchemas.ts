@@ -382,16 +382,14 @@ export type DuplicateScanOptions = {
 export type SourceEntry = {
   key: string;
   label: string;
-  count: number;
 };
 
 export type SourceSettings = {
-  display: string[];
+  automatic?: boolean;
   targets: string[];
-  displayInitialized?: boolean;
 };
 
-/** `failed`: files whose first week of searches found no source, which Search again queues. */
+/** `failed`: files with no remaining attempts on any available provider. */
 export type SourceProgress = {
   total: number;
   matched: number;
@@ -788,14 +786,10 @@ export type ProviderRun = {
 };
 
 export type ProvidersResponse = { providers: ProviderRun[]; nextSearch: unknown };
-/**
- * What automatic search does next with a file: nothing with no Target (`off`), with the original
- * on another device (`away`) or once a Target is found. `ahead` is the files searched before a
- * queued one, sent only when asked for.
- */
+/** A stopped file has used its last retry. Only a queued file can have an ahead count. */
 export const nextSearchSchema = z.discriminatedUnion('state', [
   z.object({ state: z.literal('scheduled'), at: z.iso.datetime(), ahead: z.number().int().nonnegative().optional() }),
-  z.object({ state: z.enum(['running', 'off', 'found', 'away']) })
+  z.object({ state: z.enum(['running', 'off', 'found', 'away', 'stopped']) })
 ]);
 export type NextSearch = z.infer<typeof nextSearchSchema>;
 export type ProviderRunResponse = { providerRun?: ProviderRun; error?: string };
