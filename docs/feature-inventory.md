@@ -9,6 +9,14 @@ The source is the React routes in `frontend/src/router.tsx` and the core's
 HTTP routes in `core/src/`. A feature added to the product after this list must be added
 here in the same change.
 
+## Website
+
+[Support](../website/support.html) opens from the home and privacy pages.
+Visitors can reveal SEPA details, copy the IBAN or scan the QR code in a
+compatible banking app. GitHub Sponsors accepts one-time and monthly
+contributions. Contributions are optional and unlock no features.
+The website collects no payment information.
+
 ## Screens
 
 | Area | Frontend route and code | Backend routes | Acceptance check |
@@ -38,7 +46,7 @@ here in the same change.
 | Favorites sync | `frontend/src/features/favorites-accounts/` | `GET /favorites/settings`, `PUT /favorites/settings`, `POST /favorites/sync`, `GET /favorites/sync/status`, `POST /favorites/sync/cancel` | Sync booru favorites both ways, follow its progress, and cancel it. A full sync also notes the favorites the site no longer offers, whose files stay on a device that does not keep every file. Errors under the progress are only those a later sync can fix; a favorite no sync can save (deleted, without a file, or not a picture or a video) goes to the log on Settings → Report issue. |
 | Tag refresh per site | `frontend/src/features/booru-sites/` | `POST /booru-sites/:id/tags/refresh`, `GET /booru-sites/tags/refresh`, `POST /booru-sites/tags/refresh/cancel` | Refresh the tags of every file from one site, follow its progress, and cancel it. |
 | Library folder and imported files | `/app/gallery`, `frontend/src/features/folders/` | `GET /folders`, `POST /folders/:id/uploads` | Put files in the single library folder or its subfolders, or drop or paste them into the app, share them to GoonCave from another iPhone app, or pick them with "Add files" on iPhone, and see them in the gallery. Open the library folder from the gallery in the desktop app. |
-| File sources settings | `/app/settings/file-sources`, `frontend/src/features/favorites-source/` | `GET /sources`, `PUT /sources/settings`, `POST /sources/search-again` | Choose per site whether its matches are shown and whether it is a search target, each explained next to its column; see how many files are left to search; search again every file without a source. Switches answer at once. |
+| File sources settings | `/app/settings/file-sources`, `frontend/src/features/favorites-source/` | `GET /sources`, `PUT /sources/settings`, `POST /sources/search-again` | Turn automatic search on or off. Read the retry schedule. Accept any site or choose preferred sites by icon. See found, pending and stopped files. Retry stopped files once. View matches from every site in the file’s Sources window. |
 | Matching images (duplicates) | `/app/settings/duplicates`, `frontend/src/features/duplicates/` | `POST /duplicates/scan/start`, `GET /duplicates/scan/status`, `POST /duplicates/scan/cancel`, `GET /duplicates/settings`, `PUT /duplicates/settings`, `POST /duplicates/policy/preview`, `POST /duplicates/policy/confirm`, `GET /duplicates/policy/status`, `POST /duplicates/policy/retry`, `GET/PUT /duplicates/thumbnails` | Choose what happens to copies (do nothing, keep every favorite, keep chosen sites only); a choice that removes favorites or deletes files asks first, with the planned counts. Retry failed actions. On a device that does not keep every file, match pictures through their thumbnails after a warning, or follow the link to Keep every file. |
 | Subscriptions | `/app/settings/subscriptions`, `frontend/src/features/settings/SubscriptionsSettings.tsx` | `GET /settings/subscriptions`, `GET /settings/subscriptions/tags`, `PUT /settings/subscriptions/tags`, `POST /settings/subscriptions/tags`, `POST /settings/subscriptions/artists`, `DELETE /settings/subscriptions/artists` | One input and one list of searches, artists and pools, each marked with the logo of every site where it has results; artist names also sync with the FurAffinity watchlist; filter the list by name and site from the lens; Show as text beside Searches edits or pastes the searches one per row, also when none are followed yet; see the change in the feed. |
 | Shortcuts | `/app/settings/shortcuts`, `frontend/src/features/settings/ShortcutSettings.tsx` | `GET /settings/shortcuts`, `PUT /settings/shortcuts` | Remap a shortcut and use it. Not listed in Settings on iPhone, which has no keyboard. |
@@ -60,7 +68,7 @@ These jobs run in the core without a route of their own.
 | Favorites auto-sync | Sites with automatic sync on get new favorites within 15 minutes and a full sync at start and once a day. |
 | Tag database refresh | The alias, implication and category tables are imported again each week. |
 | WD14 backfill | Files without WD14 tags get them. |
-| Missing source scan | Files without a found source are matched with Fluffle and SauceNAO, newest first, daily for a week and then after 1, 2 and 4 weeks and every 3 months. SauceNAO follows the quota its answers report; a pause survives a restart. With Debug info on, a file's Sources say its place in the queue. |
+| Missing source scan | Fluffle and SauceNAO search newest files first, daily for a week and then after intervals of 7, 14, 28 and 90 days. Searches stop at an accepted match or the last attempt. SauceNAO follows the quota its answers report; a pause survives a restart. With Debug info on, a file's Sources say its place in the queue. |
 | Duplicate policy runs | A confirmed policy runs again when the library changes. |
 | Device sync folder | Settings → Backup & sync connects Google Drive or a WebDAV folder, one at a time. |
 | Device sync download | While the app is open, changes of other devices are looked for every 2 minutes, or every 10 on an iPhone on mobile data. Only the changes not read yet are downloaded. |

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  server: { fs: { allow: [import.meta.dirname, path.resolve(import.meta.dirname, '../website')] } },
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, './src')

@@ -1,3 +1,6 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
 import type { ExplorePost } from '../frontend/src/api';
 
 import { expect, test } from './helpers';
@@ -100,6 +103,42 @@ test('core startup failure remains visible and can be retried', async ({ page, a
   await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
 });
 
+test('File sources keeps automatic search independent from preferred sites', async ({ page }) => {
+  let settings = { automatic: false, targets: [] as string[] };
+  await page.route('**/sources', route => route.fulfill({ json: {
+    sources: [{ key: 'e621', label: 'e621' }, { key: 'danbooru', label: 'DanbooruLongCustomSiteName' }],
+    settings, progress: { total: 12, matched: 9, pending: 2, failed: 1, queued: 0 }
+  } }));
+  await page.route('**/sources/settings', route => {
+    settings = { ...settings, ...route.request().postDataJSON() };
+    return route.fulfill({ json: { settings } });
+  });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/app/settings/file-sources');
+  const automatic = page.getByRole('switch', { name: 'Find sources automatically' });
+  await automatic.click();
+  await expect.poll(() => settings.automatic).toBe(true);
+  await page.getByRole('button', { name: /^Preferred sites/ }).click();
+  await page.getByRole('button', { name: 'e621', exact: true }).click();
+  await expect.poll(() => settings.targets).toEqual(['e621']);
+  await expect(page.getByRole('button', { name: 'e621', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Any site', exact: true }).click();
+  await expect.poll(() => settings.targets).toEqual([]);
+  await expect(automatic).toBeChecked();
+  for (const width of [375, 767, 768, 1200]) {
+    await page.setViewportSize({ width, height: 812 });
+    const label = page.getByText('DanbooruLongCustomSiteName', { exact: true });
+    expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+    const heights = await page.locator('.preferred-sites button').evaluateAll(buttons => buttons.map(b => b.getBoundingClientRect().height));
+    expect(new Set(heights).size).toBe(1);
+    await expect(page.getByText(/Visible sites|Files by site|Source details/)).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+  await page.reload();
+  await expect(automatic).toBeChecked();
+  await expect(page.getByRole('button', { name: /^Preferred sites/ })).toContainText('Any site');
+});
+
 test('File sources saves a device-only key without exposing it after reload', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/app/settings/file-sources');
@@ -137,4 +176,14 @@ test('Explore offers account setup and subscriptions save searches after reload'
   await searches.fill('');
   await page.getByRole('button', { name: 'Save searches' }).click();
   await expect(page.getByRole('button', { name: 'Save searches' })).toBeDisabled();
+});
+
+test('mobile bank details lead to the copy button before Sponsors', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto(pathToFileURL(resolve('website/support.html')).href);
+  await page.getByRole('button', { name: 'Show bank details' }).press('Enter');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Copy IBAN' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Sponsor on GitHub' })).toBeFocused();
 });

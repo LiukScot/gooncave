@@ -136,10 +136,21 @@ the release's Flatpak into a signed Flatpak repository on GitHub Pages
 update. The repository holds only the latest published release. To publish it
 again, run `gh workflow run flatpak-repo.yml --ref main`.
 
-The same run publishes the home page and the privacy policy in `website/`,
-which Google requires for the Google Drive sign-in. A change to them goes
+The same run publishes the home, support and privacy pages in `website/`.
+Google requires the home page and privacy policy for Drive sign-in. A change goes
 online with the next release or with that command. Update the policy, and its
 date, in the change that sends new data anywhere or stores new data in Drive.
+
+The Support page displays public SEPA details. Copy IBAN removes grouping
+spaces. Without JavaScript the details stay visible for manual copying. When
+changing the recipient or IBAN, regenerate `website/sepa.png` locally with
+`qrencode -l M -s 10 -m 4 -o website/sepa.png`. Feed it the seven lines
+`BCD`, `002`, `1`, `SCT`, an empty BIC, the recipient and the unspaced IBAN
+in UTF-8 with LF separators and no final newline. Leave the amount to the
+sender. Decode the rendered QR and compare both fields with the page before
+publishing. The GitHub Sponsors button opens the maintainer’s public
+[sponsorship page](https://github.com/sponsors/lu-scot) for one-time or
+monthly contributions.
 
 Both workflows need the `FLATPAK_GPG_PRIVATE_KEY` secret holding an
 ASCII-armored signing key without a passphrase, and the repository workflow

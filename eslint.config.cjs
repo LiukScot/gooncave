@@ -17,14 +17,8 @@ module.exports = [
   },
   js.configs.recommended,
   {
-    files: ['*.cjs'],
-    languageOptions: {
-      ecmaVersion: 'latest',
-      sourceType: 'script',
-      globals: {
-        ...globals.node
-      }
-    }
+    files: ['website/*.js'],
+    languageOptions: { sourceType: 'script', globals: globals.browser }
   },
   ...createTypeScriptConfig({
     files: ['frontend/src/**/*.{ts,tsx}', 'frontend/vite.config.ts'],
@@ -50,7 +44,7 @@ module.exports = [
     }
   },
   {
-    files: ['desktop/electron/*.js'],
+    files: ['*.cjs', 'desktop/electron/*.js'],
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'commonjs',
@@ -59,7 +53,6 @@ module.exports = [
       }
     },
     rules: {
-      // Electron's main process loads these files as CommonJS.
       '@typescript-eslint/no-require-imports': 'off'
     }
   }
