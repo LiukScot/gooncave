@@ -276,3 +276,50 @@ fn favorites_compared_as_not_better_are_compared_again() {
         .unwrap();
     assert_eq!(left, "failed, found");
 }
+
+#[test]
+fn source_retry_upgrades_preserve_both_preview_libraries() {
+    let index = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == "0052_source_retries.sql")
+        .unwrap();
+    let (name, sql) = MIGRATIONS[index];
+    let trigger = MIGRATIONS[index + 1]
+        .1
+        .replace("CREATE TRIGGER IF NOT EXISTS", "CREATE TRIGGER");
+    let combined = format!("{sql}\n{trigger}");
+    for preview in [sql, combined.as_str()] {
+        let mut c = Connection::open_in_memory().unwrap();
+        migrate(&mut c, &MIGRATIONS[..index]).unwrap();
+        migrate(&mut c, &[(name, preview)]).unwrap();
+        let stored = |c: &Connection| {
+            c.query_row(
+                "SELECT hash FROM __drizzle_migrations WHERE name=?1",
+                [name],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        let hash = stored(&c);
+        migrate(&mut c, MIGRATIONS).unwrap();
+        migrate(&mut c, MIGRATIONS).unwrap();
+        assert_eq!(stored(&c), hash);
+        let triggers = c
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='trigger'
+             AND name='reset_replaced_source_searches'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(triggers, 1);
+        assert!(migrate(&mut c, &[(name, &format!("{sql} -- changed"))]).is_err());
+    }
+    let mut c = Connection::open_in_memory().unwrap();
+    migrate(&mut c, &MIGRATIONS[..index]).unwrap();
+    migrate(&mut c, &[(name, &format!("{sql} -- unknown"))]).unwrap();
+    assert!(matches!(
+        migrate(&mut c, MIGRATIONS),
+        Err(Error::Storage(message)) if message == format!("migration checksum mismatch: {name}")
+    ));
+}

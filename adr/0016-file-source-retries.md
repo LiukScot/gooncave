@@ -26,7 +26,9 @@ reserve. Each provider retries after successive waits of 7, 14, 28 and 90
 days. A match with tags from any preferred site stops both queues. With no
 preference, any enabled booru qualifies. Visibility does not affect matching.
 
-Migration 0052 adds a local retry request per file and provider. Search again
+Migration 0052 adds a local retry request per file and provider. Migration
+0053 installs the replacement trigger separately so both preview versions
+of 0052 can upgrade without editing the migration log. Search again
 records just the stopped files and available providers in one SQL statement.
 A counted attempt consumes the request. Offline and quota errors preserve it.
 The 64-row history retains each provider’s first counted attempt, the four

@@ -453,7 +453,19 @@ fn migrate(connection: &mut Connection, migrations: &[(&str, &str)]) -> Result<(
                 |row| row.get(0),
             )
             .optional()?;
+        // The second preview bundled the trigger from 0053 in 0052. Accept only
+        // that exact pair of revisions and retain the original installation record.
+        const ORIGINAL: &str = "7356fa99569b7a982c8d049d824e98354e9662bc2dd14bc095c43f55bab53c67";
+        const WITH_TRIGGER: &str =
+            "61680c45c42ca2f13f5a6f8aef7f7c0c7d408bb7e0c4925c55ff604b775ef36c";
         match previous {
+            Some(previous)
+                if *name == "0052_source_retries.sql"
+                    && checksum == ORIGINAL
+                    && previous == WITH_TRIGGER =>
+            {
+                continue
+            }
             Some(previous) if previous != checksum => {
                 return Err(Error::Storage(format!(
                     "migration checksum mismatch: {name}"

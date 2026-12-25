@@ -49,6 +49,11 @@ inside one transaction, and verifies SHA-256 checksums on later starts.
 An interrupted or failed upgrade rolls back that transaction. Add new
 SQL files for schema changes; never change existing migration files.
 
+Two local preview builds shipped different versions of 0052. The core
+recognizes the exact second checksum only with the original 0052 SQL.
+Migration 0053 creates the replacement trigger if missing. Both histories
+remain intact and any other change still prevents startup.
+
 The reference schema still has `users`, `sessions` and `user_id` foreign
 keys. One internal `device-owner` row satisfies those foreign keys.
 There are no login, registration or session endpoints. This row is not a
