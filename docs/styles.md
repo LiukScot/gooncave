@@ -4,6 +4,40 @@ GoonCave has one look: Material 3. Settings → Appearance sets the mode (light,
 dark or system), the accent colour, the sections shown under a file and the quick
 button of each page. Mode and accent change no layout, content or behaviour.
 
+## Setup hints
+
+Account setup may require leaving the app to obtain a key. Each empty view
+offers its own next step so users can return at their own pace. Library
+offers account setup and file import. Explore offers account setup.
+Subscriptions links to subscription settings and History to Extra.
+
+After an in-app import, Library suggests automatic lookup below the grid
+when it is off. This keeps tiles still while settings load. The hint uses
+cached source settings if present. Imports mark the counts stale so File
+sources refreshes progress on the next visit. With one enabled site, Accounts checks the shared
+sync settings on supported devices. Before replacing a sync folder, the app checks the current number of files stored only there. If the check fails, the change stops. With two or more enabled sites, Accounts can
+suggest matching images across sites when matching is off. Explore offers
+Blacklist in the search panel when no tags are blocked and a site can be
+searched. The existing Subscribe action remains the only subscription prompt.
+
+Opening a card's action or dismissing it hides that hint on this device.
+The sidebar waits 24 hours from the first launch that records a timestamp,
+including on upgrades, to leave the first day for basic setup. Update notices
+take priority. Visiting Extra also retires its hint. The timestamp and choices
+stay in local storage and do not sync.
+
+## Provider support
+
+At the bottom of a suggested site's settings, Supported features uses the
+same heading as Options. Both rows stay visible so readers can see limitations
+without expanding a panel. Unavailable says None when all features work.
+The table and the site picker use the same engine catalog and feature checks.
+The table also lists newest posts, tag import and source link matching, which
+all suggested providers support. The preset key or the same host identifies
+a suggested provider even when added by address. Its engine must match the preset. Other hosts may implement
+only part of an engine, so they get no table. Account checks stay at the top
+and reflect the current credentials. The table adds no requests or storage.
+
 ## How the look is applied
 
 | Piece | Where | What it does |

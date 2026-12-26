@@ -1,43 +1,51 @@
 import { Link } from '@tanstack/react-router';
-import { ArrowUp } from 'lucide-react';
+import { ArrowUp, History, Rss } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import type { ExploreController } from './useExploreController';
 import { syncProgressText, type useSubscriptionProgress } from './useSubscriptionProgress';
 
 import { WavyProgress } from '@/components/WavyProgress';
+import { CollectionLogos } from '@/features/library/EmptyGallery';
 import { OfflineNotice } from '@/features/shell/OfflineNotice';
 import { scrollViewToTop } from '@/features/shell/viewReselect';
+
+export function showsSubscriptionSetup(ctl: ExploreController, online: boolean) {
+  return ctl.sort === 'subscribed' && !ctl.hasSubscriptions && online &&
+    !ctl.loading && !ctl.sitesLoading && !ctl.readHidden && ctl.posts.length === 0;
+}
 
 /** Why there is nothing to show, once loading is over and no post was hidden as read. */
 function EmptyFeedMessage({
   ctl,
+  online,
   clearFilters
 }: {
   ctl: ExploreController;
+  online: boolean;
   clearFilters: ReactNode;
 }) {
   if (ctl.sort === 'history' && !ctl.readTrackingEnabled) {
     return (
-      <>
-        History is off, so nothing is being kept here.{' '}
-        <Link to="/app/settings/extra">Turn on History in Extra</Link>
-      </>
+      <div className="welcome-actions">
+        <History size={46} aria-hidden="true" />
+        <h2>History is off</h2>
+        <p>Turn on History to find posts you’ve seen and files you’ve opened.</p>
+        <Link className="btn btn-primary" to="/app/settings/extra">Turn on History in Extra</Link>
+      </div>
     );
   }
   if (ctl.sort === 'history') {
     return 'Posts you scroll past or open in Explore, and files you open in the Library, show up here, newest first.';
   }
-  if (ctl.sort === 'subscribed' && !ctl.hasSubscriptions) {
+  if (showsSubscriptionSetup(ctl, online)) {
     return (
-      <>
-        Subscriptions collect new posts for tags you follow
-        and from artists watched on FurAffinity.{' '}
-        <Link to="/app/settings/subscriptions">
-          Configure subscriptions
-        </Link>
-        .
-      </>
+      <div className="welcome-actions">
+        <Rss size={46} aria-hidden="true" />
+        <h2>Your subscriptions</h2>
+        <p>Follow searches, artists and pools to see their latest posts here.</p>
+        <Link className="btn btn-primary" to="/app/settings/subscriptions">Configure subscriptions</Link>
+      </div>
     );
   }
   if (ctl.sort === 'subscribed') {
@@ -52,6 +60,16 @@ function EmptyFeedMessage({
         </span>
         {clearFilters}
       </>
+    );
+  }
+  if (ctl.noAccounts && !ctl.tagQuery && !ctl.siteErrors.length) {
+    return (
+      <div className="welcome-actions">
+        <CollectionLogos />
+        <h2>Explore GoonCave</h2>
+        <p>Connect a site to browse posts and search by tag or artist.</p>
+        <Link className="btn btn-primary" to="/app/settings/accounts">Connect an account</Link>
+      </div>
     );
   }
   if (ctl.searchableSites.length === 0) {
@@ -134,9 +152,9 @@ export function ExploreFeedStatus({
     return <OfflineNotice className="explore-empty text-muted-foreground" />;
   }
   return (
-    <p className="explore-empty text-muted-foreground">
-      <EmptyFeedMessage ctl={ctl} clearFilters={clearFilters} />
-    </p>
+    <div className="explore-empty text-muted-foreground">
+      <EmptyFeedMessage ctl={ctl} online={online} clearFilters={clearFilters} />
+    </div>
   );
 }
 

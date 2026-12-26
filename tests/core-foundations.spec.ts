@@ -157,9 +157,10 @@ test('File sources saves a device-only key without exposing it after reload', as
 });
 
 test('Explore offers account setup and subscriptions save searches after reload', async ({ page }) => {
+  await page.route('**/booru-sites', (route) => route.fulfill({ json: { sites: [] } }));
   await page.goto('/app/explore');
   await expect(page.getByRole('heading', { name: 'Explore', exact: true })).toBeVisible();
-  await page.getByRole('link', { name: 'Configure booru accounts', exact: true }).click();
+  await page.getByRole('link', { name: 'Connect an account', exact: true }).click();
   await expect(page).toHaveURL(/\/app\/settings\/accounts$/);
   await expect(page.getByText('Your sites and what works on each. Open a site to fix what does not.')).toBeVisible();
   await page.goto('/app/settings/subscriptions');

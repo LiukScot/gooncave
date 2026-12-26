@@ -106,6 +106,7 @@ export function useExploreController({
     useExploreSearch({ resumed, feed, onExploreRoute, showLinkedPost });
 
   const {
+    noAccounts,
     searchableSites,
     siteById,
     activeSiteIds,
@@ -291,6 +292,8 @@ export function useExploreController({
 
   return {
     sitesLoading: !sitesReady,
+    noAccounts,
+    suggestBlacklist: hidden.empty,
     searchableSites,
     disabledSiteIds,
     toggleSite,

@@ -5,6 +5,13 @@ import { act, createRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock('@tanstack/react-router', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@tanstack/react-router')>(),
+  Link: ({ to, children }: { to: string; children: React.ReactNode }) => <a href={to}>{children}</a>,
+  useNavigate: () => navigate
+}));
+
 const masonryProps = vi.hoisted(() => vi.fn());
 vi.mock('./VirtualGalleryMasonry', () => ({
   VirtualGalleryMasonry: (props: object) => {
@@ -29,6 +36,7 @@ afterEach(() => {
   document.body.innerHTML = '';
   useAppearanceStore.setState({ quickActions: DEFAULT_APPEARANCE.quickActions });
   masonryProps.mockReset();
+  navigate.mockReset();
 });
 
 const renderGallery = (overrides: Partial<GalleryViewProps>) => {
@@ -137,9 +145,13 @@ it('shows random order without any read filter', () => {
   expect(container.textContent).toContain('Load more');
 });
 
-it('guides an empty library to account sync without manual upload controls', () => {
-  const container = renderGallery({});
-  expect(container.querySelector('.gallery-empty')?.textContent).toBe('No files yet. Add pictures and videos to your library folder, or connect your accounts to sync favorites from all your sites');
+it('offers account setup and import when the library is empty', () => {
+  const onAddFromPhotos = vi.fn();
+  const container = renderGallery({ onAddFiles: vi.fn(), onAddFromPhotos });
+  const welcome = container.querySelector('.gallery-empty')!;
+  expect(welcome.querySelector('a[href="/app/settings/accounts"]')?.textContent).toBe('Connect an account');
+  act(() => button('Add files', welcome).click());
+  expect(onAddFromPhotos).toHaveBeenCalledOnce();
   expect(container.textContent).not.toContain('Upload files');
   expect(container.textContent).not.toContain('Library:');
 });
@@ -181,7 +193,7 @@ it('hands the files picked with "Add files" to the library, and lets the same on
 
 const bar = () => document.querySelector('[data-test-id="selection-bar"]');
 const button = (name: string, within: ParentNode = document) =>
-  [...within.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === name)!;
+  [...within.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === name)!;
 
 /** Ctrl-clicks the tile of `item`, which starts a selection. */
 const select = (item: FileItem) => {
@@ -196,13 +208,13 @@ const select = (item: FileItem) => {
   }));
 };
 
-it('keeps the selection when the tag dialog is cancelled', () => {
+it('keeps the selection when the tag dialog is cancelled', async () => {
   renderGallery({ galleryFiles: [file] });
   select(file);
   expect(bar()?.textContent).toContain('1 selected');
   act(() => button('Add tag').click());
   const dialog = document.querySelector('[role="dialog"]')!;
-  act(() => [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Cancel')!.click());
+  await act(async () => [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Cancel')!.click());
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(bar()?.textContent).toContain('1 selected');
 });
@@ -330,4 +342,10 @@ it('opens the picker from the panel and closes the panel', () => {
   act(() => button('Add files', panel).click());
   expect(onAddFromPhotos).toHaveBeenCalledTimes(1);
   expect(document.querySelector('.search-panel')).toBeNull();
+});
+
+it('keeps setup out of a loading library and a library with files', () => {
+  expect(renderGallery({ galleryPageState: { loading: true, error: null } }).textContent).not.toContain('Connect an account');
+  act(() => root?.unmount());
+  expect(renderGallery({ galleryFiles: [file] }).textContent).not.toContain('Connect an account');
 });

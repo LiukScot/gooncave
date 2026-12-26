@@ -4,6 +4,7 @@ import type { LucideIcon } from 'lucide-react';
 import { Dialog as DialogPrimitive } from 'radix-ui';
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
 
+import { ExtraTip } from './SetupTip';
 import { handleViewReselect } from './viewReselect';
 
 import type { ExploreFeed } from '@/api';
@@ -124,6 +125,7 @@ function MenuBody({
   onReselect?: () => void;
   notice?: ReactNode;
 }) {
+  const { pathname } = useMenuLocation();
   const newer = useAppUpdate().data?.newer === true;
   return (
     <nav className="app-menu-body" aria-label="Main menu">
@@ -138,6 +140,7 @@ function MenuBody({
       ))}
       <div className="app-menu-end">
         {notice}
+        <ExtraTip pathname={pathname} />
         <MenuLink
           item={SETTINGS_ITEM}
           detailOpen={detailOpen}

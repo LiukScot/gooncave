@@ -1,4 +1,5 @@
 export const queryKeys = {
+  syncSettings: ['sync', 'settings'] as const,
   device: ['device'] as const,
   originals: ['originals'] as const,
   report: ['report'] as const,

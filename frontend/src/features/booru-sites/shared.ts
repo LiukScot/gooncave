@@ -1,4 +1,6 @@
-import type { BooruCredentialSchema, BooruEngineCatalog, BooruEngineType } from '@/api';
+import type { SuggestionPreset } from './BooruSitesPanelText';
+
+import type { BooruCredentialSchema, BooruEngineCatalog, BooruEngineType, BooruSite } from '@/api';
 
 export const FURAFFINITY_WARNING =
   'Unofficial FurAffinity integration. GoonCave uses your session to read and update favorites. FurAffinity does not support this app and may block automated traffic. GoonCave limits requests to one per second and retries temporary failures. Use at your own risk and sign in again if the session expires.';
@@ -93,18 +95,39 @@ export const credentialFieldsForSchema = (schema: BooruCredentialSchema) => {
   }
 };
 
+export const host = (url: string) => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return '';
+  }
+};
+
+export const matchesPreset = (site: BooruSite, preset: SuggestionPreset) =>
+  site.presetKey === preset.key || host(site.baseUrl) === host(preset.baseUrl);
+
 type EngineEntry = BooruEngineCatalog['engines'][number];
 
 /** What an engine adds beyond what every site does (tags, source matching, newest posts). */
-const ENGINE_FEATURES: [string, (engine: EngineEntry) => boolean][] = [
-  ['Favorites', (engine) => engine.defaultCapabilities.favorites],
-  ['Tag search', (engine) => engine.supportsExploreTagSearch],
-  ['Hot', (engine) => engine.supportedExploreSorts.includes('hot')],
-  ['Popular', (engine) => engine.supportedExploreSorts.includes('popular')],
-  ['Vote', (engine) => engine.defaultCapabilities.vote],
-  ['Relations', (engine) => engine.supportsRelations],
-  ['Pools', (engine) => engine.supportsPools]
+const ENGINE_FEATURES: [string, string, (engine: EngineEntry) => boolean][] = [
+  ['Favorites', 'Favorites', (engine) => engine.defaultCapabilities.favorites],
+  ['Tag search', 'Tag search', (engine) => engine.supportsExploreTagSearch],
+  ['Hot', 'Hot posts', (engine) => engine.supportedExploreSorts.includes('hot')],
+  ['Popular', 'Top posts by score', (engine) => engine.supportedExploreSorts.includes('popular')],
+  ['Vote', 'Voting', (engine) => engine.defaultCapabilities.vote],
+  ['Relations', 'Related posts', (engine) => engine.supportsRelations],
+  ['Pools', 'Pools', (engine) => engine.supportsPools]
 ];
 
 export const engineFeatures = (engine: EngineEntry | undefined) =>
-  engine ? ENGINE_FEATURES.filter(([, has]) => has(engine)).map(([label]) => label) : [];
+  engine ? ENGINE_FEATURES.filter(([, , has]) => has(engine)).map(([label]) => label) : [];
+
+export function engineSupport(engine: EngineEntry) {
+  const supported = ['Newest posts'];
+  const unavailable: string[] = [];
+  for (const [, label, has] of ENGINE_FEATURES) {
+    (has(engine) ? supported : unavailable).push(label);
+  }
+  supported.push('Import tags', 'Match source links');
+  return { supported, unavailable };
+}

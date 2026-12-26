@@ -64,6 +64,13 @@ const open = (list: (sort: string | null) => string[]) => {
   });
 };
 
+it('waits for the first list before treating the library as empty', async () => {
+  open(() => ['one']);
+  expect(ctl.viewProps.galleryPageState.loading).toBe(true);
+  await shows('one');
+  expect(ctl.viewProps.galleryPageState.loading).toBe(false);
+});
+
 const ids = () => ctl.galleryFiles.map((file) => file.id);
 const shows = (expected: string) =>
   vi.waitFor(async () => {

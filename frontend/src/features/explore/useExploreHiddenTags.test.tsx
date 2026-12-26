@@ -31,6 +31,20 @@ const read = (subscriptions: boolean, tagQuery: string) => {
   return seen;
 };
 
+it.each([
+  { loaded: false, tags: [], empty: false },
+  { loaded: true, tags: [], empty: true },
+  { loaded: true, tags: ['gore'], empty: false }
+])('only suggests setup for an empty, loaded blacklist %o', ({ loaded, tags, empty }) => {
+  const previous = settings.current;
+  settings.current = { ...previous, tags, loaded };
+  try {
+    expect(read(false, 'gore')[0].empty).toBe(empty);
+  } finally {
+    settings.current = previous;
+  }
+});
+
 it('hides the blacklist from a search unless the search asks for the tag', () => {
   const [first, again] = read(false, 'gore');
   expect([...first.tags]).toEqual(['scat']);

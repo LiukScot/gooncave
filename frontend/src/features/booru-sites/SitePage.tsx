@@ -1,10 +1,10 @@
 import { Link, useNavigate } from '@tanstack/react-router';
-import { RefreshCw } from 'lucide-react';
+import { Check, Minus, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { BooruSiteCredentialForm } from './BooruSiteCredentialForm';
-import { SITE_SETTING_HELP_TEXT, SITE_SETTING_LABELS, type SiteSettingKey } from './BooruSitesPanelText';
-import { ENGINE_LABELS, credentialFieldsForSchema } from './shared';
+import { SITE_SETTING_HELP_TEXT, SITE_SETTING_LABELS, SUGGESTION_PRESETS, type SiteSettingKey } from './BooruSitesPanelText';
+import { ENGINE_LABELS, credentialFieldsForSchema, engineSupport, matchesPreset } from './shared';
 import {
   ACCESS_FACETS,
   ACCESS_LABELS,
@@ -65,7 +65,9 @@ export function SitePage({ siteId }: { siteId: string }) {
     );
   }
 
-  const schema = catalog?.engines.find((entry) => entry.type === site.engine)?.credentialSchema ?? 'none';
+  const engine = catalog?.engines.find((entry) => entry.type === site.engine);
+  const support = engine && SUGGESTION_PRESETS.some((preset) => preset.engine === engine.type && matchesPreset(site, preset)) && engineSupport(engine);
+  const schema = engine?.credentialSchema ?? 'none';
   const fields = credentialFieldsForSchema(schema);
   const signInAvailable = features.signIn && site.browserSignIn !== null;
   const hasForm = fields.username || fields.apiKey || site.engineSupportsSessionCookie;
@@ -276,6 +278,28 @@ export function SitePage({ siteId }: { siteId: string }) {
             without a count the button reads as broken. */}
         {refresh ? <TagRefreshLine refresh={refresh} onStop={actions.stopRefresh} /> : null}
       </section>
+
+      {support && (
+        <section>
+          <h2 id="site-support-title" className="mb-2 text-base font-medium">Supported features</h2>
+          <table aria-labelledby="site-support-title" className="w-full overflow-hidden rounded-2xl bg-card text-left text-sm">
+            <tbody className="divide-y-2 divide-background">
+              <tr>
+                <th scope="row" className="w-px p-3 align-top font-medium text-success">
+                  <span className="flex items-center gap-1"><Check className="size-4" aria-hidden="true" />Supported</span>
+                </th>
+                <td className="p-3">{support.supported.join(' · ')}</td>
+              </tr>
+              <tr>
+                <th scope="row" className="p-3 align-top font-medium text-muted-foreground">
+                  <span className="flex items-center gap-1"><Minus className="size-4" aria-hidden="true" />Unavailable</span>
+                </th>
+                <td className="p-3">{support.unavailable.join(' · ') || 'None'}</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+      )}
     </div>
   );
 }

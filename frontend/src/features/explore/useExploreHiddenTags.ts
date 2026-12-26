@@ -15,5 +15,5 @@ export function useExploreHiddenTags(subscriptions: boolean, tagQuery: string) {
     // The settings object is new on every render; its fields are not.
     [applyToExplore, applyToSubscriptions, tags, subscriptions, tagQuery]
   );
-  return { tags: hidden, loaded };
+  return { tags: hidden, loaded, empty: loaded && tags.length === 0 };
 }

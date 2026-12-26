@@ -51,3 +51,27 @@ test('the same version shows no notice', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Open menu' })).toBeVisible();
   await expect(page.getByRole('button', { name: /is out/ })).toHaveCount(0);
 });
+
+test('Extra waits for the update, follows the sidebar across widths and stays closed after visiting', async ({ page }) => {
+  await answer(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('gooncave:setup:first-launch', String(Date.now() - 24 * 60 * 60 * 1000));
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/app/gallery');
+  await expect(card(page)).toBeVisible();
+  const extra = page.getByRole('link', { name: 'Open Extra', exact: true });
+  await expect(extra).toBeHidden();
+  await card(page).getByRole('button', { name: /Close the notice/ }).click();
+  await expect(extra).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(extra).toBeHidden();
+  await page.getByRole('button', { name: /Open menu/ }).click();
+  await expect(page.getByRole('dialog').getByRole('link', { name: 'Open Extra' })).toBeVisible();
+  await page.getByRole('dialog').getByRole('link', { name: 'Open Extra' }).click();
+  await expect(page).toHaveURL(/\/app\/settings\/extra$/);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/app/gallery');
+  await expect(page.getByRole('link', { name: /Settings.*new version is out/ })).toBeVisible();
+  await expect(extra).toBeHidden();
+});

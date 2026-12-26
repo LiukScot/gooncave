@@ -29,7 +29,16 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock('@/hooks/booru-sites', () => ({
   useBooruSites: () => ({ data: m.sites, isLoading: false }),
-  useBooruEngineCatalog: () => ({ data: { engines: [{ type: 'gelbooru', credentialSchema: 'userid+apikey' }] } }),
+  useBooruEngineCatalog: () => ({ data: { engines: [{
+    type: 'gelbooru', credentialSchema: 'userid+apikey',
+    defaultCapabilities: { favorites: true, vote: false },
+    supportedExploreSorts: ['new', 'hot', 'popular'],
+    supportsExploreTagSearch: true, supportsRelations: true, supportsPools: false
+  }, {
+    type: 'e621', defaultCapabilities: { favorites: true, vote: true },
+    supportedExploreSorts: ['new', 'hot', 'popular'],
+    supportsExploreTagSearch: true, supportsRelations: true, supportsPools: true
+  }] } }),
   useSiteAccessCheck: () => m.check
 }));
 vi.mock('./useSiteActions', () => ({ useSiteActions: () => m.actions, useSiteFeatures: () => m.features }));
@@ -194,4 +203,30 @@ it('shows FurAffinity sign-in in place of a credential form that would have no f
   await act(async () => root?.render(<SitePage siteId="s1" />));
   expect(button('Sign in again')).toBeDefined();
   expect(button('Change')).toBeUndefined();
+});
+
+it('separates provider support from missing account credentials even for a manually added host', async () => {
+  const page = await render();
+  const cells = page.querySelectorAll('table td');
+  expect(cells[0].textContent).toContain('Favorites');
+  expect(cells[0].textContent).toContain('Match source links');
+  expect(cells[1].textContent).toBe('Voting · Pools');
+});
+
+it('shows no missing features for a fully supported preset', async () => {
+  m.sites = [{ ...rule34, engine: 'e621', presetKey: 'E926', baseUrl: 'https://e926.net' }];
+  const page = await render();
+  const cells = page.querySelectorAll('table td');
+  expect(cells[0].textContent?.split(' · ')).toHaveLength(10);
+  expect(cells[1].textContent).toBe('None');
+});
+
+it('does not advertise a different engine on a known host', async () => {
+  m.sites = [{ ...rule34, engine: 'e621' }];
+  expect((await render()).querySelector('table')).toBeNull();
+});
+
+it('does not promise preset support for a custom site using the same engine', async () => {
+  m.sites = [{ ...rule34, baseUrl: 'https://example.org' }];
+  expect((await render()).querySelector('table')).toBeNull();
 });

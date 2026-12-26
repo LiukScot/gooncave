@@ -142,6 +142,7 @@ export function useExploreSites({
   );
 
   return {
+    noAccounts: sitesQuery.data?.length === 0,
     searchableSites,
     siteById,
     activeSiteIds,

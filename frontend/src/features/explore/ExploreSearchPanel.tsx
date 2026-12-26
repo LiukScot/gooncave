@@ -19,6 +19,7 @@ import {
   type ActiveFilter,
   type FilterChip
 } from '@/features/shell/SearchPanel';
+import { SetupTip } from '@/features/shell/SetupTip';
 import { useDeviceProfile } from '@/hooks/device';
 import { useSubscriptionTags, useUpdateSubscriptionTags } from '@/hooks/settings';
 import { useErrorToast } from '@/lib/useErrorToast';
@@ -360,6 +361,7 @@ export function ExploreSearchPanel({
         </PanelSection>
       ) : null}
       {isFeed ? null : <OrderSection ctl={ctl} />}
+      {!isFeed && ctl.suggestBlacklist && ctl.searchableSites.length > 0 ? <SetupTip name="blacklist" /> : null}
     </SearchPanel>
   );
 }

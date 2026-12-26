@@ -3,7 +3,7 @@ import { Settings2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import { ExploreFeedGrid } from './ExploreFeedGrid';
-import { ExploreFeedNotices, ExploreFeedStatus } from './ExploreFeedStatus';
+import { ExploreFeedNotices, ExploreFeedStatus, showsSubscriptionSetup } from './ExploreFeedStatus';
 import { feedDaysOf, feedTitle, periodNoteWindow } from './exploreGrid';
 import { ExploreOpenPost } from './ExploreOpenPost';
 import { ExploreReadFooter } from './ExploreReadFooter';
@@ -125,7 +125,7 @@ export function ExploreView({
             icon={<TitleIcon className="page-title-icon" aria-hidden="true" />}
             count={ctl.countLabel}
             barAction={
-              ctl.sort === 'subscribed' ? (
+              ctl.sort === 'subscribed' && !showsSubscriptionSetup(ctl, online) ? (
                 <Link to="/app/settings/subscriptions" className="btn btn-link page-header-bar-action">
                   <Settings2 className="size-4" aria-hidden="true" />
                   Manage subscriptions

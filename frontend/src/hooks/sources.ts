@@ -12,11 +12,11 @@ export const refreshSourceSearches = (queryClient: QueryClient) => {
   void queryClient.invalidateQueries({ queryKey: queryKeys.files.all });
 };
 
-export function useSources(options: { enabled?: boolean } = {}) {
+export function useSources(options: { enabled?: boolean; onlyIfMissing?: boolean } = {}) {
   return useQuery({
     queryKey: queryKeys.sources.list(),
     queryFn: () => api.getSources(),
-    enabled: options.enabled ?? true
+    enabled: (query) => options.enabled !== false && (!options.onlyIfMissing || query.state.data === undefined)
   });
 }
 

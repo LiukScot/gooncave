@@ -122,7 +122,8 @@ it('says why a sign-in failed, and lets the system show the page on the iPhone',
 
 it('asks before another folder replaces the only place some files are in', async () => {
   confirm.mockResolvedValue(false);
-  await render({ ...webdav, onlyInFolder: 3 }, 'https://cloud.example.org/dav');
+  await render(webdav, 'https://cloud.example.org/dav');
+  core.settings = { ...webdav, onlyInFolder: 3 };
   await press('Change');
   await press('Google Drive');
   expect(confirm.mock.calls[0]?.[0]).toContain('3 files are only in the folder you use now');
