@@ -231,6 +231,8 @@ export function GalleryView({
             <FeatureUnavailable feature="Folder import" />
           ) : galleryFiles.length === 0 ? (
             <EmptyGallery
+              onAdd={onAddFiles ? pickFiles : undefined}
+              error={galleryPageState.error}
               media={media}
               loading={galleryPageState.loading}
               online={online}

@@ -6364,3 +6364,43 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
     display: none;
   }
 }
+
+:is(.gallery-empty, .explore-empty):has(.welcome-actions) {
+  padding: 10svh 0 6rem;
+}
+
+.welcome-actions {
+  @apply mx-auto flex max-w-sm flex-col items-center gap-3 text-center text-foreground;
+}
+
+.welcome-actions h2 {
+  @apply text-2xl font-semibold tracking-tight;
+}
+
+.welcome-actions p {
+  @apply mb-2 text-muted-foreground;
+}
+
+.welcome-actions > .btn {
+  @apply w-full max-w-56;
+}
+
+.welcome-actions > svg {
+  color: hsl(var(--primary));
+}
+
+body:has(.setup-tip:not(.extra-tip)) .extra-tip {
+  display: none;
+}
+
+.setup-tip {
+  margin-top: 1rem;
+}
+
+.setup-tip strong {
+  @apply flex items-center gap-2;
+}
+
+.setup-tip strong svg {
+  color: hsl(var(--primary));
+}

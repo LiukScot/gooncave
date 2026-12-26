@@ -54,6 +54,9 @@ for (const [device, size] of [['phone', { width: 375, height: 812 }], ['desktop'
     const keyPage = page.getByRole('link', { name: 'Open the key page' }).first();
     await expect(keyPage).toHaveAttribute('href', 'https://rule34.xxx/index.php?page=account&s=options');
     await expect(keyPage).toBeInViewport();
+    const support = page.getByRole('table', { name: 'Supported features' });
+    await expect(support.getByRole('row', { name: /Supported/ })).toContainText('Favorites');
+    await expect(support.getByRole('row', { name: /Unavailable/ })).toContainText('Voting · Pools');
     expect(await fitsTheWidth(page)).toBe(true);
 
     await page.getByRole('link', { name: 'Back to Accounts' }).click();
@@ -97,4 +100,44 @@ test('on a phone, a suggested site is added from its own page and opens its page
   await page.getByRole('link', { name: 'Add site' }).click();
   await expect(page.getByRole('button', { name: /^e926/ })).toHaveCount(0);
   await page.request.delete(`/booru-sites/${(await page.request.get('/booru-sites').then((r) => r.json())).sites.find((s: { name: string }) => s.name === 'e926').id}`);
+});
+
+test('two enabled accounts offer matching once, even after resizing and reloading', async ({ page }) => {
+  const ready = { ...rule34, access: { ...rule34.access, read: { state: 'ok', message: null } } };
+  await page.route('**/booru-sites', (route) => route.fulfill({ json: { sites: [
+    ready, { ...ready, id: 'other', name: 'Example', baseUrl: 'https://example.test', presetKey: null }
+  ] } }));
+  await page.route('**/duplicates/settings', (route) => route.fulfill({ json: { enabled: false, style: null, preferredProviders: [] } }));
+  await page.goto('/app/settings/accounts');
+  const tip = page.getByRole('region', { name: 'Matching images' });
+  await expect(tip.getByRole('link')).toHaveAttribute('href', '/app/settings/duplicates');
+  for (const width of [1280, 768, 375]) {
+    await page.setViewportSize({ width, height: 780 });
+    await expect(tip).toBeVisible();
+    expect(await fitsTheWidth(page)).toBe(true);
+  }
+  await tip.getByRole('button', { name: 'Dismiss Matching images' }).click();
+  await page.reload();
+  await expect(page.getByRole('link', { name: /Example/ })).toBeVisible();
+  await expect(tip).toHaveCount(0);
+});
+
+test('the Explore panel offers the blacklist below sorting and remembers dismissal', async ({ page }) => {
+  await stubRule34(page);
+  await page.route('**/explore/posts?*', (route) => route.fulfill({ json: { posts: [], siteErrors: [], sites: ['r34'] } }));
+  await page.route('**/settings/blacklist', (route) => route.fulfill({ json: {
+    tags: [], applyToExplore: true, applyToSubscriptions: true, applyToGallery: true
+  } }));
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto('/app/explore');
+  const search = page.getByRole('button', { name: /Search and filter Explore/ });
+  await search.click();
+  const tip = page.getByRole('region', { name: 'Hide unwanted tags' });
+  await expect(tip.getByRole('link')).toHaveAttribute('href', '/app/settings/blacklist');
+  await tip.getByRole('button', { name: 'Dismiss Hide unwanted tags' }).click();
+  await page.reload();
+  await expect(page.getByText('No posts match this search.')).toBeVisible();
+  await search.click();
+  await expect(page.getByText('Order by', { exact: true })).toBeVisible();
+  await expect(tip).toHaveCount(0);
 });

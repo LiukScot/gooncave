@@ -14,7 +14,6 @@ import { queryKeys } from '@/lib/query-keys';
 import { useErrorToast } from '@/lib/useErrorToast';
 
 
-const SETTINGS_KEY = ['sync', 'settings'] as const;
 const STATUS_KEY = ['sync', 'status'] as const;
 const GOOGLE_KEY = ['sync', 'google'] as const;
 const SHARED = 'Your devices share tags, stars, favorites, read marks, sources and settings. Passwords and keys stay on each device.';
@@ -33,7 +32,7 @@ function ConnectForm({ saved, mayReplaceFolder, onDone, onCancel }: {
   const connect = useMutation({
     mutationFn: () => api.connectSync({ url, username, ...(password || !saved.hasPassword ? { password } : {}) }),
     onSuccess: (value) => {
-      client.setQueryData(SETTINGS_KEY, value);
+      client.setQueryData(queryKeys.syncSettings, value);
       void client.invalidateQueries({ queryKey: STATUS_KEY });
       void client.invalidateQueries({ queryKey: queryKeys.originals });
       onDone();
@@ -157,7 +156,7 @@ function useGoogleSignIn(onConnected: () => void) {
   useEffect(() => {
     if (wasWaiting.current && !waiting) {
       setError(failed);
-      void client.invalidateQueries({ queryKey: SETTINGS_KEY });
+      void client.invalidateQueries({ queryKey: queryKeys.syncSettings });
       void client.invalidateQueries({ queryKey: STATUS_KEY });
       void client.invalidateQueries({ queryKey: queryKeys.originals });
       if (!failed && !cancel.isSuccess) onConnected();
@@ -182,7 +181,7 @@ function useGoogleSignIn(onConnected: () => void) {
 function DeviceSync() {
   const client = useQueryClient();
   const confirm = useConfirm();
-  const settings = useQuery({ queryKey: SETTINGS_KEY, queryFn: api.getSyncSettings });
+  const settings = useQuery({ queryKey: queryKeys.syncSettings, queryFn: api.getSyncSettings });
   const connected = Boolean(settings.data?.url ?? settings.data?.googleAccount);
   const status = useQuery({
     queryKey: STATUS_KEY,
@@ -201,7 +200,7 @@ function DeviceSync() {
   const disconnect = useMutation({
     mutationFn: api.disconnectSync,
     onSuccess: (value) => {
-      client.setQueryData(SETTINGS_KEY, value);
+      client.setQueryData(queryKeys.syncSettings, value);
       client.removeQueries({ queryKey: STATUS_KEY });
       void client.invalidateQueries({ queryKey: queryKeys.originals });
     }
@@ -227,7 +226,9 @@ function DeviceSync() {
   const value = status.data;
 
   const mayReplaceFolder = async () => {
-    const count = saved.onlyInFolder;
+    const current = await settings.refetch();
+    if (!current.isSuccess) return false;
+    const count = current.data.onlyInFolder;
     if (count === 0) return true;
     return confirm(
       `${count === 1 ? '1 file is' : `${count} files are`} only in the folder you ${connected ? 'use now' : 'used last'}. If you connect another folder, ${count === 1 ? 'it leaves' : 'they leave'} the Gallery. To keep ${count === 1 ? 'it' : 'them'}, turn on Keep every file on this device first and wait for the download.`,

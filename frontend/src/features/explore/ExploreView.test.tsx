@@ -180,11 +180,25 @@ describe('an empty list', () => {
     ['nothing was read yet', { sort: 'history' }, 'show up here, newest first.'],
     ['nothing is followed', { sort: 'subscribed', hasSubscriptions: false }, 'Configure subscriptions'],
     ['no followed post is new', { sort: 'subscribed' }, 'No new posts match your subscriptions.'],
+    ['no accounts configured', { noAccounts: true }, 'Connect an account'],
+    ['a search is already active', { noAccounts: true, tagQuery: 'sky' }, 'No sites support this search yet.'],
     ['no site can search', {}, 'No sites support this search yet.'],
     ['nothing matches', { searchableSites: [site] }, 'No posts match this search.']
   ])('explains that %s', async (_, changes, message) => {
     await show(changes);
     expect(document.body.textContent).toContain(message);
+  });
+
+  it('keeps the subscription settings reachable offline without duplicating the setup link online', async () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const feed = { sort: 'subscribed', hasSubscriptions: false } as const;
+    await show(feed);
+    const links = () => document.querySelectorAll('a[href="/app/settings/subscriptions"]');
+    expect(links()).toHaveLength(1);
+    online.mockReturnValue(true);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(links()).toHaveLength(1);
+    expect(links()[0].textContent).toContain('Configure subscriptions');
   });
 
   it('says the connection is slow while Subscriptions waits for its first posts', async () => {

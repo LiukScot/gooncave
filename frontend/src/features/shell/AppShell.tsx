@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Outlet,
   useLocation,
@@ -16,6 +17,7 @@ import {
 import { AppMenu } from './AppMenu';
 import { LibraryRepairNotice } from './LibraryRepairNotice';
 import { listenForPresses } from './pressShape';
+import { noteFileImport } from './SetupTip';
 import { listenForToastFloor } from './toastFloor';
 import { useDetailAnchor } from './useDetailAnchor';
 import { useDetailHistory } from './useDetailHistory';
@@ -115,9 +117,11 @@ function DeviceAppShell({ authUser }: { authUser: DeviceProfile }) {
     authUser.capabilities?.library === false
       ? null
       : foldersCtl.rootFolderId;
-  const { dragging: draggingFiles, addFiles, addFromPhotos } = useFileImport(rootFolderId, () =>
-    void galleryCtlRef.current?.showNewest()
-  );
+  const client = useQueryClient();
+  const { dragging: draggingFiles, addFiles, addFromPhotos } = useFileImport(rootFolderId, () => {
+    noteFileImport(client);
+    void galleryCtlRef.current?.showNewest();
+  });
 
   const goRelativeWrapper = useCallback(
     async (delta: number) => {

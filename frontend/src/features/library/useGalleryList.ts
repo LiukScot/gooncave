@@ -47,7 +47,7 @@ export function useGalleryList({
     hasMore: galleryHasMore
   } = useMemo(() => withoutFiles(galleryList, hiddenFiles), [galleryList, hiddenFiles]);
   const [galleryPageState, setGalleryPageState] = useState<FetchState>({
-    loading: false,
+    loading: true,
     error: null
   });
   /** Stable closure refs for the callbacks below (avoids stale closures) */

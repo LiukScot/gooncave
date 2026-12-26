@@ -3,7 +3,7 @@ import { Eye, Heart, KeyRound, LogIn, Plus } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 
 import { SUGGESTION_PRESETS, type SuggestionPreset } from './BooruSitesPanelText';
-import { ENGINE_LABELS, credentialFieldsForSchema, engineFeatures } from './shared';
+import { ENGINE_LABELS, credentialFieldsForSchema, engineFeatures, host, matchesPreset } from './shared';
 import { SiteSuggestions } from './SiteSuggestions';
 import { useEngineDetection } from './useEngineDetection';
 import { useSiteActions, useSiteFeatures } from './useSiteActions';
@@ -15,20 +15,12 @@ import { ensureHttps } from '@/urlUtils';
 
 type Engine = BooruEngineCatalog['engines'][number];
 
-const host = (url: string) => {
-  try {
-    return new URL(url).host;
-  } catch {
-    return '';
-  }
-};
-
 /** The suggested sites not added yet. */
 export const presetsToOffer = (sites: readonly BooruSite[], catalog: BooruEngineCatalog | undefined) =>
   SUGGESTION_PRESETS.filter(
     (preset) =>
       catalog?.presets.some((known) => known.key === preset.key) &&
-      !sites.some((site) => site.presetKey === preset.key || host(site.baseUrl) === host(preset.baseUrl))
+      !sites.some((site) => matchesPreset(site, preset))
   );
 
 /** What adding a site gives, in the words of the confirmation before it is added. */

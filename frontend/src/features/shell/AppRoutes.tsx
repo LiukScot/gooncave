@@ -6,6 +6,7 @@ import { useEffect, useRef } from 'react';
 import { useAppShellContext } from './AppShell';
 import { FeatureUnavailable } from './FeatureUnavailable';
 import { PageTitle } from './PageTitle';
+import { BackupTip, FileSourcesTip, SetupTip } from './SetupTip';
 import { GALLERY_SCROLL_KEY, useWindowScrollScreen } from './windowScroll';
 
 import { api } from '@/api';
@@ -103,6 +104,7 @@ export function GalleryRouteView() {
               onFileOpen={openGalleryFile}
             />
           </div>
+          {authUser.capabilities?.sourceMatching !== false && !openFileId ? <FileSourcesTip /> : null}
         </div>
       </div>
 
@@ -260,7 +262,9 @@ export function SettingsShortcutsRouteView() {
 }
 
 export function SettingsAccountsRouteView() {
-  const { authUser, sourceFavoritesCtl } = useAppShellContext();
+  const { authUser, sourceFavoritesCtl, galleryCtl, duplicatesCtl } = useAppShellContext();
+  const count = galleryCtl.viewProps.sourceSites.filter((site) => site.enabled).length;
+  const matching = duplicatesCtl.viewProps;
   if (authUser.capabilities?.boorus === false) return <FeatureUnavailable feature="Booru accounts" />;
   return (
     <SettingsSubpage title="Accounts">
@@ -268,6 +272,9 @@ export function SettingsAccountsRouteView() {
         favoritesAvailable={authUser.capabilities?.favorites !== false}
         {...sourceFavoritesCtl.favoritesAccountsProps}
       />
+      {count === 1 && authUser.capabilities?.sync === true ? <BackupTip /> : null}
+      {count >= 2 && authUser.capabilities?.duplicates !== false && !matching.loading && !matching.error &&
+        matching.choice === 'off' ? <SetupTip name="matching" /> : null}
     </SettingsSubpage>
   );
 }
