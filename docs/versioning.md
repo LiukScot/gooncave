@@ -8,9 +8,13 @@ iPhone run the shared Rust core without a server
 
 | Platform | Release file | Status |
 | --- | --- | --- |
-| Desktop | none: the [Flatpak repository](https://lu-scot.github.io/gooncave/) | Linux supported; Windows installer planned |
+| Linux | `GoonCave-linux-x86_64.flatpak` | Updates through the [Flatpak repository](https://lu-scot.github.io/gooncave/) |
 | iPhone | `GoonCave-iphone.ipa` | Unsigned IPA; the owner signs it with KravaSign |
-| Android | None | No release target is approved |
+| Android | Google Play and a signed GitHub APK | Planned for 3.0.0, pending Play review |
+| Windows | Installer | Planned for 3.0.0 |
+
+See the [3.0 launch checklist](release-3.0.md) before adding Android and
+Windows to the workflow. The build steps below describe Linux and iPhone today.
 
 Every release rebuilds all supported platforms from the same commit, even if
 only one platform changed. Package filenames are stable and omit the version. The release and tag identify

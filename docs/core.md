@@ -822,7 +822,8 @@ Verify scheduled cleanup and rate limits before enabling client reporting.
 After privacy approval, set the repository variable
 GOONCAVE_ACTIVITY_URL to the deployed HTTPS URL ending in /activity for future
 Flatpak and iPhone builds. Leaving it unset disables delivery. Disable the route
-to stop previously distributed clients. Android has no release target yet.
+to stop previously distributed clients. Review delivery and consent separately
+for [Android and Windows 3.0](release-3.0.md).
 
 In the private D1 console run:
 
