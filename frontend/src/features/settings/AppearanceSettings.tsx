@@ -172,6 +172,7 @@ const attachAccentLoop = (row: HTMLElement | null) => {
   const stopWheel = scrollSidewaysOnWheel(row);
   const [first, second] = row.children as unknown as HTMLElement[];
   const copyWidth = second.offsetLeft - first.offsetLeft;
+  row.closest<HTMLElement>('.welcome')?.style.setProperty('--palette-width', `${first.offsetWidth}px`);
   const chosen = second.querySelector('input:checked')?.parentElement;
   row.scrollLeft =
     copyWidth + (chosen ? chosen.getBoundingClientRect().left - second.getBoundingClientRect().left : 0);
@@ -225,14 +226,14 @@ function Section({
   );
 }
 
-export function AppearanceSettings() {
+export function AppearanceColours() {
   const mode = useAppearanceStore((state) => state.mode);
   const accent = useAppearanceStore((state) => state.accent);
   const setMode = useAppearanceStore((state) => state.setMode);
   const setAccent = useAppearanceStore((state) => state.setAccent);
 
   return (
-    <div className="appearance-settings">
+    <>
       <Section
         id="appearance-mode"
         title="Mode"
@@ -288,6 +289,14 @@ export function AppearanceSettings() {
         </div>
       </Section>
 
+    </>
+  );
+}
+
+export function AppearanceSettings() {
+  return (
+    <div className="appearance-settings">
+      <AppearanceColours />
       <Section
         id="appearance-sections"
         title="Sections under a file"

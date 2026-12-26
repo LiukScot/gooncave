@@ -103,6 +103,7 @@ export const bestQualityStatusSchema = z.object({
 export type BestQualityStatus = z.infer<typeof bestQualityStatusSchema>;
 
 export const deviceProfileSchema = z.object({
+  statistics: z.boolean().nullable().optional(),
   id: z.string().min(1),
   username: z.string(),
   libraryRoot: z.string(),

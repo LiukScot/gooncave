@@ -1,7 +1,7 @@
 # Sync between devices
 
 Every GoonCave app can keep its library in step with the owner's other
-devices through a shared folder. There is no GoonCave server. The decision is
+devices through a shared folder. Sync needs no GoonCave server. The decision is
 recorded in [ADR 0004](../adr/0004-flatpak-desktop-and-device-sync.md).
 
 ## Where the data goes
@@ -177,6 +177,7 @@ from the presence of targets and ignore the switch.
 | `source_retries` | One manual retry per stopped file and available provider on this device. |
 | `user_settings` keys not listed above (grid columns, the cache size, WD14, Debug info, the sync connection) | Chosen per device. |
 | `cache_entries`, `cache_usage` and the `cache/` folder | What this device loaded from the sites; each device fills its own. |
+| Optional statistics | Only the random activity.group seed is shared. The installation seed, last delivery and consent stay local. Changing folders clears the local group and waits for the new folder’s first successful sync. Incoming seeds must be UUIDv4. The seed can remain in the synced library and its backups after opting out. |
 | Appearance (mode, accent, quick buttons) | Chosen per device; stored in the browser's local storage, not in the database. |
 
 The choice under **Matching images** (`duplicates.policy`) is one for the whole

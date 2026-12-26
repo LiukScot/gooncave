@@ -32,6 +32,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod activity;
+pub(crate) use activity::CONSENT as ACTIVITY_CONSENT;
 mod backups;
 mod routes;
 mod snapshot;
@@ -81,6 +83,7 @@ const BACKUP_KEY: &str = "sync.lastBackup";
 /// Settings shared between devices. Grid columns, the cache size, WD14 and sync itself stay on
 /// each device.
 const SHARED_SETTINGS: &[&str] = &[
+    activity::GROUP,
     "blacklist.settings",
     crate::duplicate_policy::SETTINGS_KEY,
     "shortcuts.bindings",

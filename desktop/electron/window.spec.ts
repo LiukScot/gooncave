@@ -152,9 +152,28 @@ test('an open-folder link shows the folder in the file manager and the page stay
   expect(page.url()).not.toContain('/open-folder');
 });
 
-test('the window has no system title bar and its heading moves the window', async () => {
+test('Welcome keeps the whole icon below the desktop title bar', async () => {
   await launch(CORE);
   const page = await app.firstWindow();
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 600));
+  await expect(page.locator('html')).toHaveClass(/has-window-controls/);
+  const icon = page.locator('.welcome header img');
+  await expect(icon).toBeVisible();
+  const barHeight = await page.evaluate(() => parseFloat(getComputedStyle(document.body, '::before').height));
+  expect(barHeight).toBeGreaterThan(0);
+  expect((await icon.boundingBox())!.y).toBeGreaterThanOrEqual(barHeight);
+});
+
+async function enterLibrary() {
+  const page = await app.firstWindow();
+  await page.getByRole('button', { name: 'No thanks' }).click();
+  await page.getByRole('button', { name: 'Explore GoonCave' }).click();
+  return page;
+}
+
+test('the window has no system title bar and its heading moves the window', async () => {
+  await launch(CORE);
+  const page = await enterLibrary();
   const heading = page.locator('.page-header');
   await expect(heading).toBeVisible();
   const style = await heading.evaluate((element) => {
@@ -191,7 +210,7 @@ test('the heading still moves the window with the pictures scrolled under it', a
     fs.writeFileSync(path.join(library, `picture-${index}.png`), Buffer.concat([picture, Buffer.from(String(index))]));
   }
   await launch(CORE);
-  const page = await app.firstWindow();
+  const page = await enterLibrary();
   await expect(page.locator('[data-test-id="file-card"]').nth(pictures - 1)).toBeVisible({ timeout: 30_000 });
   await page.mouse.move(400, 500);
   await page.mouse.wheel(0, 600);
@@ -213,7 +232,7 @@ test('the heading still moves the window with the pictures scrolled under it', a
 
 test('the window behind the page has the page colour, not white', async () => {
   await launch(CORE);
-  const page = await app.firstWindow();
+  const page = await enterLibrary();
   await expect(page.locator('.page-header')).toBeVisible();
   // Where the page has not painted yet (a fast scroll, going back) the window itself shows.
   await expectPageColor(page);
@@ -221,7 +240,7 @@ test('the window behind the page has the page colour, not white', async () => {
 
 test('the window has the page colour before the page is painted', async () => {
   await launch(CORE);
-  const page = await app.firstWindow();
+  const page = await enterLibrary();
   await expect(page.locator('.page-header')).toBeVisible();
   // A hidden window paints nothing, like a slow computer before its first paint.
   await app.evaluate(({ BrowserWindow }) => {
@@ -237,7 +256,7 @@ test('the window has the page colour before the page is painted', async () => {
 
 test("a pool's heading leaves room for the window buttons and moves the window", async () => {
   await launch(CORE);
-  const page = await app.firstWindow();
+  const page = await enterLibrary();
   await expect(page.locator('.page-header')).toBeVisible();
   await page.goto(new URL('/app/pool?site=e621&pool=1', page.url()).href);
   const heading = page.locator('.pool-head');
@@ -277,7 +296,7 @@ test('an open file leaves room for the window buttons above it, and the window s
   fs.mkdirSync(library, { recursive: true });
   fs.copyFileSync(path.resolve(__dirname, '..', '..', 'frontend', 'public', 'apple-touch-icon.png'), path.join(library, 'picture.png'));
   await launch(CORE);
-  const page = await app.firstWindow();
+  const page = await enterLibrary();
   await page.locator('[data-test-id="file-card"]').first().click();
   const frame = page.locator('.file-detail-frame');
   await expect(frame).toBeVisible();

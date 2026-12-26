@@ -18,6 +18,17 @@ compatible banking app. GitHub Sponsors accepts one-time and monthly
 contributions. Contributions are optional and unlock no features.
 The website collects no payment information.
 
+## Welcome and daily statistics
+
+Welcome uses the installed desktop icon directly, including its original margins. The desktop layout fits one full row of accent colours.
+New and existing installations open Welcome until they choose Allow statistics
+or No thanks and continue to Accounts or the library. Existing colours and
+accounts stay in place. Changes to mode and accent apply immediately.
+Hover over or tap the question mark next to Help improve GoonCave for details
+on reporting and retention. The Usage statistics switch in Settings → Extra → Privacy controls future reports independently on each
+device. The desktop window and external browser share one choice in the local database. Offline use and sync
+work with either answer. See [daily statistics](core.md#optional-daily-statistics).
+
 ## Screens
 
 | Area | Frontend route and code | Backend routes | Acceptance check |

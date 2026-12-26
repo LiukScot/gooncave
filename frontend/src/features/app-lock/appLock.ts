@@ -57,6 +57,7 @@ export const useAppLockStore = create<
     /** False until the iPhone says which locks are on; the lock screen then offers both. */
     known: boolean;
     locked: boolean;
+    pendingChecks: number;
     biometry: Biometry;
     setLocks: (locks: Partial<Locks>) => void;
     setBiometry: (biometry: Biometry) => void;
@@ -69,6 +70,7 @@ export const useAppLockStore = create<
   enabled: hinted(),
   known: false,
   locked: hinted(),
+  pendingChecks: 0,
   biometry: 'none',
   setLocks: (locks) => {
     const next = { code: locks.code ?? get().code, face: locks.face ?? get().face };
@@ -97,7 +99,10 @@ export const LOCK_AFTER_MS = 5 * 60_000;
 export const installAppLock = (): (() => void) => {
   if (!lockAvailable()) return () => {};
   const store = useAppLockStore.getState();
+  const beginCheck = () => useAppLockStore.setState(s => ({ pendingChecks: s.pendingChecks + 1 }));
+  const endCheck = () => useAppLockStore.setState(s => ({ pendingChecks: s.pendingChecks - 1 }));
   const readLocks = () => {
+    beginCheck();
     lockApi
       .state()
       .then((state) => {
@@ -110,7 +115,8 @@ export const installAppLock = (): (() => void) => {
       .catch((error: unknown) => {
         // Locked stays as the hint left it: an unreadable lock must not open the app.
         logDeveloper(`The app lock did not answer: ${error instanceof Error ? error.message : String(error)}`);
-      });
+      })
+      .finally(endCheck);
   };
   readLocks();
   let hiddenAt: number | null = null;
@@ -126,6 +132,7 @@ export const installAppLock = (): (() => void) => {
     if (!useAppLockStore.getState().enabled) return;
     // Before the iPhone answers: its cover lifts a moment after the return.
     if (pageAway >= LOCK_AFTER_MS) return useAppLockStore.getState().setLocked(true);
+    beginCheck();
     lockApi
       .away()
       .then((seconds) => {
@@ -135,7 +142,8 @@ export const installAppLock = (): (() => void) => {
         // A time away that cannot be read must not open the app.
         logDeveloper(`The app lock could not tell how long the app was away: ${error instanceof Error ? error.message : String(error)}`);
         useAppLockStore.getState().setLocked(true);
-      });
+      })
+      .finally(endCheck);
   };
   document.addEventListener('visibilitychange', returned);
   return () => document.removeEventListener('visibilitychange', returned);

@@ -221,6 +221,11 @@ async function sample(browser: Browser, testInfo: TestInfo, screen: Screen) {
   const context = await browser.newContext({ baseURL, viewport, hasTouch, isMobile });
   try {
     const page = await context.newPage();
+    const appOrigin = new URL(baseURL!).origin;
+    const deviceResponse = await page.request.get(appOrigin + '/device');
+    if ('statistics' in (await deviceResponse.json()).user) {
+      await page.request.put(appOrigin + '/activity', { headers: { Origin: appOrigin, 'Content-Type': 'application/json' }, data: 'false', failOnStatusCode: true });
+    }
     await mockBooru(page, new URL(baseURL ?? '').origin);
     const requests: RecordedRequest[] = [];
     page.on('requestfinished', (request) => {

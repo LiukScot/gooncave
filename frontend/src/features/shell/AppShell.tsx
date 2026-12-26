@@ -26,6 +26,7 @@ import { useGalleryEdgeSwipeBack } from './useGalleryEdgeSwipeBack';
 import { useGalleryExploreBridge } from './useGalleryExploreBridge';
 import { useGalleryFollowsLibrary } from './useGalleryFollowsLibrary';
 import { useOpenLibraryAside } from './useOpenLibraryAside';
+import { Welcome } from './Welcome';
 import { GALLERY_SCROLL_KEY, rememberListPlace } from './windowScroll';
 
 import type { DeviceProfile, FileItem } from '@/api';
@@ -74,7 +75,7 @@ export function AppShell() {
       <button className="btn btn-primary" type="button" onClick={() => void profile.refetch()}>Open library again</button>
     </div>
   );
-  return <DeviceAppShell authUser={profile.data} />;
+  return <Welcome><DeviceAppShell authUser={profile.data} /></Welcome>;
 }
 
 function DeviceAppShell({ authUser }: { authUser: DeviceProfile }) {

@@ -6404,3 +6404,85 @@ body:has(.setup-tip:not(.extra-tip)) .extra-tip {
 .setup-tip strong svg {
   color: hsl(var(--primary));
 }
+
+.welcome {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: safe center;
+  gap: 1.125rem;
+  --page-inset: 2.25rem;
+  --panel-inset: 1.75rem;
+  max-width: calc(var(--palette-width) + 2 * (var(--page-inset) + var(--panel-inset)));
+  margin: auto;
+  min-height: 100dvh;
+  padding-inline: var(--page-inset);
+  padding-top: calc(var(--page-inset) + max(env(safe-area-inset-top, 0px), env(titlebar-area-height, 0px)));
+  padding-bottom: max(var(--page-inset), env(safe-area-inset-bottom));
+}
+
+.welcome header, .welcome-colours { grid-column: 1 / -1; }
+.welcome header { margin-bottom: 0.75rem; -webkit-app-region: drag; }
+.welcome img { margin-bottom: 0.875rem; }
+.welcome .page-title, .welcome-panel h2 {
+  font-family: 'Bricolage Grotesque Variable', system-ui, sans-serif;
+}
+.welcome .page-title {
+  font-size: clamp(2.25rem, 5vw, 3.25rem);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  font-weight: 700;
+}
+.welcome .page-title span, .welcome-panel h2 svg, .welcome-panel [role="alert"] {
+  color: hsl(var(--accent-link));
+}
+.welcome-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--panel-inset, 1.75rem);
+  border-radius: 1.75rem;
+  background: hsl(var(--section));
+}
+.welcome-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  font-weight: 700;
+  font-size: 1.375rem;
+  line-height: 1.2;
+  margin-bottom: 0.75rem;
+}
+.welcome-panel h2 svg { width: 1.125rem; flex: none; }
+.welcome-panel p, .welcome header p {
+  margin-top: 0.5rem;
+  color: hsl(var(--muted-foreground));
+}
+.welcome-colours .appearance-mode { max-width: 24rem; }
+.welcome-colours .appearance-group { padding: 0; margin: 1rem 0 0; }
+.welcome-colours .appearance-group-title { @apply sr-only; }
+.welcome-buttons {
+  margin-top: auto;
+  padding-top: 1.375rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.welcome-buttons .btn { min-height: 2.5rem; }
+@media (max-width: 52rem) {
+  .welcome {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.875rem;
+    --page-inset: 1.25rem;
+    max-width: 40rem;
+  }
+  .welcome img { width: 3.125rem; }
+  .welcome header { margin-bottom: 0; }
+  .welcome-panel { padding: 1.125rem; }
+  .welcome-panel h2 { font-size: 1.25rem; }
+  .welcome-panel p { font-size: 0.9375rem; }
+  .welcome-buttons .btn, .welcome-colours .appearance-mode .btn {
+    padding-inline: 0.625rem;
+    font-size: 0.8125rem;
+  }
+  .welcome-buttons { padding-top: 0.875rem; }
+}
