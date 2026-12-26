@@ -8,6 +8,8 @@ export function useDeviceProfile() {
     queryKey: queryKeys.device,
     queryFn: api.getDeviceProfile,
     staleTime: Infinity,
+    networkMode: 'always',
+    refetchOnWindowFocus: 'always',
     retry: false
   });
 }

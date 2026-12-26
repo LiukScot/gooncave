@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import {
   Bug,
+  ChartNoAxesColumn,
   Columns3,
   Ellipsis,
   FastForward,
@@ -31,10 +32,12 @@ import {
   type ExtraSettings as ExtraSettingsValue
 } from '@/api';
 import { useConfirm } from '@/components/confirm-dialog';
+import { HelpPopover } from '@/components/HelpPopover';
 import { Switch } from '@/components/ui/switch';
 import { lockAvailable } from '@/features/app-lock/appLock';
 import { AppLockSetting } from '@/features/app-lock/AppLockSetting';
 import { flushReadQueue } from '@/features/read-marks/readQueue';
+import { STATISTICS_HELP, STATISTICS_SAVE_ERROR, useStatistics } from '@/features/shell/activity';
 import { useExtraSettings, useUpdateExtraSettings } from '@/hooks/settings';
 import { formatBytes } from '@/lib/format';
 import { queryKeys } from '@/lib/query-keys';
@@ -61,6 +64,46 @@ function ExtraGroup({ group, children }: { group: Group; children: ReactNode }) 
       </h2>
       <div className="list-group">{children}</div>
     </section>
+  );
+}
+
+function ToggleRow({ id, icon, label, description, checked, onChange, children }: {
+  id: string;
+  icon: LucideIcon;
+  label: string;
+  description: ReactNode;
+  checked: boolean;
+  onChange: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="list-group-item">
+      <div className="flex items-center gap-3">
+        <RowIcon icon={icon} />
+        <span className="flex-1 min-w-0">
+          <label className="block font-medium" htmlFor={id}>{label}</label>
+          <span className="block text-muted-foreground text-xs">{description}</span>
+        </span>
+        <Switch className="shrink-0" id={id} name={id} checked={checked} onChange={onChange} />
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function StatisticsSetting() {
+  const { allowed, save } = useStatistics();
+  return (
+    <ToggleRow
+      id="extra-statistics"
+      icon={ChartNoAxesColumn}
+      label="Usage statistics"
+      description={<>Share daily usage statistics from this device.<HelpPopover interactive text={STATISTICS_HELP} /></>}
+      checked={allowed === true}
+      onChange={() => { if (!save.isPending) save.mutate(!allowed); }}
+    >
+      {save.isError && <p className="text-destructive text-sm" role="alert">{STATISTICS_SAVE_ERROR}</p>}
+    </ToggleRow>
   );
 }
 
@@ -247,29 +290,12 @@ export function ExtraSettings({
     TOGGLES.filter(
       (item) => item.group === group && (item.key !== 'deleteAddedPhotos' || photoLibraryAvailable)
     ).map(({ key, label, description, icon }) => (
-      <div key={key} className="list-group-item">
-        <div className="flex items-center gap-3">
-          <RowIcon icon={icon} />
-          <span className="flex-1 min-w-0">
-            <label className="block font-medium" htmlFor={`extra-${key}`}>
-              {label}
-            </label>
-            <span className="block text-muted-foreground text-xs">
-              {description}
-            </span>
-          </span>
-          <Switch
-            className="shrink-0"
-            id={`extra-${key}`}
-            name={`extra-${key}`}
-            checked={settings[key]}
-            onChange={() => void toggle(key)}
-          />
-        </div>
+      <ToggleRow key={key} id={`extra-${key}`} icon={icon} label={label} description={description}
+        checked={settings[key]} onChange={() => void toggle(key)}>
         {key === 'keepBestQuality' && settings.keepBestQuality && settings.debugInfo ? (
           <BestQualityProgress />
         ) : null}
-      </div>
+      </ToggleRow>
     ));
 
   return (
@@ -350,11 +376,10 @@ export function ExtraSettings({
           </select>
         </div>
       </ExtraGroup>
-      {lockAvailable() ? (
-        <ExtraGroup group="privacy">
-          <AppLockSetting />
-        </ExtraGroup>
-      ) : null}
+      <ExtraGroup group="privacy">
+        <StatisticsSetting />
+        {lockAvailable() ? <AppLockSetting /> : null}
+      </ExtraGroup>
       <ExtraGroup group="data">
         <AutomaticTagging />
         <TrashToggle />

@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
 import { expect, test, type Page } from './helpers';
 
 const surfaces = (page: Page) =>
@@ -158,4 +161,90 @@ test('a Settings page on a phone ends where its content ends', async ({ page }) 
     return document.documentElement.scrollHeight - content;
   });
   expect(below).toBeLessThanOrEqual(24);
+});
+
+test.describe('welcome', () => {
+  test.use({ firstLaunch: true });
+
+  test('Welcome uses the same artwork as the installed app', async ({ page }) => {
+    await page.goto('/app/gallery');
+    const icon = page.locator('.welcome header img');
+    await expect(icon).toBeVisible();
+    const response = await page.request.get(await icon.evaluate((image: HTMLImageElement) => image.currentSrc));
+    expect((await response.body()).equals(readFileSync(path.resolve('desktop/icons/app-icon-512.png')))).toBe(true);
+  });
+
+  test('the desktop panels fit one palette and keep equal outer margins', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/app/gallery');
+    const panel = page.locator('.welcome-colours');
+    await expect(panel).toBeVisible();
+    const margins = await panel.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      const row = element.querySelector('.appearance-accents')!.getBoundingClientRect();
+      const visible = [...element.querySelectorAll('.appearance-accent-swatch')].filter(swatch => {
+        const rect = swatch.getBoundingClientRect();
+        return rect.left >= row.left - 1 && rect.right <= row.right + 1;
+      });
+      return [row.left - box.left, box.right - row.right, visible.length];
+    });
+    expect(margins[2]).toBe(13);
+    expect(margins[0]).toBeCloseTo(margins[1], 0);
+  });
+
+  test.describe('touch help', () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+    test('reading the statistics explanation leaves the choice open', async ({ page }) => {
+      await page.goto('/app/gallery');
+      await page.getByRole('button', { name: /With your permission/ }).tap();
+      await expect(page.getByRole('dialog')).toContainText('Cloudflare');
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: 'Explore GoonCave' }).tap();
+      await expect(page.getByRole('alert')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Allow statistics' })).toBeFocused();
+    });
+  });
+
+  test('an existing installation keeps its colours and must choose before either exit', async ({ page }) => {
+    await choose(page, 'blue', 'light');
+    const help = page.getByRole('button', { name: /With your permission/ });
+    await help.hover();
+    await expect(help).toHaveAttribute('title', /Cloudflare/);
+    await help.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog')).toContainText('Cloudflare');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: 'Light' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('radio', { name: 'Blue', exact: true })).toBeChecked();
+    for (const width of [1200, 833, 832, 375]) {
+      await page.setViewportSize({ width, height: 812 });
+      expect(await page.evaluate(() => document.body.scrollWidth)).toBe(width);
+    }
+    for (const name of ['Explore GoonCave', 'Connect an account']) {
+      await page.getByRole('button', { name }).click();
+      await expect(page.getByRole('alert')).toBeVisible();
+    }
+    await page.getByRole('button', { name: 'Allow statistics' }).click();
+    await page.getByRole('button', { name: 'No thanks' }).click();
+    await page.getByRole('button', { name: 'Connect an account' }).click();
+    await expect(page).toHaveURL(/settings\/accounts/);
+    await page.goto('/app/settings/extra');
+    const statistics = page.getByRole('switch', { name: 'Usage statistics' });
+    await expect(statistics).toBeVisible();
+    await expect(statistics).not.toBeChecked();
+    for (const width of [375, 1200]) {
+      await page.setViewportSize({ width, height: 812 });
+      const history = page.getByRole('switch', { name: 'History', exact: true });
+      expect((await statistics.boundingBox())!.x).toBeCloseTo((await history.boundingBox())!.x, 0);
+    }
+    await statistics.click();
+    await expect(statistics).toBeChecked();
+    await page.reload();
+    await expect(statistics).toBeChecked();
+    await statistics.click();
+    await expect(statistics).not.toBeChecked();
+    await page.reload();
+    await expect(statistics).not.toBeChecked();
+  });
 });

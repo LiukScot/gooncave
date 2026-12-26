@@ -10,6 +10,7 @@ import { test as base, expect, type Page } from '@playwright/test';
 export { expect, type Locator, type Page } from '@playwright/test';
 
 type ConsoleFixtures = {
+  firstLaunch: boolean;
   /** Lets the test cause, on purpose, a browser error whose report matches `pattern`. */
   allowConsoleError: (pattern: RegExp) => void;
 };
@@ -22,8 +23,25 @@ const FAILED_REQUEST = /^Failed to load resource: the server responded with a st
  * often leaves only that trace: an animation skipped, a render that threw.
  */
 export const test = base.extend<ConsoleFixtures>({
+  firstLaunch: [false, { option: true }],
   allowConsoleError: [
-    async ({ context, baseURL }, use) => {
+    async ({ context, baseURL, firstLaunch }, use) => {
+      const origin = new URL(baseURL!).origin;
+      if (firstLaunch) {
+        let saved = false;
+        context.on('request', request => {
+          if (request.method() === 'PUT' && request.url() === origin + '/activity') saved = true;
+        });
+        await context.route(origin + '/device', async route => {
+          if (saved) return route.continue();
+          const response = await route.fetch();
+          const { user } = await response.json();
+          return route.fulfill({ json: { user: { ...user, statistics: null } } });
+        });
+      } else {
+        const response = await context.request.put(origin + '/activity', { headers: { Origin: origin, 'Content-Type': 'application/json' }, data: 'false' });
+        expect(response.ok()).toBe(true);
+      }
       const errors: string[] = [];
       const allowed: RegExp[] = [];
       context.on('console', (message) => {

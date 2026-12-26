@@ -138,6 +138,11 @@ async function browseGallery(core: Core, profile?: string): Promise<Measurement>
   const browser = await chromium.launch({ args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
   try {
     const page = await (await browser.newContext({ viewport: VIEWPORT })).newPage();
+    const appOrigin = core.origin;
+    const deviceResponse = await page.request.get(appOrigin + '/device');
+    if ('statistics' in (await deviceResponse.json()).user) {
+      await page.request.put(appOrigin + '/activity', { headers: { Origin: appOrigin, 'Content-Type': 'application/json' }, data: 'false', failOnStatusCode: true });
+    }
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(String(error)));
     let fileLists = 0;

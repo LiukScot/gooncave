@@ -55,6 +55,7 @@ jobs:
             website:
               - website/**
             relevant:
+              - activity/**
               - .github/workflows/ci.yml
               - .github/workflows/flatpak.yml
               - frontend/**
@@ -245,6 +246,9 @@ jobs:
       # Specs must import `test` from tests/helpers.ts, or they skip its console check.
       - name: Lint browser tests
         run: npx eslint --max-warnings=0 tests playwright.config.ts 'desktop/electron/*.ts'
+
+      - name: Test daily statistics
+        run: node --test activity/worker.test.mjs
 
       - name: Test the speed comparison and profile converters
         run: npm run test:speed-tools

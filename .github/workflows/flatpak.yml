@@ -75,6 +75,7 @@ jobs:
         env:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           PACKAGE: ${{ inputs.package }}
+          ACTIVITY_URL: ${{ vars.GOONCAVE_ACTIVITY_URL }}
         run: |
           if [[ "$PACKAGE" == true && -z "$GOOGLE_CLIENT_SECRET" ]]; then
             echo '::error::Add the GOOGLE_CLIENT_SECRET secret: see docs/versioning.md. Without it the released app cannot connect Google Drive.'
@@ -83,6 +84,10 @@ jobs:
           # The build sandbox does not inherit this job's variables, but it copies the repository.
           mkdir -p .cargo
           printf '[env]\nGOONCAVE_VERSION = "%s"\nGOONCAVE_COMMIT = "%s"\n' "$VERSION" "$COMMIT" > .cargo/config.toml
+          if [[ -n "$ACTIVITY_URL" ]]; then
+            [[ "$ACTIVITY_URL" =~ ^https://[a-z0-9.-]+/activity$ ]] || exit 1
+            printf 'GOONCAVE_ACTIVITY_URL = "%s"\n' "$ACTIVITY_URL" >> .cargo/config.toml
+          fi
           printf 'GOONCAVE_GOOGLE_CLIENT_SECRET = "%s"\n' "$GOOGLE_CLIENT_SECRET" >> .cargo/config.toml
           flatpak-builder --subject="GoonCave $VERSION" --user --force-clean \
             --repo=flatpak-repo flatpak-build desktop/flatpak/app.gooncave.desktop.yml

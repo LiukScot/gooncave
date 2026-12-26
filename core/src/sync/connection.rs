@@ -89,6 +89,7 @@ pub(super) async fn save_connection(db: &Database, saved: Option<&Saved>) -> Res
     let place = saved.map(Saved::place);
     let setting = saved.map(Saved::setting);
     let _running = db.sync.stop_cycle().await;
+    let job = db.sync.clone();
     let moved = db
         .call(move |c| {
             let tx = c.transaction()?;
@@ -107,11 +108,14 @@ pub(super) async fn save_connection(db: &Database, saved: Option<&Saved>) -> Res
                 tx.execute("DELETE FROM sync_folder_state", [])?;
                 tx.execute("DELETE FROM sync_unsent", [])?;
                 tx.execute(
-                    "DELETE FROM user_settings WHERE user_id = ?1 AND key = ?2",
-                    params![OWNER_ID, BACKUP_KEY],
+                    "DELETE FROM user_settings WHERE user_id = ?1 AND key IN (?2, ?3)",
+                    params![OWNER_ID, BACKUP_KEY, activity::GROUP],
                 )?;
             }
             tx.commit()?;
+            if moved {
+                job.set_status(json!({"lastSyncAt":null}));
+            }
             Ok(moved)
         })
         .await?;

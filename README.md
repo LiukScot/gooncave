@@ -19,8 +19,9 @@ devices and stays in step with every site.
   Rule34, FurAffinity and Szurubooru sites land in one library. Favorite a
   picture in GoonCave and the site follows; favorite it on the site and
   GoonCave follows.
-- **Yours, on your disk.** The files live on your device. There is no server
-  and no GoonCave account, and your site logins never leave the device.
+- **Yours, on your disk.** Your files live on your device. You don’t need an
+  account. Your site logins stay on your device. If you opt in, GoonCave sends
+  daily usage statistics to Cloudflare.
 - **Search like on a booru.** `a b`, `~a ~b`, `-a`, `score:>5`, with
   suggestions from your own tags. A tag also finds its aliases and everything
   filed under it, whichever site the picture came from.

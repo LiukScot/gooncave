@@ -16,6 +16,7 @@ pub(crate) fn routes() -> Router<Database> {
                 .post(google_drive::start)
                 .delete(google_drive::cancel),
         )
+        .route("/activity", post(activity::report).put(activity::save))
         .route("/sync/status", get(status))
         .route("/sync/now", post(sync_now))
 }

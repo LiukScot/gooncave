@@ -6,22 +6,23 @@ import {
   PopoverTrigger
 } from '@/components/ui/popover';
 
-export function HelpPopover({ text }: { text: string }): ReactElement {
+export function HelpPopover({ text, interactive = false }: { text: string; interactive?: boolean }): ReactElement {
   return (
     <>
-      <span
+      {!interactive && <span
         className="favorites-help-dot favorites-help-desktop"
         role="img"
         title={text}
         aria-label={text}
       >
         ?
-      </span>
+      </span>}
       <Popover>
         <PopoverTrigger asChild>
           <button
             type="button"
-            className="favorites-help-dot favorites-help-mobile"
+            className={interactive ? "favorites-help-dot" : "favorites-help-dot favorites-help-mobile"}
+            title={interactive ? text : undefined}
             aria-label={text}
             onClick={(event) => event.stopPropagation()}
           >

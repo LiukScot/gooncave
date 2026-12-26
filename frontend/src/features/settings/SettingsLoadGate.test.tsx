@@ -57,12 +57,13 @@ it('does not expose editable defaults when settings fail and lets the user retry
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   await act(async () => root?.render(
     <QueryClientProvider client={client}>
-      <SettingsLoadGate section="shortcuts"><input aria-label="Saved setting" /></SettingsLoadGate>
+      <SettingsLoadGate section="shortcuts" fallback={<span>Local preferences</span>}><input aria-label="Saved setting" /></SettingsLoadGate>
     </QueryClientProvider>
   ));
   for (let attempt = 0; attempt < 20 && !container.querySelector('[role="alert"]'); attempt += 1) {
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   }
+  expect(container.textContent).toContain('Local preferences');
   expect(container.querySelector('input')).toBeNull();
   expect(container.textContent).toContain('Check disk space.');
   failed = false;
@@ -70,6 +71,7 @@ it('does not expose editable defaults when settings fail and lets the user retry
   for (let attempt = 0; attempt < 20 && !container.querySelector('input'); attempt += 1) {
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   }
+  expect(container.textContent).not.toContain('Local preferences');
   expect(container.querySelector('input')).not.toBeNull();
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });

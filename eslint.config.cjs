@@ -17,6 +17,14 @@ module.exports = [
   },
   js.configs.recommended,
   {
+    files: ['activity/worker.mjs'],
+    languageOptions: { globals: globals.worker }
+  },
+  {
+    files: ['activity/*.test.mjs'],
+    languageOptions: { globals: globals.node }
+  },
+  {
     files: ['website/*.js'],
     languageOptions: { sourceType: 'script', globals: globals.browser }
   },

@@ -79,10 +79,16 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Build the unsigned IPA
+        env:
+          ACTIVITY_URL: ${{ vars.GOONCAVE_ACTIVITY_URL }}
         run: |
           # Tauri passes Xcode only its own variables, so the core's build identity goes through Cargo's config.
           mkdir -p .cargo
           printf '[env]\nGOONCAVE_VERSION = "%s"\nGOONCAVE_COMMIT = "%s"\n' "$VERSION" "$COMMIT" > .cargo/config.toml
+          if [[ -n "$ACTIVITY_URL" ]]; then
+            [[ "$ACTIVITY_URL" =~ ^https://[a-z0-9.-]+/activity$ ]] || exit 1
+            printf 'GOONCAVE_ACTIVITY_URL = "%s"\n' "$ACTIVITY_URL" >> .cargo/config.toml
+          fi
           # A pull request build has no release number. It takes the newest release tag, so
           # installing it over that release is not a downgrade.
           release=''

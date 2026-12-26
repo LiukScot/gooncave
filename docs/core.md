@@ -797,3 +797,43 @@ search batching, the date order across searches, paging past the first page,
 new posts waiting above an open feed, Unread only, site errors and confirmed
 FurAffinity follow/unfollow. Live account
 verification remains separate; the tests do not change real remote watchlists.
+
+## Optional daily statistics
+
+See [ADR 0017](../adr/0017-daily-activity.md). GET `/device` returns the installation choice as `user.statistics` (null until answered). PUT `/activity` saves a boolean locally. Every window reads this choice on return. The core checks it again before sending. The foreground app waits for pending iPhone lock checks and posts JSON
+`true` to the local `POST /activity` after consent. Debug builds, automated
+browsers and builds without an endpoint do not send remote reports. The core
+waits for the initial sync when connected, skips an unchanged successful
+report and limits the outgoing request to eight seconds without redirects.
+A pending report gets two retries a minute apart while visible to allow
+initial sync to finish. Visible sessions start a new report at UTC midnight. A pending report during the first five minutes waits until at least 00:06 UTC for cleanup before retrying. Returning to the foreground or reconnecting tries
+again. No backlog of offline days is sent. The Worker returns 503 while any earlier day awaits cleanup. Check scheduled job failures and D1 quotas if this persists beyond the hourly run.
+
+### Operator setup
+
+The dedicated gooncave-activity Worker uses the DB binding in
+`activity/wrangler.jsonc`. From `activity/`, check the personal account
+with `npx wrangler whoami` before using `npx wrangler deploy`. The deployed
+endpoint is `https://gooncave-activity.imagesearch.workers.dev/activity`.
+For another app reuse worker.mjs and schema.sql with a separate configuration,
+Worker name, schedule and database. Never reuse GoonCave's database ID.
+Verify scheduled cleanup and rate limits before enabling client reporting.
+
+After privacy approval, set the repository variable
+GOONCAVE_ACTIVITY_URL to the deployed HTTPS URL ending in /activity for future
+Flatpak and iPhone builds. Leaving it unset disables delivery. Disable the route
+to stop previously distributed clients. Android has no release target yet.
+
+In the private D1 console run:
+
+```sql
+SELECT * FROM daily ORDER BY day DESC LIMIT 30;
+```
+
+Each linked group and each unlinked installation counts once in estimated_users.
+Installations counts distinct installation codes. Multiple_installations counts
+groups with two or more codes. Unlinked counts reports without a group.
+A missing day means no reports were recorded. Reinstalls and separate libraries
+can inflate estimates. Shared libraries and opt-outs can lower them. Devices
+may report different groups until sync converges. Test aggregation and cleanup
+with `node --test activity/worker.test.mjs` on Node 24.

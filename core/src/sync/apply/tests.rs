@@ -433,3 +433,12 @@ async fn applied_records_export_back_with_the_same_data() {
         assert_eq!(found, data, "{kind}");
     }
 }
+
+#[tokio::test]
+async fn invalid_activity_seed_is_rejected() {
+    let here = device(false).await;
+    let result = here
+        .apply("setting", &["activity.group"], Some(json!({"value":"bad"})))
+        .await;
+    assert_eq!(remote(result), "A sync record has an invalid value.");
+}

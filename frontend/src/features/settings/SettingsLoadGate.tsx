@@ -10,9 +10,10 @@ const readers = {
   shortcuts: api.getShortcuts
 };
 
-export function SettingsLoadGate({ section, children }: {
+export function SettingsLoadGate({ section, children, fallback }: {
   section: keyof typeof readers;
   children: ReactNode;
+  fallback?: ReactNode;
 }) {
   const query = useQuery({
     queryKey: queryKeys.settings[section](),
@@ -26,6 +27,6 @@ export function SettingsLoadGate({ section, children }: {
       <p role="alert">Settings could not be loaded. {query.error.message}</p>
       <button className="btn btn-primary" type="button" disabled={query.isFetching} onClick={() => void query.refetch()}>Load settings again</button>
     </div> : null}
-    {query.data !== undefined ? children : null}
+    {query.data !== undefined ? children : fallback}
   </>;
 }

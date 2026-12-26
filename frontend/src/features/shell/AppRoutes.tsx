@@ -25,7 +25,7 @@ import { GalleryView } from '@/features/library/GalleryView';
 import { PoolView } from '@/features/pools/PoolView';
 import { AppearanceSettings } from '@/features/settings/AppearanceSettings';
 import { BlacklistSettings } from '@/features/settings/BlacklistSettings';
-import { ExtraSettings } from '@/features/settings/ExtraSettings';
+import { ExtraSettings, StatisticsSetting } from '@/features/settings/ExtraSettings';
 import { ReportIssueSettings } from '@/features/settings/ReportIssueSettings';
 import { SettingsLoadGate } from '@/features/settings/SettingsLoadGate';
 import { SettingsMenu } from '@/features/settings/SettingsMenu';
@@ -227,7 +227,7 @@ export function SettingsExtraRouteView() {
   return (
     <SettingsSubpage title="Extra">
       <div className="row g-4">
-        <SettingsLoadGate section="extra">
+        <SettingsLoadGate section="extra" fallback={<StatisticsSetting />}>
           <ExtraSettings
             photoLibraryAvailable={authUser.capabilities?.photoLibrary === true}
           />
