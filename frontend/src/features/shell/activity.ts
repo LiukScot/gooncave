@@ -38,6 +38,8 @@ export function useStatistics() {
 const result = z.enum(['sent', 'pending', 'disabled', 'unconfigured']);
 const RETRY_MS = 60_000;
 const MAX_RETRIES = 2;
+// The Worker closes yesterday at 00:05 UTC and pauses intake until that finishes.
+const AFTER_CLEANUP_MINUTE = 6;
 
 const blocked = (state: ReturnType<typeof useAppLockStore.getState>) =>
   state.locked || state.pendingChecks > 0 || (lockAvailable() && !state.known);
@@ -54,14 +56,21 @@ export function useActivity(allowed: boolean | null) {
       if (busy || blocked(useAppLockStore.getState()) || document.hidden || !navigator.onLine || controller.signal.aborted) return;
       busy = true;
       window.clearTimeout(timer);
+      const midnight = new Date().setUTCHours(24, 0, 0, 0);
       try {
         const response = await apiFetch(`${API_BASE}/activity`, {
           method: 'POST', headers: jsonHeaders, body: 'true', signal: controller.signal
         });
         const status = result.parse(await handle<unknown>(response));
-        if (status === 'pending' && retries < MAX_RETRIES && !controller.signal.aborted) {
+        if (controller.signal.aborted || status === 'disabled' || status === 'unconfigured') return;
+        const now = Date.now();
+        const cleanup = new Date(now).setUTCHours(0, AFTER_CLEANUP_MINUTE, 0, 0);
+        const retryAt = Math.max(now + RETRY_MS, cleanup);
+        if (status === 'pending' && retries < MAX_RETRIES && retryAt < midnight) {
           retries++;
-          timer = window.setTimeout(start, RETRY_MS);
+          timer = window.setTimeout(start, retryAt - now);
+        } else {
+          timer = window.setTimeout(resume, Math.max(0, midnight - now));
         }
       } catch (error) {
         if (!controller.signal.aborted) console.warn('Daily statistics unavailable', error);

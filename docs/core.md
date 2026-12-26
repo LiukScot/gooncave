@@ -806,7 +806,7 @@ browsers and builds without an endpoint do not send remote reports. The core
 waits for the initial sync when connected, skips an unchanged successful
 report and limits the outgoing request to eight seconds without redirects.
 A pending report gets two retries a minute apart while visible to allow
-initial sync to finish. Returning to the foreground or reconnecting tries
+initial sync to finish. Visible sessions start a new report at UTC midnight. A pending report during the first five minutes waits until at least 00:06 UTC for cleanup before retrying. Returning to the foreground or reconnecting tries
 again. No backlog of offline days is sent. The Worker returns 503 while any earlier day awaits cleanup. Check scheduled job failures and D1 quotas if this persists beyond the hourly run.
 
 ### Operator setup

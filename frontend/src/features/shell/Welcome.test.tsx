@@ -86,6 +86,7 @@ it('stops reporting after the core confirms withdrawal', async () => {
 
 it('bounds retries and cancels them when the user declines', async () => {
   vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-25T12:00:00Z'));
   try {
     vi.stubEnv('DEV', false);
     vi.spyOn(navigator, 'webdriver', 'get').mockReturnValue(false);
@@ -139,5 +140,31 @@ it('waits for the iPhone lock check on launch and resume', async () => {
   } finally {
     stop();
     act(() => useAppLockStore.setState(useAppLockStore.getInitialState()));
+  }
+});
+
+it('counts a visible app on the next UTC day and retries after cleanup', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-25T23:59:59Z'));
+  try {
+    vi.stubEnv('DEV', false);
+    vi.spyOn(navigator, 'webdriver', 'get').mockReturnValue(false);
+    const fetch = vi.fn(async () => Response.json('sent'))
+      .mockResolvedValueOnce(Response.json('sent'))
+      .mockResolvedValueOnce(Response.json('pending'));
+    vi.stubGlobal('fetch', fetch);
+    render(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(359_999);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    act(() => client.setQueryData(queryKeys.device, { statistics: false }));
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    await vi.advanceTimersByTimeAsync(86_400_000);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
   }
 });
