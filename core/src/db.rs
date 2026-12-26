@@ -287,19 +287,26 @@ impl Database {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
-        let database = self.connection.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut connection = database
-                .lock()
-                .map_err(|_| Error::Storage("database lock poisoned".into()))?;
-            let started = Instant::now();
-            let result = operation(&mut connection);
-            drop(connection);
-            log_long_hold::<F>(started.elapsed());
-            result
-        })
-        .await
-        .map_err(|error| Error::Storage(error.to_string()))?
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || db.call_blocking(operation))
+            .await
+            .map_err(|error| Error::Storage(error.to_string()))?
+    }
+
+    /// For work already on a blocking thread. Never wait for a reader while holding this lock.
+    pub(crate) fn call_blocking<T, F>(&self, operation: F) -> Result<T>
+    where
+        F: FnOnce(&mut Connection) -> Result<T>,
+    {
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| Error::Storage("database lock poisoned".into()))?;
+        let started = Instant::now();
+        let result = operation(&mut connection);
+        drop(connection);
+        log_long_hold::<F>(started.elapsed());
+        result
     }
 
     /// Like [`Self::call`] for a slow read of a background job, so no screen queues behind it.
@@ -446,7 +453,19 @@ fn migrate(connection: &mut Connection, migrations: &[(&str, &str)]) -> Result<(
                 |row| row.get(0),
             )
             .optional()?;
+        // The second preview bundled the trigger from 0053 in 0052. Accept only
+        // that exact pair of revisions and retain the original installation record.
+        const ORIGINAL: &str = "7356fa99569b7a982c8d049d824e98354e9662bc2dd14bc095c43f55bab53c67";
+        const WITH_TRIGGER: &str =
+            "61680c45c42ca2f13f5a6f8aef7f7c0c7d408bb7e0c4925c55ff604b775ef36c";
         match previous {
+            Some(previous)
+                if *name == "0052_source_retries.sql"
+                    && checksum == ORIGINAL
+                    && previous == WITH_TRIGGER =>
+            {
+                continue
+            }
             Some(previous) if previous != checksum => {
                 return Err(Error::Storage(format!(
                     "migration checksum mismatch: {name}"

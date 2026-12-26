@@ -1,5 +1,5 @@
 use crate::{
-    db::{read_setting, write_setting, Database, OWNER_ID},
+    db::{write_setting, Database, OWNER_ID},
     files::{file_exists, not_found},
     library::NOW,
     source_jobs, source_store, Error, Result,
@@ -82,31 +82,21 @@ async fn save_credential(
 }
 
 fn settings(c: &rusqlite::Connection) -> Result<Value> {
-    Ok(
-        json!({"display":read_setting(c,"source_display",&json!([]))?,"targets":read_setting(c,"source_targets",&json!([]))?,"displayInitialized":read_setting(c,"source_display_initialized",&json!(false))?}),
-    )
+    let (automatic, targets) = source_jobs::search_settings(c)?;
+    Ok(json!({"automatic":automatic,"targets":targets}))
 }
 
 fn overview(c: &rusqlite::Connection, ready: &str) -> Result<Value> {
     let config = settings(c)?;
-    let mut s=c.prepare("SELECT lower(coalesce(site.preset_key,site.id)),site.name,coalesce(found.hits,0)
-        FROM user_booru_sites site LEFT JOIN (
-            SELECT pairs.source,count(*) AS hits
-            FROM (SELECT DISTINCT source,file_id FROM file_tags WHERE source_url IS NOT NULL) pairs
-            JOIN files f ON f.id=pairs.file_id JOIN library_folders folders ON folders.id=f.folder_id
-            WHERE folders.user_id=?1 GROUP BY pairs.source
-        ) found ON found.source=coalesce(site.preset_key,site.id)
-        WHERE site.user_id=?1 AND site.enabled=1 ORDER BY coalesce(found.hits,0) DESC,site.name COLLATE NOCASE,site.id LIMIT 64")?;
-    let mut sources = s
+    let mut sites = c.prepare(
+        "SELECT lower(coalesce(preset_key,id)),name FROM user_booru_sites
+         WHERE user_id=?1 AND enabled=1 ORDER BY name COLLATE NOCASE,id LIMIT 64",
+    )?;
+    let sources = sites
         .query_map([OWNER_ID], |r| {
-            let key = r.get::<_, String>(0)?;
-            Ok(json!({"key":key,"label":r.get::<_,String>(1)?,"count":r.get::<_,i64>(2)?}))
+            Ok(json!({"key":r.get::<_,String>(0)?,"label":r.get::<_,String>(1)?}))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let wd14_count: i64 = c.query_row("SELECT count(*) FROM (SELECT DISTINCT file_id FROM file_tags WHERE source='WD14') tagged JOIN files f ON f.id=tagged.file_id JOIN library_folders folders ON folders.id=f.folder_id WHERE folders.user_id=?1",[OWNER_ID],|r|r.get(0))?;
-    if wd14_count > 0 || crate::wd14_store::enabled(c)? {
-        sources.push(json!({"key":"wd14","label":"WD14","count":wd14_count}));
-    }
     Ok(json!({"sources":sources,"settings":config,"progress":source_jobs::progress(c, ready)?}))
 }
 
@@ -134,7 +124,7 @@ async fn save_settings(State(db): State<Database>, Json(body): Json<Value>) -> R
                         })
                     })
             }),
-            "displayInitialized" => value.is_boolean(),
+            "displayInitialized" | "automatic" => value.is_boolean(),
             _ => false,
         };
         if !valid {
@@ -143,10 +133,17 @@ async fn save_settings(State(db): State<Database>, Json(body): Json<Value>) -> R
     }
     db.call(move |c| {
         let tx = c.transaction()?;
+        // Preserve the legacy choice before changing the list it was inferred from.
+        if body.get("targets").is_some()
+            && body.get("automatic").is_none()
+            && crate::db::read_setting(&tx, "source_automatic", &Value::Null)?.is_null()
+        {
+            let (enabled, _) = source_jobs::search_settings(&tx)?;
+            write_setting(&tx, "source_automatic", &json!(enabled))?;
+        }
         for (name, key) in [
-            ("display", "source_display"),
             ("targets", "source_targets"),
-            ("displayInitialized", "source_display_initialized"),
+            ("automatic", "source_automatic"),
         ] {
             if let Some(value) = body.get(name) {
                 write_setting(&tx, key, value)?;
@@ -160,14 +157,9 @@ async fn save_settings(State(db): State<Database>, Json(body): Json<Value>) -> R
     Ok(Json(json!({"settings":db.read(settings).await?})))
 }
 
-/// Queues every file without a source now, after the files added since their last search.
 async fn search_again(State(db): State<Database>) -> Result<Json<Value>> {
-    db.call(|c| {
-        let now: String = c.query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))?;
-        write_setting(c, source_jobs::SEARCH_AGAIN, &json!(now))
-    })
-    .await?;
     let ready = source_jobs::ready(&db).await;
+    source_jobs::retry_stopped(&db, ready.clone()).await?;
     Ok(Json(
         json!({"progress":db.read(move |c| source_jobs::progress(c, &ready)).await?}),
     ))

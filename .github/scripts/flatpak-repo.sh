@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the GitHub Pages site: the home page and privacy policy of website/, and
+# Builds the GitHub Pages site: the static pages in website/, and
 # the Flatpak repository made from one release bundle.
 # Usage: flatpak-repo.sh <bundle.flatpak> <site dir> <site URL>
 # Needs the signing key in the default GnuPG home. The site holds only this

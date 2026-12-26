@@ -92,7 +92,9 @@ function DeviceAppShell({ authUser }: { authUser: DeviceProfile }) {
 
   const libraryRoot = authUser.libraryRoot ?? '';
 
+  const { pathname } = useLocation();
   const sourceFavoritesCtl = useSourceFavoritesController({
+    onFileSources: pathname === '/app/settings/file-sources',
     authUser
   });
 
@@ -152,7 +154,6 @@ function DeviceAppShell({ authUser }: { authUser: DeviceProfile }) {
   // The gallery route owns `fileId` and `fs`, but the detail controller lives
   // here, so read the search
   // params loosely rather than binding to the gallery route.
-  const { pathname } = useLocation();
   const search = useSearch({ strict: false }) as {
     fileId?: string;
     fs?: boolean;
@@ -186,7 +187,6 @@ function DeviceAppShell({ authUser }: { authUser: DeviceProfile }) {
       currentIndex,
       goRelative: (delta) => void goRelativeWrapper(delta)
     },
-    sourceSettings: sourceFavoritesCtl.sourceSettings,
     mediaFullscreen: fullscreen,
     onFullscreenChange: setFullscreen,
     onClose: closeGalleryDetailUrl,

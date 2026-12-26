@@ -45,7 +45,7 @@ pub(crate) fn current(connection: &Connection, snapshot: &File) -> Result<bool> 
 
 pub(crate) fn runs(connection: &Connection, id: &str) -> Result<Vec<Value>> {
     let mut statement=connection.prepare("SELECT id,provider,status,cached_hit,score,source_url,thumb_url,results,created_at,completed_at,error
-        FROM provider_runs WHERE file_id=?1 ORDER BY created_at DESC,id DESC LIMIT 64")?;
+        FROM provider_runs WHERE file_id=?1 AND status!='RETRACTED' ORDER BY created_at DESC,id DESC LIMIT 64")?;
     let rows=statement.query_map([id],|r| {
         let raw: Option<String>=r.get(7)?;
         let results=raw.map(|s|serde_json::from_str::<Value>(&s)).transpose()
@@ -81,7 +81,7 @@ pub(crate) fn attach_runs(connection: &Connection, files: &mut [Value]) -> Resul
             'cachedHit',json(CASE WHEN cached_hit=0 THEN 'false' ELSE 'true' END),'score',score,'sourceUrl',source_url,'thumbUrl',thumb_url,
             'results',json(coalesce(results,'[]')),'createdAt',created_at,'completedAt',completed_at,'error',error)
             FROM (SELECT *,row_number() OVER (PARTITION BY file_id,provider ORDER BY (status='COMPLETED') DESC,created_at DESC,id DESC) AS latest
-                FROM provider_runs WHERE file_id IN ({slots})) WHERE latest=1"))?;
+                FROM provider_runs WHERE status!='RETRACTED' AND file_id IN ({slots})) WHERE latest=1"))?;
         let rows = statement.query_map(rusqlite::params_from_iter(batch.iter()), |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -121,10 +121,7 @@ pub(crate) fn finish(
     connection.execute(&format!("UPDATE provider_runs SET status=?1,cached_hit=?2,score=?3,source_url=?4,thumb_url=?5,results=?6,error=?7,completed_at={NOW} WHERE id=?8 AND file_id=?9"),
         params![if error.is_some(){"FAILED"}else{"COMPLETED"},cached,first.map(|m|m.score),first.map(|m|m.url.as_str()),
             first.and_then(|m|m.thumbnail.as_deref()),json!(matches.iter().map(Match::json).collect::<Vec<_>>()).to_string(),error,run,snapshot.id])?;
-    connection.execute("DELETE FROM provider_runs WHERE file_id=?1
-        AND id NOT IN (SELECT id FROM provider_runs WHERE file_id=?1 ORDER BY created_at DESC,id DESC LIMIT 62)
-        AND id NOT IN (SELECT id FROM (SELECT id,row_number() OVER (PARTITION BY provider ORDER BY created_at DESC,id DESC) AS latest
-            FROM provider_runs WHERE file_id=?1 AND status='COMPLETED') WHERE latest=1)",[&snapshot.id])?;
+    crate::source_jobs::trim_history(connection, &snapshot.id, run)?;
     Ok(true)
 }
 

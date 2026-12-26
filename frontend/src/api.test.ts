@@ -290,16 +290,6 @@ test.each<[string, () => Promise<unknown>, string, string, unknown?]>([
   expect(sent).toMatchObject([{ method, route, body }]);
 });
 
-test('updateSourceSettings sends displayInitialized only when it is known', async () => {
-  const sent = recordRequests();
-  await api.updateSourceSettings({ display: ['a'], targets: ['b'] });
-  await api.updateSourceSettings({ display: ['a'], targets: ['b'], displayInitialized: false });
-  expect(sent.map(({ body }) => body)).toEqual([
-    { display: ['a'], targets: ['b'] },
-    { display: ['a'], targets: ['b'], displayInitialized: false }
-  ]);
-});
-
 test('startDuplicateScan sends why it runs as a header, not in the scan options', async () => {
   const sent = recordRequests();
   await api.startDuplicateScan();

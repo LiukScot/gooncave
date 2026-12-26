@@ -4558,24 +4558,18 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
   }
 }
 
-.source-progress-wrap {
-  width: 100%;
-  max-width: none;
-}
-
 .source-progress-bar {
   display: flex;
-  height: 0.8rem;
-  border-radius: 999px;
-  overflow: hidden;
+  gap: 0.1875rem;
+  height: 0.625rem;
 }
 
 .source-progress-segment {
-  height: 100%;
+  border-radius: 999px;
 }
 
-.source-progress-segment-pending {
-  background: transparent;
+.source-progress-stopped {
+  background: hsl(var(--input));
 }
 
 .source-progress-legend {
@@ -4595,21 +4589,6 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
   height: 0.55rem;
   border-radius: 999px;
   display: inline-block;
-}
-
-.source-progress-dot-pending {
-  border: 1px solid hsl(var(--foreground) / 0.5);
-  background: transparent;
-}
-
-.source-progress-separator {
-  margin: 0.75rem 0 0;
-  width: 100%;
-  max-width: none;
-  display: block;
-  border: 0;
-  border-top: 1px solid hsl(var(--foreground) / 0.2);
-  opacity: 1;
 }
 
 @media (max-width: 767.98px) {
@@ -6028,11 +6007,38 @@ body:has(> .phone-actions) .file-detail-frame.is-fullscreen .video-controls {
 
 /* One group of six in two rows of three (six labels in one row do not fit a phone), rounded at
    the block's own corners only. */
+.preferred-sites > .panel-choice,
 .appearance-sections > .panel-choice {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.preferred-sites > .btn-group.panel-choice > .btn {
+  align-self: stretch;
+  height: auto;
+  min-height: 2.75rem;
+  padding-block: 0.25rem;
+}
+
+.preferred-sites > .panel-choice > .btn > .truncate {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.preferred-sites > .panel-choice > .btn[aria-pressed='false'] {
+  color: hsl(var(--muted-foreground));
+  filter: grayscale(1);
+}
+
+.preferred-sites > .panel-choice > .btn:first-child:nth-last-child(3n + 2) {
+  grid-column: span 2;
+}
+
+.preferred-sites > .panel-choice > .btn:first-child:nth-last-child(3n + 1) {
+  grid-column: 1 / -1;
+}
+
+.preferred-sites > .panel-choice > .btn,
 .appearance-sections > .panel-choice > .btn {
   border-radius: 0.5rem;
 }

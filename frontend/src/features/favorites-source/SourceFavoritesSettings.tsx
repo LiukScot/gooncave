@@ -1,23 +1,23 @@
 import { Link } from '@tanstack/react-router';
+import { ChevronDown, ChevronRight, Globe, ScanSearch, type LucideIcon } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 
-import type { FetchState, progressSegments } from './sourceFavorites';
+import { canonicalizeSourceKey, type FetchState, type progressSegments } from './sourceFavorites';
 import { canTargetSource } from './sourceLabels';
 
 import type { CredentialProvider, SourceProgress, SourceEntry } from '@/api';
-import { HelpPopover } from '@/components/HelpPopover';
 import { Switch } from '@/components/ui/switch';
+import { SiteLogo } from '@/features/file-detail/SourcesDialog';
+import { PanelMultiChoice } from '@/features/shell/SearchPanel';
 
-const SHOW_HELP = "Lists this site's matches in a file's Sources.";
-const TARGET_HELP = 'Searches each file until it has tags from this site, daily for a week, then after 1, 2 and 4 weeks and every 3 months.';
-const HITS_HELP = 'Files with tags from this site.';
 const count = (value: number) => new Intl.NumberFormat().format(value);
 
 export interface SourceFavoritesSettingsProps {
-  sources: SourceEntry[];
+  sources: (SourceEntry & { url?: string })[];
   sourceProgress: SourceProgress;
   sourceState: FetchState;
+  initialized: boolean;
   sourceProgressSegments: ReturnType<typeof progressSegments>;
-  displaySet: Set<string>;
   targetSet: Set<string>;
 
   saucenaoReady: boolean;
@@ -29,10 +29,10 @@ export interface SourceFavoritesSettingsProps {
   >;
   credentialExpanded: Record<CredentialProvider, boolean>;
 
-  toggleDisplaySource: (key: string) => void;
   toggleTargetSource: (key: string) => void;
-  setAllDisplay: (value: boolean) => void;
-  setAllTargets: (value: boolean) => void;
+  automatic: boolean;
+  setAutomatic: (value: boolean) => void;
+  chooseAnySite: () => void;
   searchAgain: () => Promise<void>;
 
   logoutCredential: (provider: CredentialProvider) => Promise<void>;
@@ -49,39 +49,144 @@ export interface SourceFavoritesSettingsProps {
   ) => void;
 }
 
+function SourceOption({ icon: Icon, title, description, children }: {
+  icon: LucideIcon;
+  title: string;
+  description: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const Arrow = open ? ChevronDown : ChevronRight;
+  return <>
+    <button type="button" className="list-group-item flex w-full items-center gap-3 text-left text-foreground"
+      aria-expanded={open} onClick={() => setOpen(!open)}>
+      <Icon className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span className="flex-1 min-w-0">
+        <span className="block font-medium">{title}</span>
+        <span className="block text-muted-foreground text-xs wrap-anywhere">{description}</span>
+      </span>
+      <Arrow className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+    </button>
+    {open && <div className="list-group-item flex flex-col gap-3">{children}</div>}
+  </>;
+}
+
 export function SourceFavoritesSettings({
   sources,
   sourceProgress,
   sourceState,
+  initialized,
   sourceProgressSegments,
-  displaySet,
   targetSet,
   saucenaoReady,
   credentialsState,
   credentialLastProvider,
   credentialInputs,
   credentialExpanded,
-  toggleDisplaySource,
   toggleTargetSource,
-  setAllDisplay,
-  setAllTargets,
+  automatic,
+  setAutomatic,
+  chooseAnySite,
   searchAgain,
   logoutCredential,
   saveCredential,
   updateCredentialInput,
   setCredentialExpanded
 }: SourceFavoritesSettingsProps) {
+  const sites = sources.filter(({ key }) => canTargetSource(key));
+  const preferred = sites.filter(({ key }) => targetSet.has(canonicalizeSourceKey(key)));
+  const unavailable = targetSet.size > 0 && !preferred.length;
+  const disabled = sourceState.loading || !sites.length;
+  const series = [
+    ['matched', 'found', 'bg-success'],
+    ['pending', 'pending', 'bg-blue-600 dark:bg-blue-300'],
+    ['failed', 'stopped', 'source-progress-stopped']
+  ] as const;
   return (
-    <>
-      <div className="col-12 settings-section settings-section-flat text-foreground">
-        <p className="text-muted-foreground text-sm mb-4">
-          GoonCave finds the post each file came from and copies its tags. Searches send a small
-          preview to Fluffle and, with a key, SauceNAO.
-        </p>
-        <div className="credential-grid mb-4">
+    <div className="col-12">
+      {!initialized ? (
+        sourceState.error
+          ? <p role="alert">Could not load File sources. {sourceState.error} Reopen this page to try again.</p>
+          : <p role="status">Loading File sources…</p>
+      ) : (<>
+        {sourceState.error && <p role="alert" className="text-destructive mb-2">{sourceState.error}</p>}
+        {(!sites.length || unavailable) && (
+          <p className="text-muted-foreground mb-3">
+            {unavailable ? 'No preferred site is enabled. Choose Any site or ' : 'Enable a site to find sources. '}
+            <Link to="/app/settings/accounts" className="underline">Configure accounts</Link>
+          </p>
+        )}
+        <section className="settings-section">
+          <h2 className="h5 mb-1">Automatic search</h2>
+          <p className="text-sm text-muted-foreground mb-3">
+            Search daily for a week, then wait 7, 14, 28 and 90 days between attempts. After that, use Search again to retry manually.
+          </p>
+          <div className="list-group list-group-segmented">
+            <div className="list-group-item flex items-center gap-3">
+              <ScanSearch className="size-5 text-muted-foreground shrink-0" aria-hidden="true" />
+              <span className="flex-1 min-w-0">
+                <label className="block font-medium" htmlFor="automatic-sources">Find sources automatically</label>
+                <span className="block text-muted-foreground text-xs">
+                  Send a small preview to Fluffle and, if connected, SauceNAO to find the original post and copy its tags.
+                </span>
+              </span>
+              <Switch id="automatic-sources" className="shrink-0" checked={automatic}
+                disabled={sourceState.loading || (!automatic && (!sites.length || unavailable))}
+                onChange={() => setAutomatic(!automatic)} />
+            </div>
+            <SourceOption icon={Globe} title="Preferred sites" description={unavailable
+              ? 'Your preferred sites are unavailable.'
+              : preferred.length
+                ? `Keep other tags. Stop at the retry limit or when a match has tags from ${new Intl.ListFormat('en', { type: 'disjunction' }).format(preferred.map(site => site.label))}.`
+                : 'Any site. Stop at the first matching post with tags from an enabled site.'}>
+              <div className="preferred-sites">
+                <PanelMultiChoice label="Preferred sites" options={[
+                  {
+                    label: 'Any site', icon: <Globe className="size-4 shrink-0" aria-hidden="true" />,
+                    pressed: !targetSet.size, disabled: sourceState.loading, onToggle: chooseAnySite
+                  },
+                  ...sites.map(({ key, label, url }) => ({
+                    key, label, icon: <SiteLogo url={url ?? ''} className="panel-pill-logo" />,
+                    pressed: targetSet.has(canonicalizeSourceKey(key)),
+                    disabled: sourceState.loading, onToggle: () => toggleTargetSource(key)
+                  }))
+                ]} />
+              </div>
+            </SourceOption>
+          </div>
+        </section>
+        <section className="settings-section">
+          <h2 className="h5 mb-3">Search activity</h2>
+          <div className="source-progress-bar" aria-hidden="true">
+            {series.map(([key, , color]) => sourceProgressSegments[key] > 0 && (
+              <div key={key} className={`source-progress-segment ${color}`} style={{ width: `${sourceProgressSegments[key]}%` }} />
+            ))}
+          </div>
+          <div className="source-progress-legend text-muted-foreground text-sm mt-2">
+            {series.map(([key, label, color]) => (
+              <span key={key} className="source-progress-legend-item">
+                <span className={`source-progress-dot ${color}`} />
+                {count(sourceProgress[key])} {label}
+              </span>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
+            <p className="text-sm" role="status">
+              {sourceProgress.queued > 0
+                ? `${count(sourceProgress.queued)} ${sourceProgress.queued === 1 ? 'file' : 'files'} left to search now`
+                : !automatic || unavailable || !sites.length ? 'Automatic searches paused' : 'Nothing left to search now'}
+            </p>
+            <button type="button" className="btn btn-outline-light btn-sm" disabled={disabled || unavailable || !sourceProgress.failed}
+              onClick={() => void searchAgain()}>Search again ({count(sourceProgress.failed)})</button>
+          </div>
+        </section>
+      </>)}
+      <section className="settings-section">
+        <h2 className="h5 mb-3">Search services</h2>
+        <div className="credential-grid">
           <div className="credential-col">
             <div className="border border-secondary rounded p-2 credential-card">
-              <div className="flex justify-between items-center gap-2">
+              <div className="flex flex-wrap justify-between items-center gap-2">
                 <div className="font-semibold">SauceNAO</div>
                 <div className="flex items-center gap-2">
                   {saucenaoReady ? (
@@ -162,7 +267,7 @@ export function SourceFavoritesSettings({
           </div>
           <div className="credential-col">
             <div className="border border-secondary rounded p-2 credential-card">
-              <div className="flex justify-between items-center gap-2">
+              <div className="flex flex-wrap justify-between items-center gap-2">
                 <div className="flex items-center gap-2 flex-wrap">
                   <div className="font-semibold">Fluffle</div>
                   <div className="text-muted-foreground text-sm">
@@ -183,146 +288,7 @@ export function SourceFavoritesSettings({
             Credentials error: {credentialsState.error}
           </div>
         ) : null}
-        <div className="source-progress-wrap mb-4">
-          <div
-            className="source-progress-bar border border-secondary bg-background"
-            role="img"
-            aria-label="Source target scan progress"
-          >
-            <div
-              className="source-progress-segment bg-success"
-              style={{ width: `${sourceProgressSegments.matched}%` }}
-            />
-            <div
-              className="source-progress-segment bg-destructive"
-              style={{ width: `${sourceProgressSegments.failed}%` }}
-            />
-            <div
-              className="source-progress-segment source-progress-segment-pending"
-              style={{ width: `${sourceProgressSegments.pending}%` }}
-            />
-          </div>
-          <div className="source-progress-legend text-muted-foreground text-sm mt-2">
-            <span className="source-progress-legend-item">
-              <span className="source-progress-dot bg-success" />
-              Target found ({count(sourceProgress.matched)})
-            </span>
-            <span className="source-progress-legend-item">
-              <span className="source-progress-dot bg-destructive" />
-              None after a week ({count(sourceProgress.failed)})
-            </span>
-            <span className="source-progress-legend-item">
-              <span className="source-progress-dot source-progress-dot-pending" />
-              In their first week ({count(sourceProgress.pending)})
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
-            <p className="text-sm" role="status">
-              {targetSet.size === 0
-                ? 'Choose a Target below to start searching.'
-                : sourceProgress.queued > 0
-                  ? `${count(sourceProgress.queued)} ${sourceProgress.queued === 1 ? 'file' : 'files'} left to search now`
-                  : 'Nothing left to search now'}
-            </p>
-            <button
-              type="button"
-              className="btn btn-outline-light btn-sm"
-              disabled={sourceProgress.failed === 0 || sourceState.loading}
-              onClick={() => void searchAgain()}
-            >
-              Search again files without a source ({count(sourceProgress.failed)})
-            </button>
-          </div>
-          <hr className="source-progress-separator" />
-        </div>
-        {sourceState.error ? (
-          <div className="text-destructive mb-2">Error: {sourceState.error}</div>
-        ) : null}
-        {sources.length === 0 ? (
-          <p className="text-muted-foreground">
-            No enabled booru sources.{' '}
-            <Link to="/app/settings/accounts" className="underline">Configure accounts</Link>
-            {' '}to choose automatic targets.
-          </p>
-        ) : (
-          <>
-            <div className="flex flex-wrap gap-2 mb-4">
-              <button
-                className="btn btn-outline-light btn-sm"
-                onClick={() => setAllDisplay(true)}
-              >
-                Show all
-              </button>
-              <button
-                className="btn btn-outline-light btn-sm"
-                onClick={() => setAllDisplay(false)}
-              >
-                Show none
-              </button>
-              <button
-                className="btn btn-outline-light btn-sm"
-                onClick={() => setAllTargets(true)}
-              >
-                Target all
-              </button>
-              <button
-                className="btn btn-outline-light btn-sm"
-                onClick={() => setAllTargets(false)}
-              >
-                Clear targets
-              </button>
-            </div>
-            <div className="table-responsive">
-              <table className="table table-dark table-sm align-middle mb-0">
-                <thead>
-                  <tr>
-                    <th>Source</th>
-                    <th className="text-center">
-                      <span className="inline-flex items-center gap-1">Show <HelpPopover text={SHOW_HELP} /></span>
-                    </th>
-                    <th className="text-center">
-                      <span className="inline-flex items-center gap-1">Target <HelpPopover text={TARGET_HELP} /></span>
-                    </th>
-                    <th className="text-right">
-                      <span className="inline-flex items-center gap-1">Hits <HelpPopover text={HITS_HELP} /></span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sources.map((source) => {
-                    const displayChecked = displaySet.has(source.key);
-                    const targetChecked = targetSet.has(source.key);
-                    return (
-                      <tr key={source.key}>
-                        <td>{source.label}</td>
-                        <td className="text-center">
-                          <Switch
-                            checked={displayChecked}
-                            aria-label={`Show ${source.label} tags`}
-                            onChange={() => toggleDisplaySource(source.key)}
-                          />
-                        </td>
-                        <td className="text-center">
-                          {canTargetSource(source.key) ? <Switch
-                            checked={targetChecked}
-                            aria-label={`Find ${source.label} sources automatically`}
-                            onChange={() => toggleTargetSource(source.key)}
-                          /> : source.key.toLowerCase() === 'wd14' ? (
-                            <Link to="/app/settings/extra" className="text-xs underline">Set up in Extra</Link>
-                          ) : <span className="text-xs text-muted-foreground">Added by hand</span>}
-                        </td>
-                        <td className="text-right text-muted-foreground">
-                          {source.count}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-      </div>
-    </>
+      </section>
+    </div>
   );
 }

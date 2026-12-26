@@ -394,22 +394,11 @@ export const api = {
     const res = await apiFetch(`${API_BASE}/sources`);
     return handle<SourceResponse>(res);
   },
-  updateSourceSettings: async (settings: SourceSettings) => {
-    const payload: {
-      display: string[];
-      targets: string[];
-      displayInitialized?: boolean;
-    } = {
-      display: settings.display,
-      targets: settings.targets
-    };
-    if (settings.displayInitialized !== undefined) {
-      payload.displayInitialized = settings.displayInitialized;
-    }
+  updateSourceSettings: async (settings: Partial<SourceSettings>) => {
     const res = await apiFetch(`${API_BASE}/sources/settings`, {
       method: 'PUT',
       headers: jsonHeaders,
-      body: JSON.stringify(payload)
+      body: JSON.stringify(settings)
     });
     return handle<{ settings: SourceSettings }>(res);
   },

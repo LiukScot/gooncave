@@ -81,8 +81,9 @@ export const buildProviderMeta = (
 
 const NEXT_SEARCH_TEXT: Record<Exclude<NextSearch['state'], 'scheduled'>, string> = {
   running: 'running now',
-  found: 'stopped (target found)',
-  off: 'off. Choose a Target in Settings → File sources',
+  found: 'stopped (source found)',
+  stopped: 'retry limit reached. Search again manually',
+  off: 'off. Check automatic search in Settings → File sources',
   away: 'off until the original is on this device'
 };
 

@@ -34,7 +34,7 @@ it('asks again when files are searched next after the targets, a site or the key
     const edited = useUpdateBooruSite();
     const removed = useDeleteBooruSite();
     changes = {
-      targets: () => targets.mutateAsync({ display: [], targets: ['E621'] }),
+      targets: () => targets.mutateAsync({ targets: ['E621'] }),
       key: () => key.mutateAsync({ provider: 'SAUCENAO', apiKey: 'fake-key' }),
       added: () => added.mutateAsync({} as never),
       edited: () => edited.mutateAsync({ id: 'site', payload: { enabled: false } }),

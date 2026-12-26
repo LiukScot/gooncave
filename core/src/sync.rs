@@ -87,6 +87,7 @@ const SHARED_SETTINGS: &[&str] = &[
     "subscriptions.tags",
     "subscriptions.artists",
     "source_targets",
+    "source_automatic",
     "source_display",
     "source_display_initialized",
     "trash.enabled",
@@ -236,18 +237,27 @@ use export::export_kinds;
 
 // ---- Apply -------------------------------------------------------------------------------
 
-/// Rewrites the sites a duplicate policy setting prefers with `token`, dropping the ones it cannot
-/// name. Custom sites have a random id on each device; the folder names them by address.
-fn preferred_sites(value: &mut Value, token: impl Fn(&str) -> Option<String>) {
-    if let Some(sites) = value
-        .get_mut("preferredProviders")
-        .and_then(Value::as_array_mut)
-    {
-        *sites = sites
-            .iter()
-            .filter_map(|site| token(site.as_str()?))
-            .map(Value::from)
-            .collect();
+/// Keep unresolved source preferences. Dropping the last one would silently select Any site.
+fn setting_sites(name: &str, value: &mut Value, token: impl Fn(&str) -> Option<String>) {
+    if name == crate::duplicate_policy::SETTINGS_KEY {
+        if let Some(sites) = value
+            .get_mut("preferredProviders")
+            .and_then(Value::as_array_mut)
+        {
+            *sites = sites
+                .iter()
+                .filter_map(|site| token(site.as_str()?))
+                .map(Value::from)
+                .collect();
+        }
+    } else if matches!(name, "source_targets" | "source_display") {
+        if let Some(sites) = value.as_array_mut() {
+            for site in sites {
+                if let Some(local) = site.as_str().and_then(&token) {
+                    *site = Value::String(local);
+                }
+            }
+        }
     }
 }
 

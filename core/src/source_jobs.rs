@@ -32,8 +32,37 @@ pub(crate) use {runs::*, worker::*};
 
 const MAX_QUEUED_SEARCHES: usize = 4;
 
-fn automatic_targets(c: &rusqlite::Connection) -> Result<Value> {
-    let targets = read_setting(c, "source_targets", &json!([]))?;
+pub(crate) fn search_settings(c: &rusqlite::Connection) -> Result<(bool, Value)> {
+    let mut targets = read_setting(c, "source_targets", &json!([]))?;
+    if let Some(items) = targets.as_array_mut().filter(|items| !items.is_empty()) {
+        let mut sites =
+            c.prepare("SELECT id,preset_key,base_url FROM user_booru_sites WHERE user_id=?1")?;
+        let mut rows = sites.query([OWNER_ID])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let key: Option<String> = row.get(1)?;
+            let address = format!("url:{}", row.get::<_, String>(2)?);
+            for item in &mut *items {
+                if item
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(&id) || s == address)
+                {
+                    *item = json!(key.as_ref().unwrap_or(&id));
+                }
+            }
+        }
+    }
+    let legacy = targets.as_array().is_some_and(|sites| !sites.is_empty());
+    let enabled = read_setting(c, "source_automatic", &json!(legacy))?
+        .as_bool()
+        .ok_or_else(|| {
+            Error::Storage("Invalid automatic search setting. Check File sources.".into())
+        })?;
+    Ok((enabled, targets))
+}
+
+fn automatic_targets(c: &rusqlite::Connection) -> Result<(bool, Value)> {
+    let (enabled, targets) = search_settings(c)?;
     let selected = targets
         .as_array()
         .filter(|items| items.len() <= 64 && items.iter().all(|item| item.as_str().is_some()))
@@ -41,16 +70,20 @@ fn automatic_targets(c: &rusqlite::Connection) -> Result<Value> {
             Error::Storage("Invalid saved source targets. Update File sources settings.".into())
         })?;
     let mut query = c.prepare("SELECT DISTINCT lower(coalesce(preset_key,id)) FROM user_booru_sites
-        WHERE user_id=?1 AND enabled=1 AND EXISTS(SELECT 1 FROM json_each(?2)
-        WHERE lower(value)=lower(user_booru_sites.id) OR lower(value)=lower(user_booru_sites.preset_key))
-        ORDER BY 1 LIMIT 32")?;
+        WHERE user_id=?1 AND enabled=1 AND (json_array_length(?2)=0 OR EXISTS(SELECT 1 FROM json_each(?2)
+        WHERE lower(value)=lower(user_booru_sites.id) OR lower(value)=lower(user_booru_sites.preset_key)))
+        ORDER BY 1 LIMIT ?3")?;
     let sources = query
         .query_map(
-            rusqlite::params![OWNER_ID, json!(selected).to_string()],
+            rusqlite::params![
+                OWNER_ID,
+                json!(selected).to_string(),
+                boorus::MAX_SITES as i64
+            ],
             |row| row.get::<_, String>(0),
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!(sources))
+    Ok((enabled, json!(sources)))
 }
 
 /// A source a file's tags can come from: site, post address, and whether the post must first be

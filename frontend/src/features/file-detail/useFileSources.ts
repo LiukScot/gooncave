@@ -3,9 +3,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { buildProviderMeta, formatNextSearch } from './fileDetailText';
 import type { FetchState, ProviderMeta } from './fileDetailTypes';
-import { buildProviderHighlights, canonicalizeSourceKey } from './sections';
+import { buildProviderHighlights } from './sections';
 
-import { api, type ProviderRun, type SourceSettings } from '@/api';
+import { api, type ProviderRun } from '@/api';
 import { useExtraSettings } from '@/hooks/settings';
 import { queryKeys } from '@/lib/query-keys';
 import { logDeveloper } from '@/lib/windowErrorLog';
@@ -20,7 +20,6 @@ const NO_PROVIDER_RUNS: readonly ProviderRun[] = [];
  */
 export function useFileSources(
   fileId: string | null,
-  sourceSettings: SourceSettings,
   booruSiteNameById: Record<string, string>
 ) {
   const queryClient = useQueryClient();
@@ -41,19 +40,12 @@ export function useFileSources(
   const providerRuns = providersQuery.data?.providers;
   const nextSearch = providersQuery.data?.nextSearch ?? null;
 
-  const displayFilterActive = (sourceSettings.displayInitialized ?? false) || sourceSettings.display.length > 0;
-  const displaySet = useMemo(
-    () => new Set(displayFilterActive ? sourceSettings.display.map(canonicalizeSourceKey) : []),
-    [displayFilterActive, sourceSettings.display]
-  );
   const highlights = useMemo(
     () =>
       buildProviderHighlights(providerRuns ?? NO_PROVIDER_RUNS, {
-        displayFilterActive,
-        displaySet,
         booruSiteNameById
       }),
-    [booruSiteNameById, displayFilterActive, displaySet, providerRuns]
+    [booruSiteNameById, providerRuns]
   );
   const meta = useMemo<ProviderMeta | null>(
     () => (providerRuns ? buildProviderMeta(providerRuns, nextSearch) : null),
@@ -80,7 +72,7 @@ export function useFileSources(
   const nextAutoScanText = formatNextSearch(nextSearch);
   const state = scan?.fileId === fileId ? scan : IDLE;
   return useMemo(
-    () => ({ highlights, meta, nextAutoScanText, displayFilterActive, state, runAll }),
-    [displayFilterActive, highlights, meta, nextAutoScanText, runAll, state]
+    () => ({ highlights, meta, nextAutoScanText, state, runAll }),
+    [highlights, meta, nextAutoScanText, runAll, state]
   );
 }

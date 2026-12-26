@@ -1,7 +1,7 @@
 //! Every shared record this device holds, one exporter per kind.
 
 use super::{
-    json_text, key, preferred_sites, Device, Records, SiteRow, Sites, KINDS, SHARED_SETTINGS,
+    json_text, key, setting_sites, Device, Records, SiteRow, Sites, KINDS, SHARED_SETTINGS,
 };
 use crate::{db::OWNER_ID, Error, Result};
 use rusqlite::{Connection, Params, Row};
@@ -331,9 +331,7 @@ fn setting(x: &Scope, out: &mut Out) -> Result<()> {
                 return Ok(());
             }
             let mut value = json_text(&r.get::<_, String>(1)?, &format!("setting {name}"))?;
-            if name == crate::duplicate_policy::SETTINGS_KEY {
-                preferred_sites(&mut value, |token| Some(x.sites.share_token(token)));
-            }
+            setting_sites(&name, &mut value, |token| Some(x.sites.share_token(token)));
             out.add("setting", key(&[&name]), json!({"value": value}));
             Ok(())
         },

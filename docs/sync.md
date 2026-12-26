@@ -136,20 +136,29 @@ The table maps each table of the current database
 | `file_tags` (sources `WD14`, `MANUAL` and booru sites) | Yes | File + `tag` + `source` | `updated_at` |
 | `file_tag_suppressions` (tags removed by hand) | Yes | File + `tag` | `created_at` |
 | `file_votes` (Library stars) | Yes | File | `last_vote_at` |
-| `provider_runs` (found sources from SauceNAO and Fluffle) | Latest `COMPLETED` run, including runs with no match | File + `provider` | `completed_at` |
+| `provider_runs` (found sources from SauceNAO and Fluffle) | Latest `COMPLETED` run, including runs with no match. New imports are marked locally and do not consume a retry | File + `provider` | `completed_at` |
 | `file_post_relations` (parent, children and pools) | Yes | File + `source` | `updated_at` |
 | `read_marks`, scope `file` | Yes | File | `read_at` |
 | `read_marks`, scope `post` | Yes, with the post History shows | Site + `remote_id` | `read_at` |
 | `read_marks`, scope `opened` (files opened in the Library, for History) | Yes | File | `read_at` |
 | `favorite_items` (booru favorites) | Yes | `provider` + `remote_id` | `updated_at` |
 | `favorite_choices` (posts removed from or added to the favorites by the person, or removed by the duplicate policy) | Yes; a choice for a site this device lacks waits for the site | Site + `remote_id` | `changed_at` |
-| `user_settings` | Only `blacklist.settings`, `duplicates.policy`, `shortcuts.bindings`, `subscriptions.tags`, `subscriptions.artists`, `source_targets`, `source_display`, `source_display_initialized`, `trash.enabled`, `explore.recentSearches` | `key` | Stamped by the sync |
+| `user_settings` | Only `blacklist.settings`, `duplicates.policy`, `shortcuts.bindings`, `subscriptions.tags`, `subscriptions.artists`, `source_automatic`, `source_targets`, `source_display`, `source_display_initialized`, `trash.enabled`, `explore.recentSearches` | `key` | Stamped by the sync |
 | `user_settings` key `subscriptions.pools` (followed pools) | One record per pool, under its site's own ID on each device; a pool of a site this device lacks waits for the site | Site + `poolId` | Stamped by the sync |
 | `user_booru_sites` | Name, engine, address, enabled and order; no credentials and no per-site automation switches. A site whose address or engine changes loses the credentials saved on each device | `preset_key`, or `base_url` for a custom site | Stamped by the sync |
 | `tag_aliases` with source `custom` | Yes | `antecedent` | Stamped by the sync |
 | `wd14_results` | Yes; a deleted result is not removed on other devices | File + `model` | Stamped by the sync |
 | `trash` (deleted files and when they were deleted) | Yes | File | Stamped by the sync |
 | `file_replacements` (a file replaced by a better copy of the same picture) | Yes | Old file | Stamped by the sync |
+
+File sources shares its switch and preferred sites. The sync protocol retains
+legacy visibility keys for older clients. Current clients ignore them. Custom sites
+travel by address and take the receiving device’s site ID. A missing preference
+stays unresolved until the site is available. Editing sites does not resend
+the automatic search switch. Sync rejects non-boolean switch values. Removing
+a shared result clears the match but preserves local attempt times. Update both
+devices before relying on the switch. Earlier versions infer automatic search
+from the presence of targets and ignore the switch.
 
 ### Never synced
 
@@ -165,6 +174,7 @@ The table maps each table of the current database
 | Records of a file no other device can open | The file was not synced; see Media files. |
 | `duplicate_policy_runs`, `duplicate_policy_actions`, `duplicate_policy_requests` | Job history on one device. |
 | `users`, `sessions`, `meta` | Accounts and login are removed. |
+| `source_retries` | One manual retry per stopped file and available provider on this device. |
 | `user_settings` keys not listed above (grid columns, the cache size, WD14, Debug info, the sync connection) | Chosen per device. |
 | `cache_entries`, `cache_usage` and the `cache/` folder | What this device loaded from the sites; each device fills its own. |
 | Appearance (mode, accent, quick buttons) | Chosen per device; stored in the browser's local storage, not in the database. |

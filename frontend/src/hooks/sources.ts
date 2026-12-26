@@ -28,8 +28,8 @@ export function useUpdateSourceSettings() {
   const queryClient = useQueryClient();
   const key = queryKeys.sources.list();
   return useMutation({
-    mutationFn: (settings: SourceSettings) => api.updateSourceSettings(settings),
-    // Each save sends every setting: two at once could reach the core in the other order.
+    mutationFn: (settings: Partial<SourceSettings>) => api.updateSourceSettings(settings),
+    // Keep successive edits to the same preference in order.
     scope: { id: 'source-settings' },
     onMutate: async (settings) => {
       await queryClient.cancelQueries({ queryKey: key });

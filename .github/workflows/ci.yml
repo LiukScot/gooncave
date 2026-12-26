@@ -40,6 +40,7 @@ jobs:
     # detection runs every check instead of passing them unseen.
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}
+      website: ${{ steps.filter.outputs.website }}
       flatpak: ${{ steps.filter.outputs.flatpak }}
       ios: ${{ steps.filter.outputs.ios }}
       ios-tests: ${{ steps.filter.outputs.ios-tests }}
@@ -51,6 +52,8 @@ jobs:
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           filters: |
+            website:
+              - website/**
             relevant:
               - .github/workflows/ci.yml
               - .github/workflows/flatpak.yml
@@ -213,7 +216,7 @@ jobs:
   frontend:
     name: Frontend build, test
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
+    if: ${{ !cancelled() && (needs.changes.outputs.relevant != 'false' || needs.changes.outputs.website != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -266,7 +269,7 @@ jobs:
   e2e:
     name: Playwright E2E
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
+    if: ${{ !cancelled() && (needs.changes.outputs.relevant != 'false' || needs.changes.outputs.website != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
